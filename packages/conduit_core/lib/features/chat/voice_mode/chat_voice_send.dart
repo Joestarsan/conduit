@@ -9,19 +9,24 @@ import 'package:conduit_core/features/chat/models/chat_context_attachment.dart';
 import 'package:conduit_core/features/chat/composer/draft_boxes.dart';
 import 'package:conduit_core/features/chat/providers/chat_providers.dart'
     show
+        ChatMessagesNotifier,
         ChatSendPlaceholderHandle,
         ChatSendVoiceContext,
         EarlierMessagesYes,
         chatMessagesProvider,
         durableSend,
         stopGenerationProvider,
+        stopOneAnswerProvider,
         stoppedAnswersProvider;
 import 'package:conduit_core/features/chat/providers/openwebui_chat_prompt_provider.dart'
     show openWebUiAsksHereProvider;
+import 'package:conduit_core/features/chat/providers/queued_completion_provider.dart';
 import 'package:conduit_core/features/chat/services/answer_waits.dart';
 import 'package:conduit_core/features/chat/services/chat_draft_queue.dart';
 import 'package:conduit_core/models/chat_message.dart';
 import 'package:conduit_core/models/conversation.dart';
+import 'package:conduit_core/utils/debug_logger.dart';
+import 'package:conduit_core/utils/read_settled.dart';
 import 'package:conduit_core/voice/voice_session.dart'
     show ChatVoiceModeNotice;
 import 'package:conduit_core/providers/app_providers.dart'
@@ -54,6 +59,55 @@ typedef ChatVoiceSend = Future<void> Function(
 /// scopes, so what is said in a call streams into the chat like a typed
 /// message.
 final chatVoiceSendProvider = Provider<ChatVoiceSend>((_) => _durableVoiceSend);
+
+/// Takes the request for the answer given back, if it still waits to go out. A
+/// host with chats of its own windows overrides it there.
+final chatVoiceTakeBackProvider =
+    Provider<Future<void> Function(String answerId)>(
+      (ref) => (answerId) async {
+        final waiting = await readSettled(
+          ref.container,
+          queuedCompletionInfoByMessageProvider.future,
+        );
+        if (waiting[answerId] case final info?) {
+          await ref.read(queuedCompletionActionsProvider).cancel(info);
+        }
+      },
+    );
+
+/// Ends the answer to [sent], a call's message, and no other: Stop, or Cancel
+/// where its request still waits for a connection. For [newWords] it ends
+/// whatever the chat is writing, which they can't go out over. Nothing while
+/// another chat is open: both reach the open one alone.
+void endCallAnswer(
+  dynamic ref,
+  ChatSendPlaceholderHandle? sent, {
+  bool newWords = false,
+}) {
+  if (sent != null && !sent.ownsActiveChat(ref)) return;
+  if (sent == null || newWords) {
+    (ref.read(stopGenerationProvider) as void Function())();
+  }
+  if (sent == null) return;
+  // A LibreChat answer has the server's own id once that names it.
+  final id =
+      (ref.read(chatMessagesProvider.notifier) as ChatMessagesNotifier)
+          .currentMessageId(sent.assistantMessageId);
+  final stop =
+      ref.read(stopOneAnswerProvider) as Future<bool?> Function(String);
+  final takeBack =
+      ref.read(chatVoiceTakeBackProvider) as Future<void> Function(String);
+  unawaited(
+    Future.wait([if (!newWords) stop(id), takeBack(id)]).then<void>(
+      (_) {},
+      onError: (Object error) => DebugLogger.warning(
+        'end-answer-failed',
+        scope: 'chat/voice_mode',
+        data: {'errorType': error.runtimeType.toString()},
+      ),
+    ),
+  );
+}
 
 /// Words of a call that did not go out: the answer before them could not be
 /// stopped, or waits for the person, or another chat is open by now. [kept]

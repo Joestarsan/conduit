@@ -533,6 +533,23 @@ void main() {
       check(container.read(chatDraftQueueProvider)).isEmpty();
     });
 
+    test('are not needed for Stop, which ends its run', () async {
+      final service = _RunsHermesApi();
+      final container = waitingContainer(service);
+      ChatSendPlaceholderHandle? sent;
+      await container.read(chatVoiceSendProvider)(
+        container,
+        'Any herons?',
+        isVoiceMode: true,
+        onAssistantPlaceholderCreated: (handle) => sent = handle,
+      );
+      await pumpEventQueue();
+      endCallAnswer(container, sent);
+      await pumpEventQueue();
+      check(service.stopped).deepEquals(['run-1']);
+      check(container.read(chatMessagesProvider).last.isStreaming).isFalse();
+    });
+
     test('go out once where the run ends as it is stopped', () async {
       final service = _RunsHermesApi();
       service.onStop = () {

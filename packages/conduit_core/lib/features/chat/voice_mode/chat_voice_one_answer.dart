@@ -38,10 +38,42 @@ final class _OneAnswer {
   }
 }
 
+/// A message of a Standard call, from its words on. One of an earlier call can
+/// still be on its way while the next has its own.
+final class _CallMessage {
+  /// Null in a chat this message is to make.
+  String? _saidIn;
+
+  /// Null until the chat shows it.
+  ChatSendPlaceholderHandle? sent;
+
+  /// Stop was pressed while its words were on their way.
+  bool stopped = false;
+
+  /// The words go to the chat open now.
+  void goesTo(Ref ref) => _saidIn = ref.read(activeConversationProvider)?.id;
+
+  bool isInOpenChat(Ref ref) {
+    if (sent case final sent?) return sent.ownsActiveChat(ref);
+    final open = ref.read(activeConversationProvider)?.id;
+    return _saidIn == null ||
+        open == _saidIn ||
+        isActiveConversationInPlaceRemap(ref, _saidIn, open);
+  }
+}
+
 Set<String> _answerIds(List<ChatMessage> messages) => {
   for (final message in messages)
     if (message.role == 'assistant') message.id,
 };
+
+bool _isLastStreaming(ChatMessage message, List<ChatMessage> messages) {
+  final last = messages.lastOrNull;
+  return last != null &&
+      last.id == message.id &&
+      last.role == 'assistant' &&
+      last.isStreaming;
+}
 
 extension _EndsAfterAnswer on ChatVoiceModeController {
   /// Ends a call for one answer whose reply is over, unless it was heard to
@@ -82,14 +114,23 @@ extension _EndsAfterAnswer on ChatVoiceModeController {
         _handleChatMessagesChanged(ref.read(chatMessagesProvider));
       }
     });
+    final chat = ref.container.listen(
+      activeConversationProvider,
+      (_, _) => _showThinks(ref),
+    );
     ref
+      ..onDispose(chat.close)
       ..onDispose(asks.close)
       ..onDispose(stops.close);
   }
 
-  void _stopAnswer(Ref ref) {
+  /// Ends the answer to [message], the call's last one where none is given, and
+  /// only while the chat it was said in is open.
+  void _stopAnswer(Ref ref, {_CallMessage? message, bool newWords = false}) {
     try {
-      ref.read(stopGenerationProvider)();
+      final its = message ?? _message;
+      if (its != null && !its.isInOpenChat(ref)) return;
+      endCallAnswer(ref, its?.sent, newWords: newWords);
     } catch (error, stackTrace) {
       DebugLogger.warning(
         'stop-generation-failed',
@@ -133,6 +174,36 @@ extension _EndsAfterAnswer on ChatVoiceModeController {
       ),
       'said-meanwhile',
     );
+  }
+
+  /// Ends the answer to [message] that begins now, where Stop was pressed while
+  /// its words were on their way, also if the call is over by now. Says whether
+  /// the call is done with it.
+  bool _stopsAsItBegins(Ref ref, _CallMessage message, int token) {
+    if (message.stopped && !_disposed) {
+      _stopAnswer(ref, message: message);
+      _leaveAnswer(message, token);
+      return true;
+    }
+    return !_isCurrent(token) || !_awaitingAssistant;
+  }
+
+  /// The call listens again, also where its speech was not got ready yet.
+  void _leaveAnswer(_CallMessage message, int token) {
+    if (!_isCurrent(token) || !identical(message, _message) || !_replying) {
+      return;
+    }
+    _awaitingAssistant = true;
+    _speechIsLost(token);
+  }
+
+  void _showThinks(Ref ref) {
+    final thinks =
+        _realtime == null &&
+        _replying &&
+        !_speechBegun &&
+        (_message?.isInOpenChat(ref) ?? true);
+    if (thinks != _callState.thinks) _show(thinks);
   }
 
   /// Nothing more is heard of the reply: its turn is over, and the call

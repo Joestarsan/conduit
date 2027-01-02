@@ -21,11 +21,27 @@ final class _QuietCall {
         agreed,
       }) async {
         if (refuses case final error?) throw error;
+        final id = answerId;
+        await shows?.future;
+        if (chat case final chat?) {
+          onAssistantPlaceholderCreated?.call(
+            chatSendPlaceholderHandleForTest(
+              ref: container,
+              assistantMessageId: id,
+              owner: chat,
+            ),
+          );
+        }
+        await sending?.future;
         sent.add(text);
       },
       AppSettings(voiceBargeInEnabled: bargeIn),
       null,
       language,
+      ([id]) {
+        stops++;
+        if (id != null) stopped.add(id);
+      },
     );
     addTearDown(container.dispose);
   }
@@ -33,6 +49,20 @@ final class _QuietCall {
   final input = _FakeVoiceInputService();
   final tts = _FakeTextToSpeechService()..holdCompletion = true;
   final sent = <String>[];
+
+  /// The chat its sends go into, where that matters.
+  Conversation? chat;
+
+  /// The answer the next send shows, and what it waits for before that.
+  String answerId = 'reply';
+  Completer<void>? shows;
+
+  /// Holds a send.
+  Completer<void>? sending;
+
+  /// How often the chat's answer was stopped, and the answers named for it.
+  var stops = 0;
+  final stopped = <String>[];
 
   /// What the next send throws instead.
   Object? refuses;

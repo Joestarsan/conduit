@@ -182,6 +182,7 @@ class ChatVoiceModeSnapshot {
     this.workRequest,
     this.stoppingWork = false,
     this.waitsInChat = false,
+    this.thinks = false,
     this.spokenResponse = '',
     this.spokenWordStart,
     this.spokenWordEnd,
@@ -244,6 +245,11 @@ class ChatVoiceModeSnapshot {
   /// Whether the answer waits for an approval or an answer, which the person
   /// gives in the chat.
   final bool waitsInChat;
+
+  /// Whether a Standard call waits for its answer, muted and paused included,
+  /// and the answer can be stopped: its chat is the open one. What a realtime
+  /// call hands to the chat has a stop of its own ([canStopWork]).
+  final bool thinks;
   final String spokenResponse;
   final int? spokenWordStart;
   final int? spokenWordEnd;
@@ -329,6 +335,9 @@ class ChatVoiceModeSnapshot {
     return isActive && (phase == ChatVoiceModePhase.speaking || isSpeaking);
   }
 
+  /// Whether the answer can be stopped here, as it is thought over or spoken.
+  bool get canStop => canStopSpeaking || thinks;
+
   ChatVoiceModeSnapshot copyWith({
     ChatVoiceModePhase? phase,
     String? transcript,
@@ -339,6 +348,7 @@ class ChatVoiceModeSnapshot {
     int? Function()? workRequest,
     bool? stoppingWork,
     bool? waitsInChat,
+    bool? thinks,
     String? spokenResponse,
     bool clearSpokenResponse = false,
     int? spokenWordStart,
@@ -374,6 +384,7 @@ class ChatVoiceModeSnapshot {
       workRequest: workRequest == null ? this.workRequest : workRequest(),
       stoppingWork: stoppingWork ?? this.stoppingWork,
       waitsInChat: inCall && (waitsInChat ?? this.waitsInChat),
+      thinks: inCall && (thinks ?? this.thinks),
       spokenResponse: clearSpokenResponse
           ? ''
           : spokenResponse ?? this.spokenResponse,

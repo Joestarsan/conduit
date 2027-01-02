@@ -163,6 +163,22 @@ void _inCallCases() {
     check(said(container)).deepEquals(['Any herons?', 'And egrets?']);
   });
 
+  test('Stop ends the call\'s answer', () async {
+    final adapter = _WaitingAdapter();
+    final container = _directContainer(adapter);
+    ChatSendPlaceholderHandle? sent;
+    await container.read(chatVoiceSendProvider)(
+      container,
+      'Any herons?',
+      isVoiceMode: true,
+      onAssistantPlaceholderCreated: (handle) => sent = handle,
+    );
+    endCallAnswer(container, sent);
+    await pumpEventQueue();
+    check(adapter.events.hasListener).isFalse();
+    check(container.read(chatMessagesProvider).last.isStreaming).isFalse();
+  });
+
   test('an answer that waits for an approval is not stopped', () async {
     final adapter = _WaitingAdapter();
     var stops = 0;

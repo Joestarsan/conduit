@@ -133,7 +133,7 @@ void main() {
             role: 'user',
           ),
         ),
-        isOnlineProvider.overrideWith((ref) => true),
+        isOnlineProvider.overrideWith((ref) => ref.watch(_online)),
         apiServiceProvider.overrideWithValue(client),
         reviewerModeProvider.overrideWithValue(false),
         isAuthenticatedProvider2.overrideWithValue(true),
@@ -201,6 +201,65 @@ void main() {
       ]).deepEquals([OutboxKind.requestCompletion.name]);
     });
   }
+
+  for (final over in [false, true]) {
+    test('Stop in a call ends the call\'s own answer${over ? ', and not the '
+        'one to a message typed after it' : ''}', () async {
+      container.read(selectedModelProvider.notifier).set(_model);
+      container.read(stopGenerationProvider)();
+      final messages = container.read(chatMessagesProvider.notifier)
+        ..finishStreaming();
+      ChatSendPlaceholderHandle? sent;
+      await container.read(chatVoiceSendProvider)(
+        container,
+        'And egrets?',
+        isVoiceMode: true,
+        onAssistantPlaceholderCreated: (handle) => sent = handle,
+      );
+      await pumpEventQueue();
+      if (over) {
+        messages.finishStreaming();
+        for (final op in await db.outboxDao.activeForChat('c1')) {
+          await db.outboxDao.markDone(op.seq);
+        }
+        await durableSend(container, 'And the boat?', null);
+        await pumpEventQueue();
+      }
+      check(container.read(isChatStreamingProvider)).isTrue();
+      endCallAnswer(container, sent);
+      await pumpEventQueue();
+      check(container.read(isChatStreamingProvider)).equals(over);
+    });
+  }
+
+  test('Stop in a call takes back a request that still waits for a connection',
+      () async {
+    container.read(selectedModelProvider.notifier).set(_model);
+    container.read(stopGenerationProvider)();
+    container.read(chatMessagesProvider.notifier).finishStreaming();
+    container.read(_online.notifier).set(false);
+    await pumpEventQueue();
+    ChatSendPlaceholderHandle? sent;
+    await container.read(chatVoiceSendProvider)(
+      container,
+      'And egrets?',
+      isVoiceMode: true,
+      onAssistantPlaceholderCreated: (handle) => sent = handle,
+    );
+    await pumpEventQueue();
+    Future<Iterable<String>> asks() async => [
+      for (final op in await db.outboxDao.activeForChat('c1')) op.kind,
+    ].where((kind) => kind == OutboxKind.requestCompletion.name);
+    check(await asks()).length.equals(1);
+    endCallAnswer(container, sent);
+    await pumpEventQueue();
+    check(await asks()).isEmpty();
+    check(container.read(isChatStreamingProvider)).isFalse();
+    check([
+      for (final message in container.read(chatMessagesProvider))
+        if (message.role == 'user') message.content,
+    ]).deepEquals(['Watch it', 'And egrets?']);
+  });
 
   test('an answer waits for the person while Open WebUI asks over the socket',
       () async {
@@ -612,6 +671,14 @@ PushSync _pushOf(
   clock: SystemSyncClock(),
   remapper: remapper,
 );
+
+final _online = NotifierProvider<_Online, bool>(_Online.new);
+
+final class _Online extends Notifier<bool> {
+  @override
+  bool build() => true;
+  void set(bool online) => state = online;
+}
 
 class _Chats extends Fake implements ChatDatabaseRepository {
   _Chats(this.db);

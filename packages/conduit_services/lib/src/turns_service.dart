@@ -5550,6 +5550,13 @@ final class TurnsService implements ChatTurns, AddressReplies {
       overrides: <Override>[
         // What is said in a voice call goes out through [_run] too, so the
         // windows see it stream into the chat like a typed message.
+        chatVoiceTakeBackProvider.overrideWithValue(
+          (answerId) => _takeBackWaiting(
+            session,
+            answerId,
+            AccountScope.capture(_container),
+          ),
+        ),
         chatVoiceSendProvider.overrideWithValue(
           (
             ref,

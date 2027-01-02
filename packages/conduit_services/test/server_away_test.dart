@@ -10,6 +10,8 @@ import 'package:conduit_core/database/database_provider.dart'
 import 'package:conduit_core/providers/app_providers.dart'
     show defaultModelProvider, modelsProvider;
 import 'package:conduit_core/sync/clock.dart' show syncClockProvider;
+import 'package:conduit_core/features/chat/providers/chat_providers.dart';
+import 'package:conduit_core/features/chat/voice_mode/chat_voice_send.dart';
 import 'package:conduit_protocol/conduit_protocol.dart';
 import 'package:conduit_services/conduit_services.dart';
 import 'package:conduit_services/src/queued_completions_service.dart';
@@ -115,6 +117,48 @@ void main() {
     untap();
     return sent;
   }
+
+  test('Stop in a call takes back a message that waits for the server, and '
+      'keeps its words', () async {
+    await modelsRead();
+    final first = await answered();
+    await turns.settled(first.chatId);
+    await turns.dispose();
+    final queued = QueuedCompletionsService(runtime.container, events);
+    addTearDown(queued.dispose);
+    turns = TurnsService(runtime.container, events, queued: queued);
+    addTearDown(turns.dispose);
+    chats.turns = turns;
+    final hold = await turns.holdForCall(
+      chatId: first.chatId,
+      model: 'kiln-model',
+    );
+    addTearDown(hold.release);
+    final scope = hold.scope.container;
+    await owui.close();
+    await runtime.container.setOnline(false);
+    ChatSendPlaceholderHandle? sent;
+    await scope.read(chatVoiceSendProvider)(
+      scope,
+      'Is the kettle hot?',
+      isVoiceMode: true,
+      onAssistantPlaceholderCreated: (handle) => sent = handle,
+    );
+    final outbox = runtime.container.read(appDatabaseProvider)!.outboxDao;
+    Future<bool> asks() async => (await outbox.activeForChat(
+      first.chatId,
+    )).any((op) => op.kind == 'requestCompletion');
+    check(await asks()).isTrue();
+
+    endCallAnswer(scope, sent);
+    await outbox
+        .watchQueuedCompletionsForChat(first.chatId)
+        .firstWhere((waiting) => waiting.isEmpty);
+    check(await asks()).isFalse();
+    check(
+      scope.read(chatMessagesProvider).map((message) => message.content),
+    ).contains('Is the kettle hot?');
+  });
 
   test('a chat not kept here says that the server was not reached', () async {
     await owui.close();

@@ -10,6 +10,7 @@ import 'package:conduit_core/database/local_conversation_loader.dart'
 import 'package:conduit_core/database/database_provider.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
 import 'package:conduit_core/features/chat/providers/chat_providers.dart';
+import 'package:conduit_core/features/chat/voice_mode/chat_voice_send.dart';
 import 'package:conduit_core/features/librechat/models/librechat_server.dart';
 import 'package:conduit_core/features/librechat/providers/librechat_model_providers.dart';
 import 'package:conduit_core/features/librechat/providers/librechat_providers.dart';
@@ -521,6 +522,64 @@ void main() {
     check(waits).equals(1);
     check(running()).isFalse();
   });
+
+  for (final named in [false, true]) {
+    test("Stop in a call ends its answer ${named ? 'under the id the server gave it' : 'before the server has named it'}",
+        () async {
+      var aborts = 0;
+      fake.on('POST', '/api/agents/chat/abort', (request, match) {
+        aborts++;
+        return _json({'success': true});
+      });
+      ChatSendPlaceholderHandle? sent;
+      await container.read(chatVoiceSendProvider)(
+        container,
+        'Herons?',
+        isVoiceMode: true,
+        onAssistantPlaceholderCreated: (it) => sent = it,
+      );
+      await following.future;
+      for (final event in [
+        if (named) ...[
+          {
+            'event': 'on_run_step',
+            'data': {
+              'id': 'step-1',
+              'runId': 'server-answer',
+              'index': 0,
+              'type': 'message_creation',
+              'stepDetails': {
+                'type': 'message_creation',
+                'message_creation': {'message_id': 'm1'},
+              },
+            },
+          },
+          {
+            'event': 'on_message_delta',
+            'data': {
+              'id': 'step-1',
+              'delta': {
+                'content': [
+                  {'type': 'text', 'text': 'A heron is'},
+                ],
+              },
+            },
+          },
+        ],
+      ]) {
+        streams.last.add(utf8.encode('data: ${jsonEncode(event)}\n\n'));
+      }
+      await pumpEventQueue(times: 200);
+      final answer = container.read(chatMessagesProvider).last;
+      check(answer.isStreaming).isTrue();
+      check(answer.id == sent!.assistantMessageId).equals(!named);
+
+      endCallAnswer(container, sent);
+      await pumpEventQueue(times: 200);
+      check(container.read(chatMessagesProvider).last.isStreaming).isFalse();
+      check(aborts).equals(1);
+    });
+  }
 
   test('stopping the replies on some accounts leaves one on another account '
       'running', () async {

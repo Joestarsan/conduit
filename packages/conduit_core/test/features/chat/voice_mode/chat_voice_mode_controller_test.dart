@@ -163,6 +163,7 @@ void main() {
       // The first answer runs until generation is stopped, as a long reply or
       // a pending approval does.
       var replyGate = Completer<void>();
+      final reeds = _chatIn(ChatStorageKind.directLocal);
       final container = ProviderContainer(
         overrides: [
           ...openWebUiStorageOpenOverrides(),
@@ -189,10 +190,12 @@ void main() {
             onAssistantPlaceholderCreated, agreed,
           }) async {
             sent.add(text);
+            onAssistantPlaceholderCreated?.call(chatSendPlaceholderHandleForTest(ref: ref, assistantMessageId: 'a', owner: reeds));
             await replyGate.future;
           }),
-          stopGenerationProvider.overrideWithValue(() {
-            if (!replyGate.isCompleted) replyGate.complete();
+          stopOneAnswerProvider.overrideWithValue((_) async {
+            replyGate.complete();
+            return true;
           }),
           voiceCallKitProvider.overrideWithValue(_UnavailableCallKitService()),
           chatVoiceModeBackgroundCoordinatorProvider.overrideWithValue(
@@ -209,6 +212,7 @@ void main() {
         chatVoiceModeControllerProvider.notifier,
       );
 
+      container.read(activeConversationProvider.notifier).set(reeds);
       await controller.start(startNewConversation: false);
       await input.completeCurrent('first turn');
       await pumpEventQueue();
@@ -3570,7 +3574,7 @@ void main() {
       }
 
       says('Clean up my notes', passesOn: true);
-      check(shown().canStopWork).isTrue();
+      check((shown().canStopWork, shown().canStop)).equals((true, false));
       check(shown().modelMissedWords).isFalse();
       says('No, stop');
       check(shown().modelMissedWords).isTrue();
@@ -4541,8 +4545,16 @@ ProviderContainer _callContainer(
   AppSettings settings = const AppSettings(),
   VoiceBackgroundPort? background,
   String language = 'en',
+  void Function([String? id])? stopsAnswer,
 ]) => ProviderContainer(
   overrides: [
+    if (stopsAnswer != null) ...[
+      stopGenerationProvider.overrideWithValue(stopsAnswer),
+      stopOneAnswerProvider.overrideWithValue((id) async {
+        stopsAnswer(id);
+        return true;
+      }),
+    ],
     coreStringsLocaleProvider.overrideWithValue(language),
     if (send != null) chatVoiceSendProvider.overrideWithValue(send),
     ...openWebUiStorageOpenOverrides(),
