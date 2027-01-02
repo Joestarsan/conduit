@@ -204,7 +204,8 @@ pub(crate) enum Panel {
 enum FieldInput {
     Text(Entity<InputState>),
     Area(Entity<TextareaState>),
-    Select(usize),
+    /// None chosen yet, or one of the options.
+    Select(Option<usize>),
 }
 
 struct PromptField {
@@ -265,6 +266,7 @@ mod picker_menu;
 #[cfg(target_os = "macos")]
 mod plus_entries;
 mod popups;
+mod prompt_fields;
 mod round_button;
 pub(crate) use given::Given;
 use round_button::RoundButton;
@@ -1967,7 +1969,7 @@ impl ChatComposer {
                         s.update(cx, |s, cx| s.set_value(v, window, cx));
                     }
                 }
-                FieldInput::Select(_) => field.value = FieldInput::Select(select),
+                FieldInput::Select(_) => field.value = FieldInput::Select(Some(select)),
             }
         }
         self.submit_form(window, cx);
@@ -2220,8 +2222,7 @@ impl ChatComposer {
                         input
                             .default_value
                             .as_ref()
-                            .and_then(|d| input.options.iter().position(|o| o == d))
-                            .unwrap_or(0),
+                            .and_then(|d| input.options.iter().position(|o| o == d)),
                     ),
                     "textarea" => {
                         let default = input.default_value.clone().unwrap_or_default();
@@ -2258,29 +2259,6 @@ impl ChatComposer {
             busy: false,
         });
         cx.notify();
-    }
-
-    /// Submits the fill-in form.
-    pub fn submit_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = &mut self.form else {
-            return;
-        };
-        let mut values = BTreeMap::new();
-        for field in &form.fields {
-            let value = match &field.value {
-                FieldInput::Text(s) => s.read(cx).value().to_string(),
-                FieldInput::Area(s) => s.read(cx).value().to_string(),
-                FieldInput::Select(i) => field.input.options.get(*i).cloned().unwrap_or_default(),
-            };
-            if field.input.required && value.trim().is_empty() {
-                form.error = Some(cx.l10n().desktop_field_required(&field.input.label));
-                cx.notify();
-                return;
-            }
-            values.insert(field.input.name.clone(), value);
-        }
-        let (prompt, at) = (form.prompt.clone(), form.at);
-        self.render_prompt(prompt, at, values, window, cx);
     }
 
     /// Another account: drops a prompt form filled for the last one, and
@@ -4003,6 +3981,8 @@ impl ChatComposer {
                         // One key-view stop for the group, as AppKit's: the
                         // chosen option has focus, the arrows choose.
                         let count = f.input.options.len();
+                        // With none chosen it is the first.
+                        let stop = selected.unwrap_or(0);
                         let group = format!("prompt-select-{fi}");
                         let this = cx.entity().downgrade();
                         let choose: conduit_components::views::kit::SelectHandler =
@@ -4011,7 +3991,7 @@ impl ChatComposer {
                                     if let Some(form) = &mut this.form
                                         && let Some(field) = form.fields.get_mut(fi)
                                     {
-                                        field.value = FieldInput::Select(oi);
+                                        field.value = FieldInput::Select(Some(oi));
                                         cx.notify();
                                     }
                                 });
@@ -4020,15 +4000,15 @@ impl ChatComposer {
                             .id(ElementId::NamedInteger("prompt-select".into(), fi as u64))
                             .role(Role::RadioGroup)
                             .aria_label(SharedString::from(f.input.label.clone()))
-                            .radio_group(*selected, count, Some(choose.clone()), cx)
+                            .radio_group(stop, count, Some(choose.clone()), cx)
                             .flex()
                             .flex_wrap()
                             .gap(px(6.))
                             .children(f.input.options.iter().enumerate().map(|(oi, o)| {
-                                let on = oi == *selected;
+                                let on = Some(oi) == *selected;
                                 let choose = choose.clone();
                                 div()
-                                    .id(radio_option_id(&group, oi, on))
+                                    .id(radio_option_id(&group, oi, oi == stop))
                                     .role(Role::RadioButton)
                                     .aria_label(SharedString::from(o.clone()))
                                     .aria_toggled(if on {
@@ -4038,7 +4018,7 @@ impl ChatComposer {
                                     })
                                     .aria_position_in_set(oi + 1)
                                     .aria_size_of_set(count)
-                                    .radio_option_outline(on, 14., cx)
+                                    .radio_option_outline(oi == stop, 14., cx)
                                     .cursor_pointer()
                                     .on_click(move |_, window, cx| choose(oi, window, cx))
                                     .child(
@@ -4074,6 +4054,7 @@ impl ChatComposer {
                             .text_color(r.text)
                             .child(SharedString::from(label)),
                     )
+                    .children(prompt_fields::unchosen_hint(f, t))
                     .child(control)
                     .into_any_element()
             })
@@ -5401,6 +5382,7 @@ mod tests {
     mod menu_keys;
     mod no_model;
     mod placeholder;
+    mod prompt_fields;
     mod terminal_skills;
     mod waiting_answer;
 
@@ -5787,7 +5769,7 @@ mod tests {
                         "options": ["Calm", "Brisk", "Warm"], "required": false
                     }))
                     .unwrap(),
-                    value: FieldInput::Select(0),
+                    value: FieldInput::Select(Some(0)),
                 }],
                 error: None,
                 busy: false,
@@ -5798,7 +5780,7 @@ mod tests {
 
     fn selected(view: &Entity<ChatComposer>, cx: &mut VisualTestContext) -> Option<usize> {
         view.read_with(cx, |c, _| match c.form.as_ref()?.fields[0].value {
-            FieldInput::Select(i) => Some(i),
+            FieldInput::Select(i) => i,
             _ => None,
         })
     }

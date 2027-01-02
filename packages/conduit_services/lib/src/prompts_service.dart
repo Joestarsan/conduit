@@ -128,6 +128,8 @@ final class PromptsService {
               defaultValue: variable.defaultValue,
               required: variable.isRequired,
               options: variable.options,
+              min: variable.min,
+              max: variable.max,
             ),
       ],
     );

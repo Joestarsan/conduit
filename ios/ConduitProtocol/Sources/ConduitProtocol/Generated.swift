@@ -40040,9 +40040,13 @@ public struct PromptInput: Codable, Equatable, Sendable {
   /// `text`, `textarea`, `select` or `number`.
   public var type: String
   public var placeholder: String?
+  /// Of a `select`, one of [options]. Without it nothing is chosen at first.
   public var defaultValue: String?
   public var required: Bool
   public var options: [String]
+  /// The least and the most a `number` may be, where the prompt says so.
+  public var min: Double?
+  public var max: Double?
 
   public init(
     name: String,
@@ -40051,7 +40055,9 @@ public struct PromptInput: Codable, Equatable, Sendable {
     placeholder: String? = nil,
     defaultValue: String? = nil,
     required: Bool = false,
-    options: [String] = []
+    options: [String] = [],
+    min: Double? = nil,
+    max: Double? = nil
   ) {
     self.name = name
     self.label = label
@@ -40060,6 +40066,8 @@ public struct PromptInput: Codable, Equatable, Sendable {
     self.defaultValue = defaultValue
     self.required = required
     self.options = options
+    self.min = min
+    self.max = max
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -40070,6 +40078,8 @@ public struct PromptInput: Codable, Equatable, Sendable {
     case defaultValue
     case required
     case options
+    case min
+    case max
   }
 
   public init(from decoder: Decoder) throws {
@@ -40081,6 +40091,8 @@ public struct PromptInput: Codable, Equatable, Sendable {
     self.defaultValue = try container.decodeIfPresent(String.self, forKey: .defaultValue)
     self.required = try container.decodeIfPresent(Bool.self, forKey: .required) ?? false
     self.options = try container.decodeIfPresent([String].self, forKey: .options) ?? []
+    self.min = try container.decodeIfPresent(Double.self, forKey: .min)
+    self.max = try container.decodeIfPresent(Double.self, forKey: .max)
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -40092,6 +40104,8 @@ public struct PromptInput: Codable, Equatable, Sendable {
     try container.encodeIfPresent(self.defaultValue, forKey: .defaultValue)
     try container.encode(self.required, forKey: .required)
     try container.encode(self.options, forKey: .options)
+    try container.encodeIfPresent(self.min, forKey: .min)
+    try container.encodeIfPresent(self.max, forKey: .max)
   }
 }
 
@@ -63411,7 +63425,7 @@ let wireEntries: [UInt64] = [
   0x57958a47089d, // dto ProfileEdit
   0x0d4f1d0fd28f, // dto ProfileImageEdit
   0x738b4b1c3254, // dto ProfileStatusEdit
-  0x3fb51688ad35, // dto PromptInput
+  0x6547acaa75d8, // dto PromptInput
   0x94003f793ca7, // dto PromptList
   0x312ab9825e18, // dto PromptSummary
   0x5bb31e1ae6ed, // dto QueueAdd

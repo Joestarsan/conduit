@@ -16,5 +16,7 @@
   {"what":"used twice, the one that says more counts","prompt":"{{rows}} rows, {{rows | number:min=1}} in all, and {{rows}}","fields":[{"name":"rows","type":"number","min":1}]},
   {"what":"said twice, the last one counts","prompt":"{{rows | number:max=3}} {{rows | number:max=9}}","fields":[{"name":"rows","type":"number","max":9}]},
   {"what":"not required, said so","ours":"Open WebUI takes any word after required= for a yes","prompt":"{{a | text:required=false}}","fields":[{"name":"a","type":"text"}]},
-  {"what":"choices in single quotation marks","ours":"Open WebUI offers each letter of it","prompt":"{{soil | select:options=['sand', 'loam']}}","fields":[{"name":"soil","type":"select","options":["sand","loam"]}]}
+  {"what":"choices in single quotation marks","ours":"Open WebUI offers each letter of it","prompt":"{{soil | select:options=['sand', 'loam']}}","fields":[{"name":"soil","type":"select","options":["sand","loam"]}]},
+  {"what":"a default that is no choice","ours":"Open WebUI shows nothing chosen and sends the default all the same","prompt":"{{soil | select:options=[\"sand\",\"loam\"]:default=\"clay\"}}","fields":[{"name":"soil","type":"select","options":["sand","loam"]}]},
+  {"what":"a choice said twice","ours":"Open WebUI lists it twice","prompt":"{{soil | select:options=[\"sand\",\"loam\",\"sand\"]}}","fields":[{"name":"soil","type":"select","options":["sand","loam"]}]}
 ]

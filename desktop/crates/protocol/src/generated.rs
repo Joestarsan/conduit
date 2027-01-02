@@ -16911,12 +16911,18 @@ pub struct PromptInput {
     pub r#type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
+    /// Of a `select`, one of `options`. Without it nothing is chosen at first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_value: Option<String>,
     #[serde(default)]
     pub required: bool,
     #[serde(default)]
     pub options: Vec<String>,
+    /// The least and the most a `number` may be, where the prompt says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
 }
 
 fn default_prompt_input_type() -> String {
@@ -36519,7 +36525,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x57958a47089d, // dto ProfileEdit
     0x0d4f1d0fd28f, // dto ProfileImageEdit
     0x738b4b1c3254, // dto ProfileStatusEdit
-    0x3fb51688ad35, // dto PromptInput
+    0x6547acaa75d8, // dto PromptInput
     0x94003f793ca7, // dto PromptList
     0x312ab9825e18, // dto PromptSummary
     0x5bb31e1ae6ed, // dto QueueAdd

@@ -7269,6 +7269,15 @@ const Map<String, String> protocolGoldens = <String, String>{
       "type": "text",
       "required": false,
       "options": []
+    },
+    {
+      "name": "rows",
+      "label": "Rows",
+      "type": "number",
+      "required": false,
+      "options": [],
+      "min": 1.0,
+      "max": 12.5
     }
   ]
 }''',

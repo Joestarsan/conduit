@@ -70,9 +70,15 @@ abstract class PromptInput with _$PromptInput {
     /// `text`, `textarea`, `select` or `number`.
     @Default('text') String type,
     String? placeholder,
+
+    /// Of a `select`, one of [options]. Without it nothing is chosen at first.
     String? defaultValue,
     @Default(false) bool required,
     @Default(<String>[]) List<String> options,
+
+    /// The least and the most a `number` may be, where the prompt says so.
+    double? min,
+    double? max,
   }) = _PromptInput;
 
   factory PromptInput.fromJson(Map<String, dynamic> json) =>

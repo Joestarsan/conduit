@@ -63,8 +63,14 @@ class PromptVariable {
   /// Get the placeholder text, if specified.
   String? get placeholder => properties['placeholder'];
 
-  /// Get the default value, if specified.
-  String? get defaultValue => properties['default'];
+  /// Get the default value, if specified. Of a select it is one of [options]: what
+  /// can't be shown as chosen is not sent unseen.
+  String? get defaultValue {
+    final value = properties['default'];
+    return type == PromptVariableType.select && !options.contains(value)
+        ? null
+        : value;
+  }
 
   /// Get min value for number inputs.
   double? get min {
@@ -84,8 +90,10 @@ class PromptVariable {
     return val != null ? double.tryParse(val) : null;
   }
 
-  /// Get options for select inputs.
-  List<String> get options {
+  /// Get options for select inputs, each once.
+  List<String> get options => {..._listedOptions}.toList();
+
+  List<String> get _listedOptions {
     final optionsStr = properties['options'];
     if (optionsStr == null) return const [];
     // Parse JSON array format: ["Option1","Option2"]

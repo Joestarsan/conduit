@@ -134,6 +134,17 @@ void main() {
     expect(answered.content, 'Team Mobile, blockers: none. Again, Mobile.');
   });
 
+  test('a number comes with its limits', () async {
+    const prompt = Prompt(
+      command: '/bed',
+      title: 'Bed',
+      content: '{{rows | number:min="2":max="12.5"}} rows of {{what}}',
+    );
+    final asked = await serviceWith(<Prompt>[prompt])
+        .render(const RenderPrompt(command: '/bed'));
+    expect(asked.inputs.map((i) => (i.min, i.max)), [(2, 12.5), (null, null)]);
+  });
+
   test('the clipboard is what the window sent', () async {
     final rendered = await serviceWith(<Prompt>[withClipboard])
         .render(const RenderPrompt(command: '/explain', clipboard: 'x = 1'));

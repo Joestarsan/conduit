@@ -665,7 +665,7 @@ const Map<String, int> wireEntries = <String, int>{
   'dto ProfileEdit': 0x57958a47089d,
   'dto ProfileImageEdit': 0x0d4f1d0fd28f,
   'dto ProfileStatusEdit': 0x738b4b1c3254,
-  'dto PromptInput': 0x3fb51688ad35,
+  'dto PromptInput': 0x6547acaa75d8,
   'dto PromptList': 0x94003f793ca7,
   'dto PromptSummary': 0x312ab9825e18,
   'dto QueueAdd': 0x5bb31e1ae6ed,

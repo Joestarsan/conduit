@@ -2750,7 +2750,10 @@ final Map<String, Object> protocolFixtures = <String, Object>{
   ),
   'renderedPrompt': const RenderedPrompt(
     content: 'Notes for {{team}}',
-    inputs: <PromptInput>[PromptInput(name: 'team', label: 'Team')],
+    inputs: <PromptInput>[
+      PromptInput(name: 'team', label: 'Team'),
+      PromptInput(name: 'rows', label: 'Rows', type: 'number', min: 1, max: 12.5),
+    ],
   ),
   'composerOptions': const ComposerOptions(
     accountAutoSend: true,
