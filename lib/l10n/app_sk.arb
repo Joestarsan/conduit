@@ -8357,5 +8357,13 @@
   "answerErrorLibreChatHttpsOnly": "Tento server prijíma správy, zmeny a súbory len na svojej adrese https. Prihláste sa tam znova v Nastavenia › Účty › Pridať účet.",
   "serverTakesFilesHttpsOnly": "Tento server prijíma súbory len na svojej adrese https. Zmeňte jeho adresu v Nastavenia › Účty › Adresy.",
   "shortcutFocusMessageBox": "Prejsť do poľa správy",
-  "shortcutDictate": "Spustiť alebo zastaviť diktovanie"
+  "shortcutDictate": "Spustiť alebo zastaviť diktovanie",
+  "libreChatToolSignIn": "Prihláste sa do {server} v LibreChate na webe",
+  "@libreChatToolSignIn": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  }
 }

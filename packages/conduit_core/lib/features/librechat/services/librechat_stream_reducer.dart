@@ -4,6 +4,7 @@ import 'package:collection/collection.dart';
 
 import 'package:conduit_core/features/librechat/models/librechat_stream_event.dart';
 import 'package:conduit_core/features/librechat/services/librechat_message_mapper.dart';
+import 'package:conduit_core/features/librechat/services/librechat_sign_in_wait.dart';
 
 /// Builds a LibreChat reply's parts from its stream, for display while it
 /// streams.
@@ -105,8 +106,17 @@ final class LibreChatStreamReducer {
             !const DeepCollectionEquality().equals(
               _shown(content),
               _shown(_parts),
-            );
+            ) ||
+        // One asked for within an answer is in no snapshot: nothing can be told of it.
+        _signInPrompts(state['replayEvents']).asked
+            .any((it) => _waits(it.part) != _waits(_partAt(it.index)));
   }
+
+  Map<String, dynamic>? _partAt(int index) =>
+      index < _parts.length ? _parts[index] : null;
+
+  static bool _waits(Map<String, dynamic>? part) =>
+      part != null && libreChatSignInWait([part]) != null;
 
   /// What [parts] show, in one form for the server's and the stream's: the
   /// items a reply is drawn from, without their ids, with a tool's arguments
@@ -171,6 +181,9 @@ final class LibreChatStreamReducer {
               part is Map ? Map<String, dynamic>.from(part) : null,
           ]);
         changed = true;
+      }
+      if (state['replayEvents'] case final List<dynamic> events) {
+        changed = _takeSignInPrompts(events) || changed;
       }
       // The snapshot carries the live pause, if any: one missing from it
       // was answered meanwhile (on another device, say). A pause that
@@ -368,6 +381,59 @@ final class LibreChatStreamReducer {
     return step;
   }
 
+  /// The sign-ins asked for before the answer in a snapshot's [events], the only place
+  /// where LibreChat hands them back: its content doesn't have them. Without those whose
+  /// place the answer has by now, and those that are over and were never shown.
+  ({
+    List<({int index, Map<String, dynamic> part})> asked,
+    Iterable<_Step> steps,
+  })
+  _signInPrompts(Object? events) {
+    final read = LibreChatStreamReducer();
+    for (final event in events is List ? events : const <Object?>[]) {
+      if (event case {
+        'event': final String name,
+        'data': final Map<dynamic, dynamic> data,
+      }) {
+        read.apply(LibreChatStreamStep(name, Map<String, dynamic>.from(data)));
+      }
+    }
+    return (
+      asked: [
+        for (final (index, part) in read._parts.indexed)
+          if (part != null && isLibreChatSignInPrompt(part))
+            if (_partAt(index) case final shown
+                when shown == null
+                    ? _waits(part)
+                    : isLibreChatSignInPrompt(shown))
+              (index: index, part: part),
+      ],
+      steps: read._steps.values,
+    );
+  }
+
+  bool _takeSignInPrompts(List<dynamic> events) {
+    final (:asked, :steps) = _signInPrompts(events);
+    for (final (:index, :part) in asked) {
+      _setPart(index, part);
+    }
+    for (final step in steps) {
+      _steps.putIfAbsent(step.id, () => step);
+    }
+    return asked.isNotEmpty;
+  }
+
+  /// A sign-in that was asked for before the answer gives its place to what comes there
+  /// (the web client's rule).
+  void _dropSignInPrompt(int index) {
+    if (index >= _parts.length || !isLibreChatSignInPrompt(_parts[index])) {
+      return;
+    }
+    for (var i = 0; i < _parts.length; i++) {
+      if (isLibreChatSignInPrompt(_parts[i])) _parts[i] = null;
+    }
+  }
+
   void _setPart(int index, Map<String, dynamic> part) {
     while (_parts.length <= index) {
       _parts.add(null);
@@ -378,6 +444,7 @@ final class LibreChatStreamReducer {
   bool _appendDelta(int index, Map<dynamic, dynamic> piece) {
     final type = piece['type'];
     if (type is! String) return false;
+    _dropSignInPrompt(index);
     final existing = index < _parts.length ? _parts[index] : null;
     final existingType = existing?['type'] as String?;
     if (existingType != null && !_compatible(existingType, type)) return false;
@@ -411,6 +478,10 @@ final class LibreChatStreamReducer {
     Map<String, dynamic> incoming, {
     bool finalUpdate = false,
   }) {
+    if (incoming['name'] case final String name
+        when name.isNotEmpty && !isLibreChatSignInPromptName(name)) {
+      _dropSignInPrompt(index);
+    }
     final existing = index < _parts.length ? _parts[index] : null;
     if (existing != null && existing['type'] != 'tool_call') return false;
     final current = existing?['tool_call'] is Map
@@ -431,7 +502,10 @@ final class LibreChatStreamReducer {
     }
 
     final next = <String, dynamic>{
-      ...current,
+      ...current
+        // A step that comes without them waits no more.
+        ..remove('auth')
+        ..remove('expires_at'),
       'type': 'tool_call',
       'id': firstNonEmpty(incoming['id'], current['id']) ?? '',
       'name': firstNonEmpty(incoming['name'], current['name']) ?? '',

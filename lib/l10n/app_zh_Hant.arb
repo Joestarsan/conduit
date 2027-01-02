@@ -6208,5 +6208,13 @@
   "answerErrorLibreChatHttpsOnly": "此伺服器只在其 https 位址接收訊息、變更和檔案。請在「設定 › 帳戶 › 新增帳戶」中用該位址重新登入。",
   "serverTakesFilesHttpsOnly": "此伺服器只在其 https 位址接收檔案。請在「設定 › 帳戶 › 位址」中變更其位址。",
   "shortcutFocusMessageBox": "前往訊息框",
-  "shortcutDictate": "開始或停止聽寫"
+  "shortcutDictate": "開始或停止聽寫",
+  "libreChatToolSignIn": "請在網頁版 LibreChat 中登入 {server}",
+  "@libreChatToolSignIn": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  }
 }

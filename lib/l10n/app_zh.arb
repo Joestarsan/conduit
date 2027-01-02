@@ -6208,5 +6208,13 @@
   "answerErrorLibreChatHttpsOnly": "此服务器只在其 https 地址接收消息、更改和文件。请在“设置 › 账户 › 添加账户”中用该地址重新登录。",
   "serverTakesFilesHttpsOnly": "此服务器只在其 https 地址接收文件。请在“设置 › 账户 › 地址”中更改其地址。",
   "shortcutFocusMessageBox": "转到消息框",
-  "shortcutDictate": "开始或停止听写"
+  "shortcutDictate": "开始或停止听写",
+  "libreChatToolSignIn": "请在网页版 LibreChat 中登录 {server}",
+  "@libreChatToolSignIn": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  }
 }

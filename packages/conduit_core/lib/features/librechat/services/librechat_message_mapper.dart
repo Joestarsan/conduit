@@ -7,6 +7,7 @@ import 'package:conduit_core/database/mappers/chat_blob_mapper.dart';
 import 'package:conduit_core/features/librechat/models/librechat_message.dart';
 import 'package:conduit_core/features/librechat/models/librechat_model.dart';
 import 'package:conduit_core/features/librechat/models/librechat_transport.dart';
+import 'package:conduit_core/features/librechat/services/librechat_sign_in_wait.dart';
 
 /// The key LibreChat's own record sits under, in a stored message payload
 /// and in a stored chat blob.
@@ -174,11 +175,13 @@ abstract final class LibreChatMessageMapper {
 
   /// Open WebUI output items for a reply's [parts]. [inProgress] marks the
   /// last reasoning, and every tool call still without a result, as still
-  /// running; in a reply that has ended, such a call stopped unfinished.
+  /// running; in a reply that has ended, such a call stopped unfinished. One that waits
+  /// for a sign-in is headed by [signInWords] while it runs ([libreChatSignInServer]).
   static List<Map<String, dynamic>> outputItems(
     List<Map<String, dynamic>> parts, {
     bool inProgress = false,
     LibreChatCitations? citations,
+    String Function(String server)? signInWords,
   }) {
     final cite = citations ?? LibreChatCitations.none();
     final items = <Map<String, dynamic>>[];
@@ -228,7 +231,14 @@ abstract final class LibreChatMessageMapper {
             // each call keeps its own result.
             var id = _callId(map);
             if (!usedIds.add(id)) usedIds.add(id = '$id#$index');
-            items.addAll(_toolCallItems(map, id: id, running: inProgress));
+            items.addAll(
+              _toolCallItems(
+                map,
+                id: id,
+                running: inProgress,
+                signInWords: signInWords,
+              ),
+            );
           }
       }
     }
@@ -254,6 +264,7 @@ abstract final class LibreChatMessageMapper {
     Map<String, dynamic> call, {
     required String id,
     required bool running,
+    String Function(String server)? signInWords,
   }) {
     final unfinished = running ? 'in_progress' : 'incomplete';
     final type = call['type'];
@@ -308,6 +319,9 @@ abstract final class LibreChatMessageMapper {
       ];
     }
     final awaitingApproval = !done && call['approval'] is Map;
+    final signIn = running && !awaitingApproval
+        ? libreChatSignInServer(call)
+        : null;
     return [
       {
         'type': 'function_call',
@@ -323,6 +337,8 @@ abstract final class LibreChatMessageMapper {
             : awaitingApproval
             ? 'pending'
             : unfinished,
+        if (signIn != null && signInWords != null)
+          'display_labels': {'running': signInWords(signIn)},
       },
       if (done)
         {

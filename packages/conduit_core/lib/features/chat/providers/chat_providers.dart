@@ -145,6 +145,7 @@ import 'package:conduit_core/features/channels/utils/channel_link_target.dart'
     show openWebUiServerInCharge;
 import 'package:conduit_core/network/server_origin.dart' show joinServerAddress;
 import 'package:conduit_core/providers/backend_mode_providers.dart';
+import 'package:conduit_core/features/librechat/services/librechat_sign_in_wait.dart';
 import 'package:conduit_core/features/librechat/services/librechat_errors.dart';
 import 'package:conduit_core/features/librechat/services/librechat_message_mapper.dart';
 import 'package:conduit_core/features/librechat/services/librechat_provenance.dart';

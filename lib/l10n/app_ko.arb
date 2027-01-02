@@ -5974,5 +5974,13 @@
   "answerErrorLibreChatHttpsOnly": "이 서버는 https 주소에서만 메시지, 변경 내용, 파일을 받습니다. 설정 › 계정 › 계정 추가에서 그 주소로 다시 로그인하세요.",
   "serverTakesFilesHttpsOnly": "이 서버는 https 주소에서만 파일을 받습니다. 설정 › 계정 › 주소에서 주소를 변경하세요.",
   "shortcutFocusMessageBox": "메시지 입력란으로 이동",
-  "shortcutDictate": "받아쓰기 시작 또는 중지"
+  "shortcutDictate": "받아쓰기 시작 또는 중지",
+  "libreChatToolSignIn": "웹의 LibreChat에서 {server}에 로그인하세요",
+  "@libreChatToolSignIn": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  }
 }

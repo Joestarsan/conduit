@@ -1493,6 +1493,11 @@ abstract base class CoreStrings {
   ///
   /// Shown when a Hermes question form is answered after Hermes stopped listing it (answered on another surface, or expired); the form closes and the answer was not sent.
   String get hermesClarifyAlreadySettled;
+
+  /// Sign in to {server} in LibreChat on the web
+  ///
+  /// Heads a tool's step in a LibreChat answer, in place of the tool's name, while that tool's server waits for the person to sign in to it on LibreChat's web page. {server} is the tool server's name.
+  String libreChatToolSignIn(Object server);
 }
 
 final class _CoreStringsEn extends CoreStrings {
@@ -2376,6 +2381,9 @@ final class _CoreStringsEn extends CoreStrings {
 
   @override
   String get hermesClarifyAlreadySettled => 'This question was already answered elsewhere or has expired, so your answer wasn\'t sent.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Sign in to $server in LibreChat on the web';
 }
 
 final class _CoreStringsCs extends CoreStrings {
@@ -3259,6 +3267,9 @@ final class _CoreStringsCs extends CoreStrings {
 
   @override
   String get hermesClarifyAlreadySettled => 'Na tuto otázku už bylo odpovězeno jinde nebo vypršela, takže vaše odpověď nebyla odeslána.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Přihlaste se k $server v LibreChatu na webu';
 }
 
 final class _CoreStringsDe extends CoreStrings {
@@ -4142,6 +4153,9 @@ final class _CoreStringsDe extends CoreStrings {
 
   @override
   String get hermesClarifyAlreadySettled => 'Diese Frage wurde bereits anderswo beantwortet oder ist abgelaufen, daher wurde deine Antwort nicht gesendet.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'In LibreChat im Web bei $server anmelden';
 }
 
 final class _CoreStringsEs extends CoreStrings {
@@ -5025,6 +5039,9 @@ final class _CoreStringsEs extends CoreStrings {
 
   @override
   String get hermesClarifyAlreadySettled => 'Esta pregunta ya se respondió en otro lugar o caducó, así que tu respuesta no se envió.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Inicia sesión en $server desde LibreChat en la web';
 }
 
 final class _CoreStringsFr extends CoreStrings {
@@ -5908,6 +5925,9 @@ final class _CoreStringsFr extends CoreStrings {
 
   @override
   String get hermesClarifyAlreadySettled => 'Cette question a déjà reçu une réponse ailleurs ou a expiré : votre réponse n\'a pas été envoyée.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Connectez-vous à $server dans LibreChat sur le web';
 }
 
 final class _CoreStringsIt extends CoreStrings {
@@ -6791,6 +6811,9 @@ final class _CoreStringsIt extends CoreStrings {
 
   @override
   String get hermesClarifyAlreadySettled => 'A questa domanda è già stata data risposta altrove oppure è scaduta, quindi la tua risposta non è stata inviata.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Accedi a $server in LibreChat sul web';
 }
 
 final class _CoreStringsJa extends CoreStrings {
@@ -7674,6 +7697,9 @@ final class _CoreStringsJa extends CoreStrings {
 
   @override
   String get hermesClarifyAlreadySettled => 'この質問は別の場所で回答済みか期限切れのため、回答は送信されませんでした。';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Web版LibreChatで$serverにサインインしてください';
 }
 
 final class _CoreStringsKo extends CoreStrings {
@@ -8557,6 +8583,9 @@ final class _CoreStringsKo extends CoreStrings {
 
   @override
   String get hermesClarifyAlreadySettled => '이 질문은 이미 다른 곳에서 답변되었거나 만료되어 답변을 보내지 않았습니다.';
+
+  @override
+  String libreChatToolSignIn(Object server) => '웹의 LibreChat에서 $server에 로그인하세요';
 }
 
 final class _CoreStringsNl extends CoreStrings {
@@ -9440,6 +9469,9 @@ final class _CoreStringsNl extends CoreStrings {
 
   @override
   String get hermesClarifyAlreadySettled => 'Deze vraag is elders al beantwoord of verlopen, dus je antwoord is niet verzonden.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Meld je aan bij $server in LibreChat op het web';
 }
 
 final class _CoreStringsPl extends CoreStrings {
@@ -10323,6 +10355,9 @@ final class _CoreStringsPl extends CoreStrings {
 
   @override
   String get hermesClarifyAlreadySettled => 'Na to pytanie już odpowiedziano gdzie indziej lub wygasło, więc Twoja odpowiedź nie została wysłana.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Zaloguj się do $server w LibreChat w przeglądarce';
 }
 
 final class _CoreStringsRu extends CoreStrings {
@@ -11206,6 +11241,9 @@ final class _CoreStringsRu extends CoreStrings {
 
   @override
   String get hermesClarifyAlreadySettled => 'На этот вопрос уже ответили в другом месте, или его срок истёк, поэтому ваш ответ не отправлен.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Войдите в $server в веб-версии LibreChat';
 }
 
 final class _CoreStringsSk extends CoreStrings {
@@ -12089,6 +12127,9 @@ final class _CoreStringsSk extends CoreStrings {
 
   @override
   String get hermesClarifyAlreadySettled => 'Na túto otázku už bolo odpovedané inde alebo jej platnosť vypršala, takže vaša odpoveď nebola odoslaná.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Prihláste sa do $server v LibreChate na webe';
 }
 
 final class _CoreStringsZh extends CoreStrings {
@@ -12972,6 +13013,9 @@ final class _CoreStringsZh extends CoreStrings {
 
   @override
   String get hermesClarifyAlreadySettled => '此问题已在别处回答或已过期，因此你的回答未发送。';
+
+  @override
+  String libreChatToolSignIn(Object server) => '请在网页版 LibreChat 中登录 $server';
 }
 
 final class _CoreStringsZhHant extends CoreStrings {
@@ -13855,4 +13899,7 @@ final class _CoreStringsZhHant extends CoreStrings {
 
   @override
   String get hermesClarifyAlreadySettled => '此問題已在別處回答或已過期，因此你的回答未傳送。';
+
+  @override
+  String libreChatToolSignIn(Object server) => '請在網頁版 LibreChat 中登入 $server';
 }

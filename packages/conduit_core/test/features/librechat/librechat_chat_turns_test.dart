@@ -54,6 +54,7 @@ import 'package:riverpod/misc.dart' show ProviderListenable;
 import 'package:riverpod/riverpod.dart';
 import 'package:test/test.dart';
 
+import 'librechat_sign_in_wait_cases.dart';
 import 'support/scripted_host.dart';
 
 const _root = '00000000-0000-0000-0000-000000000000';
@@ -932,6 +933,13 @@ void main() {
       ..contains('done="true"')
       ..not((it) => it.contains('status="in_progress"'));
   });
+
+  signInWaitCases(
+    () => (container: container, chat: chat),
+    visible: visible,
+    shown: shown,
+    until: _until,
+  );
 
   test('New Chat while the start waits keeps the old turn out of the new '
       'draft, and the named chat is listed', () async {

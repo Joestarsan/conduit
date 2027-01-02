@@ -6207,5 +6207,13 @@
   "answerErrorLibreChatHttpsOnly": "Deze server neemt berichten, wijzigingen en bestanden alleen aan op zijn https-adres. Log daar opnieuw in via Instellingen › Accounts › Account toevoegen.",
   "serverTakesFilesHttpsOnly": "Deze server neemt bestanden alleen aan op zijn https-adres. Wijzig het adres in Instellingen › Accounts › Adressen.",
   "shortcutFocusMessageBox": "Naar het berichtvak",
-  "shortcutDictate": "Dicteren starten of stoppen"
+  "shortcutDictate": "Dicteren starten of stoppen",
+  "libreChatToolSignIn": "Meld je aan bij {server} in LibreChat op het web",
+  "@libreChatToolSignIn": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  }
 }

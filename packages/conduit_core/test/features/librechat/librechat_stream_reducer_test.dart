@@ -1,8 +1,11 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:checks/checks.dart';
+import 'package:clock/clock.dart';
 import 'package:conduit_core/features/librechat/models/librechat_stream_event.dart';
 import 'package:conduit_core/features/librechat/services/librechat_message_mapper.dart';
+import 'package:conduit_core/features/librechat/services/librechat_sign_in_wait.dart';
 import 'package:conduit_core/features/librechat/services/librechat_stream_reducer.dart';
 import 'package:conduit_core/services/sse_frame_scanner.dart';
 import 'package:test/test.dart';
@@ -395,5 +398,288 @@ void main() {
     );
     check(changed).isFalse();
     check(reducer.parts.single).deepEquals({'type': 'text', 'text': 'hi'});
+  });
+
+  group('a tool that waits for a sign-in', () {
+    final until = DateTime.utc(2027, 3, 9, 14, 10);
+    LibreChatStreamStep step(String name, {String id = 's', int index = 0}) =>
+        LibreChatStreamStep('on_run_step', {
+          'id': id,
+          'index': index,
+          'stepDetails': {
+            'type': 'tool_calls',
+            'tool_calls': [
+              {'id': 'c-$id', 'name': name, 'args': ''},
+            ],
+          },
+        });
+    LibreChatStreamStep delta(String name, {bool auth = false}) =>
+        LibreChatStreamStep('on_run_step_delta', {
+          'id': 's',
+          'delta': {
+            'type': 'tool_calls',
+            'tool_calls': [
+              {'id': 'c-s', 'name': name, 'args': ''},
+            ],
+            if (auth) ...{
+              'auth': 'https://id.example.test/authorize?state=private',
+              'expires_at': until.millisecondsSinceEpoch,
+            },
+          },
+        });
+    List<Object?> says(LibreChatStreamReducer reducer, {Duration? late}) => [
+      for (final item in withClock(
+        Clock.fixed(
+          until.add(late ?? const Duration(minutes: -5)),
+        ),
+        () => LibreChatMessageMapper.outputItems(
+          reducer.parts,
+          inProgress: true,
+          signInWords: (server) => 'Sign in to $server',
+        ),
+      ))
+        if (item['type'] == 'function_call')
+          (item['display_labels'] as Map?)?['running'],
+    ];
+
+    for (final (name, server) in [
+      ('list_berths_mcp_Harbour', 'Harbour'),
+      ('get_mcp_version_mcp_Harbour', 'Harbour'),
+      ('oauth_mcp_Harbour_mcp_Desk', 'Harbour_mcp_Desk'),
+      // An Action's domain, as the server sends it and as it is stored.
+      ('tides_action_tide_test', 'tide.test'),
+      ('tides_action_tide---test', 'tide.test'),
+      ('tides_action_localhost', 'localhost'),
+      ('get_action_status_mcp_Harbour', 'Harbour'),
+      ('get_mcp_version_action_tide_test', 'tide.test'),
+      // The domain is not readable: the tool's own name.
+      ('tides_action_aGFyYm91cg', 'tides'),
+      ('tides', 'tides'),
+    ]) {
+      test('$name names $server, while it waits and no longer', () {
+        final reducer = LibreChatStreamReducer()..apply(step(name));
+        check(says(reducer)).deepEquals([null]);
+        reducer.apply(delta(name, auth: true));
+        check(says(reducer)).deepEquals(['Sign in to $server']);
+        check(says(reducer, late: Duration.zero)).deepEquals([null]);
+        check(libreChatSignInEnds(reducer.parts)).equals(until);
+
+        // Signed in, the same step comes without the link.
+        reducer.apply(delta(name));
+        check(says(reducer)).deepEquals([null]);
+        check(libreChatSignInEnds(reducer.parts)).isNull();
+      });
+    }
+
+    test('the link is in nothing that is shown or stored', () {
+      final reducer = LibreChatStreamReducer()
+        ..apply(step('list_berths_mcp_Harbour'))
+        ..apply(delta('list_berths_mcp_Harbour', auth: true));
+      for (final running in [true, false]) {
+        check(
+          jsonEncode(
+            LibreChatMessageMapper.outputItems(
+              reducer.parts,
+              inProgress: running,
+              signInWords: (server) => 'Sign in to $server',
+            ),
+          ),
+        ).not((it) => it.contains('private'));
+      }
+    });
+
+    test('done or failed, it says nothing of a sign-in', () {
+      const name = 'list_berths_mcp_Harbour';
+      final reducer = LibreChatStreamReducer()
+        ..apply(step(name))
+        ..apply(delta(name, auth: true))
+        ..apply(
+          const LibreChatStreamStep('on_run_step_completed', {
+            'result': {
+              'id': 's',
+              'index': 0,
+              'tool_call': {'id': 'c-s', 'name': name, 'output': 'Error'},
+            },
+          }),
+        );
+      check(says(reducer)).deepEquals([null]);
+      check(libreChatSignInEnds(reducer.parts)).isNull();
+    });
+
+    test('a stream joined again waits only if the server says so', () {
+      const name = 'list_berths_mcp_Harbour';
+      for (final told in [true, false]) {
+        final reducer = LibreChatStreamReducer()
+          ..apply(step(name))
+          ..apply(delta(name, auth: true))
+          ..apply(
+            LibreChatStreamSync(
+              resumeState: {
+                'aggregatedContent': [
+                  {
+                    'type': 'tool_call',
+                    'tool_call': {
+                      'id': 'c-s',
+                      'name': name,
+                      'args': '',
+                      if (told) ...{
+                        'auth': 'https://id.example.test/',
+                        'expires_at': until.millisecondsSinceEpoch,
+                      },
+                    },
+                  },
+                ],
+              },
+              pendingEvents: const [],
+            ),
+          );
+        check(says(reducer)).deepEquals([told ? 'Sign in to Harbour' : null]);
+      }
+    });
+
+    test('a stream joined again has the sign-in asked for before the answer', () {
+      const name = 'oauth_mcp_Harbour';
+      Map<String, Object?> raw(LibreChatStreamStep step) => {
+        'event': step.name,
+        'data': step.data,
+      };
+      final asked = [raw(step(name)), raw(delta(name, auth: true))];
+      LibreChatStreamSync joined(
+        List<Object?> events, [
+        List<Object?> content = const [],
+      ]) => LibreChatStreamSync(
+        resumeState: {'aggregatedContent': content, 'replayEvents': events},
+        pendingEvents: const [],
+      );
+
+      // The app was away, or started meanwhile.
+      final fresh = LibreChatStreamReducer();
+      check(fresh.apply(joined(asked))).isTrue();
+      check(says(fresh)).deepEquals(['Sign in to Harbour']);
+      fresh.apply(delta(name));
+      check(says(fresh)).deepEquals([null]);
+
+      // Signed in while it was away.
+      for (final over in [
+        [raw(step(name)), raw(delta(name))],
+        [
+          ...asked,
+          {
+            'event': 'on_run_step_completed',
+            'data': {
+              'result': {
+                'id': 's',
+                'index': 0,
+                'tool_call': {'id': 'c-s', 'name': name, 'output': 'Done'},
+              },
+            },
+          },
+        ],
+      ]) {
+        final back = LibreChatStreamReducer()
+          ..apply(step(name))
+          ..apply(delta(name, auth: true))
+          ..apply(joined(over));
+        check(says(back)).deepEquals([null]);
+        check(libreChatSignInEnds(back.parts)).isNull();
+      }
+
+      // The answer has its place by now.
+      const words = {'type': 'text', 'text': 'Two berths are free.'};
+      final answered = LibreChatStreamReducer()..apply(joined(asked, [words]));
+      check(answered.parts.single).deepEquals(words);
+    });
+
+    test('a silent stream is joined again for what became of such a sign-in', () {
+      const name = 'oauth_mcp_Harbour';
+      Map<String, dynamic> state(
+        List<LibreChatStreamStep> events, [
+        List<Object?> content = const [],
+      ]) => {
+        'aggregatedContent': content,
+        'replayEvents': [
+          for (final it in events) {'event': it.name, 'data': it.data},
+        ],
+      };
+      final asked = state([step(name), delta(name, auth: true)]);
+      final over = state([step(name), delta(name)]);
+      withClock(Clock.fixed(until.add(const Duration(minutes: -5))), () {
+        final waits = LibreChatStreamReducer()
+          ..apply(step(name))
+          ..apply(delta(name, auth: true));
+        check(waits.differs(asked)).isFalse();
+        check(waits.differs(over)).isTrue();
+        check(waits.differs(const {'aggregatedContent': <Object?>[]})).isFalse();
+        check(LibreChatStreamReducer().differs(asked)).isTrue();
+
+        // Joined once, the two are alike.
+        for (final now in [asked, over]) {
+          waits.apply(
+            LibreChatStreamSync(resumeState: now, pendingEvents: const []),
+          );
+          check(waits.differs(now)).isFalse();
+        }
+
+        // The answer has its place by now.
+        const words = {'type': 'text', 'text': 'Two berths are free.'};
+        final answered = state([step(name), delta(name, auth: true)], [words]);
+        final reducer = LibreChatStreamReducer()
+          ..apply(
+            LibreChatStreamSync(resumeState: answered, pendingEvents: const []),
+          );
+        check(reducer.differs(answered)).isFalse();
+
+        // In the middle of an answer the server's copy never has it.
+        const tool = 'list_berths_mcp_Harbour';
+        final within = LibreChatStreamReducer()
+          ..apply(step(tool))
+          ..apply(delta(tool, auth: true));
+        check(
+          within.differs({
+            'aggregatedContent': [
+              {
+                'type': 'tool_call',
+                'tool_call': {'id': 'c-s', 'name': tool, 'args': ''},
+              },
+            ],
+          }),
+        ).isFalse();
+      });
+    });
+
+    test('a sign-in asked for before the answer gives it its place', () {
+      for (final tool in [false, true]) {
+        final reducer = LibreChatStreamReducer()
+          ..apply(step('oauth_mcp_Harbour'))
+          ..apply(delta('oauth_mcp_Harbour', auth: true));
+        if (tool) {
+          reducer.apply(step('list_berths_mcp_Harbour', id: 'next'));
+          check((reducer.parts.single['tool_call'] as Map)['name'])
+              .equals('list_berths_mcp_Harbour');
+          check(says(reducer)).deepEquals([null]);
+          continue;
+        }
+        reducer
+          ..apply(
+            const LibreChatStreamStep('on_run_step', {
+              'id': 'words',
+              'index': 0,
+              'stepDetails': {'type': 'message_creation'},
+            }),
+          )
+          ..apply(
+            const LibreChatStreamStep('on_message_delta', {
+              'id': 'words',
+              'delta': {
+                'content': [
+                  {'type': 'text', 'text': 'Two berths are free.'},
+                ],
+              },
+            }),
+          );
+        check(reducer.parts.single)
+            .deepEquals({'type': 'text', 'text': 'Two berths are free.'});
+      }
+    });
   });
 }

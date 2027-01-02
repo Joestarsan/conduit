@@ -15514,5 +15514,15 @@
   "shortcutDictate": "Start or Stop Dictation",
   "@shortcutDictate": {
     "description": "A keyboard shortcut's name in the system's list of shortcuts: starts dictation, or stops it."
+  },
+  "libreChatToolSignIn": "Sign in to {server} in LibreChat on the web",
+  "@libreChatToolSignIn": {
+    "description": "Heads a tool's step in a LibreChat answer, in place of the tool's name, while that tool's server waits for the person to sign in to it on LibreChat's web page. {server} is the tool server's name.",
+    "placeholders": {
+      "server": {
+        "type": "String",
+        "example": "Harbour"
+      }
+    }
   }
 }

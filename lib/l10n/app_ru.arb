@@ -6245,5 +6245,13 @@
   "answerErrorLibreChatHttpsOnly": "Этот сервер принимает сообщения, изменения и файлы только по своему адресу https. Войдите там ещё раз: Настройки › Аккаунты › Добавить аккаунт.",
   "serverTakesFilesHttpsOnly": "Этот сервер принимает файлы только по своему адресу https. Измените его адрес: Настройки › Аккаунты › Адреса.",
   "shortcutFocusMessageBox": "Перейти к полю сообщения",
-  "shortcutDictate": "Начать или остановить диктовку"
+  "shortcutDictate": "Начать или остановить диктовку",
+  "libreChatToolSignIn": "Войдите в {server} в веб-версии LibreChat",
+  "@libreChatToolSignIn": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  }
 }

@@ -6208,5 +6208,13 @@
   "answerErrorLibreChatHttpsOnly": "Dieser Server nimmt Nachrichten, Änderungen und Dateien nur unter seiner https-Adresse an. Melde dich dort noch einmal an, unter Einstellungen › Konten › Konto hinzufügen.",
   "serverTakesFilesHttpsOnly": "Dieser Server nimmt Dateien nur unter seiner https-Adresse an. Ändere seine Adresse unter Einstellungen › Konten › Adressen.",
   "shortcutFocusMessageBox": "Zum Nachrichtenfeld",
-  "shortcutDictate": "Diktat starten oder beenden"
+  "shortcutDictate": "Diktat starten oder beenden",
+  "libreChatToolSignIn": "In LibreChat im Web bei {server} anmelden",
+  "@libreChatToolSignIn": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  }
 }

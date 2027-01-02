@@ -696,6 +696,8 @@ Future<bool> _runLibreChatTurn(
   ];
   // Its files, too.
   var savedFiles = const <Map<String, dynamic>>[];
+  String signInWords(String server) =>
+      runRef.read(coreStringsProvider).libreChatToolSignIn(server);
   List<StructuredOutputBlock> blocksOf(
     List<Map<String, dynamic>> parts, [
     LibreChatCitations? citations,
@@ -704,6 +706,7 @@ Future<bool> _runLibreChatTurn(
       parts,
       inProgress: true,
       citations: citations,
+      signInWords: signInWords,
     ),
   );
   bool holdsAnswer(List<StructuredOutputBlock> blocks) => blocks.any(
@@ -778,7 +781,14 @@ Future<bool> _runLibreChatTurn(
       ..updateMessageById(serverId, (_) => run.assistant!);
   }
 
+  // A sign-in a tool waits for runs out: it is said no longer.
+  Timer? signInEnds;
   void progress(LibreChatTurnProgress update) {
+    signInEnds?.cancel();
+    final ends = libreChatSignInEnds(update.parts);
+    signInEnds = ends == null
+        ? null
+        : Timer(ends.difference(clock.now()), () => progress(update));
     confirmAssistant(update.responseMessageId);
     materialize();
     if (update.parts.isEmpty) return;
@@ -794,6 +804,11 @@ Future<bool> _runLibreChatTurn(
     }
     lastParts = update.parts;
     attachments = update.attachments;
+    final server = libreChatSignInWait(update.parts);
+    final wait = server == null ? null : signInWords(server);
+    if (run.assistant!.metadata?[kLibreChatSignInWaitKey] != wait) {
+      updateAssistant((message) => _withSignInWait(message, wait));
+    }
     final sources = sourcesOf(citations);
     if (!const ListEquality<String?>().equals(
       [for (final source in sources) source.id],
@@ -839,6 +854,7 @@ Future<bool> _runLibreChatTurn(
   }) {
     if (settled) return;
     settled = true;
+    signInEnds?.cancel();
     final parts = lastParts;
     final citations = citationsOf(attachments);
     final endedItems = parts == null
@@ -858,7 +874,7 @@ Future<bool> _runLibreChatTurn(
     // The half it was picked up from was marked so; its end says what holds.
     ChatMessage over(ChatMessage message) {
       // A question it still waited on ends with it.
-      final last = _withoutPendingAction(message);
+      final last = _withSignInWait(_withoutPendingAction(message), null);
       if (!unfinished &&
           last.metadata?.containsKey(kLibreChatUnfinishedReplyKey) != true) {
         return last;

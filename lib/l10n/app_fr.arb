@@ -6208,5 +6208,13 @@
   "answerErrorLibreChatHttpsOnly": "Ce serveur n'accepte les messages, les modifications et les fichiers qu'à son adresse https. Reconnectez-vous à cette adresse dans Réglages › Comptes › Ajouter un compte.",
   "serverTakesFilesHttpsOnly": "Ce serveur n'accepte les fichiers qu'à son adresse https. Modifiez son adresse dans Réglages › Comptes › Adresses.",
   "shortcutFocusMessageBox": "Aller au champ de message",
-  "shortcutDictate": "Démarrer ou arrêter la dictée"
+  "shortcutDictate": "Démarrer ou arrêter la dictée",
+  "libreChatToolSignIn": "Connectez-vous à {server} dans LibreChat sur le web",
+  "@libreChatToolSignIn": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  }
 }

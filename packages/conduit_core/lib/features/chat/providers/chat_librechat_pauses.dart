@@ -119,6 +119,21 @@ bool _sameLibreChatPause(Map<String, dynamic>? a, Map<String, dynamic>? b) {
   return id is String && id.isNotEmpty && id == b?['actionId'];
 }
 
+/// In the metadata of an answer that is being written: what the person reads at a tool
+/// of it that waits for a sign-in, for as long as one does. Never the link, and never
+/// stored.
+const String kLibreChatSignInWaitKey = 'libreChatSignInWait';
+
+/// [message] with [words] under [kLibreChatSignInWaitKey], or without it.
+ChatMessage _withSignInWait(ChatMessage message, String? words) {
+  final metadata = message.metadata;
+  if (metadata?[kLibreChatSignInWaitKey] == words) return message;
+  return message.copyWith(
+    metadata: {...?metadata, kLibreChatSignInWaitKey: words}
+      ..removeWhere((key, value) => key == kLibreChatSignInWaitKey && value == null),
+  );
+}
+
 ChatMessage _withoutPendingAction(ChatMessage message) {
   final metadata = message.metadata;
   if (metadata == null || !metadata.containsKey(kLibreChatPendingActionKey)) {

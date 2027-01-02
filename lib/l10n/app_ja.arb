@@ -8051,5 +8051,13 @@
   "answerErrorLibreChatHttpsOnly": "このサーバーは https のアドレスでのみメッセージ、変更、ファイルを受け付けます。「設定 › アカウント › アカウントを追加」で、そのアドレスにもう一度サインインしてください。",
   "serverTakesFilesHttpsOnly": "このサーバーは https のアドレスでのみファイルを受け付けます。「設定 › アカウント › アドレス」でアドレスを変更してください。",
   "shortcutFocusMessageBox": "メッセージ入力欄へ移動",
-  "shortcutDictate": "音声入力を開始または停止"
+  "shortcutDictate": "音声入力を開始または停止",
+  "libreChatToolSignIn": "Web版LibreChatで{server}にサインインしてください",
+  "@libreChatToolSignIn": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  }
 }
