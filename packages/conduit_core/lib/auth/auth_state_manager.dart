@@ -4811,7 +4811,7 @@ class AuthStateManager extends _$AuthStateManager {
     if (rejectedToken != null && rejectedToken.isNotEmpty) {
       _publishTokenlessAuthRejection(
         status: AuthStatus.tokenExpired,
-        error: 'Session expired - please sign in again',
+        error: sessionExpiredMessage,
         isLoading: false,
       );
     }
@@ -4922,7 +4922,7 @@ class AuthStateManager extends _$AuthStateManager {
         status: maxRetriesReached ? AuthStatus.error : AuthStatus.tokenExpired,
         error: maxRetriesReached
             ? 'Connection issue - please retry manually'
-            : 'Session expired - please sign in again',
+            : sessionExpiredMessage,
         clearToken: true,
         clearUser: true,
         isLoading: false,
@@ -5414,7 +5414,7 @@ class AuthStateManager extends _$AuthStateManager {
           if (current.isAuthenticated) {
             return current.copyWith(
               status: AuthStatus.tokenExpired,
-              error: 'Session expired - please sign in again',
+              error: sessionExpiredMessage,
               clearToken: true,
               clearUser: true,
               isLoading: false,
@@ -5499,7 +5499,7 @@ class AuthStateManager extends _$AuthStateManager {
     _update(
       (current) => current.copyWith(
         status: AuthStatus.tokenExpired,
-        error: 'Session expired - please sign in again',
+        error: sessionExpiredMessage,
         clearToken: true,
         clearUser: true,
         isLoading: false,

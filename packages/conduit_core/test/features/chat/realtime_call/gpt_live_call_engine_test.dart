@@ -881,15 +881,18 @@ void main() {
     });
   });
 
-  test('a session that runs out of time ends the call and says so', () async {
-    await start();
+  for (final reason in ['expired', 'close_requested', 'remote_hangup', null]) {
+    test('a call the service closes ($reason) ends and says so', () async {
+      await start();
 
-    media.receive({'type': 'session.closed', 'reason': 'expired'});
-    await _settle();
+      media.receive({'type': 'session.closed', 'reason': ?reason});
+      await _settle();
 
-    check(engine.state.phase).equals(RealtimeCallPhase.ended);
-    check(engine.state.errorKind).equals(ChatVoiceModeError.callCutOff);
-  });
+      check(engine.state.phase).equals(RealtimeCallPhase.ended);
+      check(engine.state.error).isNotNull();
+      check(engine.state.errorKind).equals(ChatVoiceModeError.callCutOff);
+    });
+  }
 
   test('a session that never starts fails the call', () {
     fakeAsync((async) {
