@@ -110,9 +110,26 @@ impl ChatStore {
         })
     }
 
-    /// Queues a message behind the running answer.
-    pub fn queue_add(&mut self, add: QueueAdd, cx: &mut Context<Self>) -> Task<bool> {
-        self.queue_call::<methods::QueueAdd>(add, cx)
+    /// Queues a message behind the running answer, and says whether the chat has it
+    /// again if Conduit closes first ([`QueueState::kept`]). The caller reports a refusal
+    /// ([`Self::queue_refused`]): one of a file is said on the file's own chip.
+    pub fn queue_add(
+        &mut self,
+        add: QueueAdd,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<bool, RpcError>> {
+        let call = self.rpc.call::<methods::QueueAdd>(&add);
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let queue = call.await?;
+            let kept = queue.kept;
+            let _ = this.update(cx, |s, cx| s.set_queue(queue, cx));
+            Ok(kept)
+        })
+    }
+
+    /// Reports that the queue refused a message with `e`.
+    pub fn queue_refused(&mut self, e: &RpcError, cx: &mut Context<Self>) {
+        self.failed(ChatAction::Queue, e, cx);
     }
 
     pub fn queue_edit(&mut self, draft_id: &str, text: &str, cx: &mut Context<Self>) -> Task<bool> {

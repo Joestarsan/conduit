@@ -34,10 +34,18 @@ use super::Stores;
 use super::connection::ConnectionEvent;
 use super::navigation::Area;
 use super::rpc::Rpc;
+use super::session::coming_back::Following;
 use super::session::{Backend, Route};
 
+mod hermes_back;
+mod hermes_connection;
+pub use hermes_connection::once_hermes_read;
+mod marks_here;
+use marks_here::MarksHere;
 mod offered;
+mod terminal_pick;
 pub use offered::{go_order, visible_areas, workspace_sections};
+pub use terminal_pick::Refused;
 
 /// Whether `chat_id` is a Hermes session's chat (the daemon's
 /// `local:hermes_<session>`).
@@ -52,17 +60,21 @@ const LISTED: [Area; 4] = [Area::Notes, Area::Channels, Area::Hermes, Area::Term
 
 /// Mark All as Read on Hermes's side while it runs.
 struct HermesMarkAll {
+    /// Its request, counted: a late answer to one before is not its own.
+    asked: u64,
+    /// The connection it was asked of, where known.
+    of: Option<String>,
     /// The sessions unread when it began: they show as read until it
     /// answers.
     held: std::collections::HashSet<String>,
-    /// The sessions marked unread here when it began (their dot shows while
-    /// open): kept for those it could not mark.
-    unread_here: std::collections::HashSet<String>,
+    /// The sessions marked here when it began, each with this mark's number.
+    marks: Vec<(String, u64)>,
 }
 
 #[derive(Default)]
 pub struct AreasStore {
     rpc: Option<Rpc>,
+    hermes_whose: hermes_connection::Whose,
     /// `None` until listed (for this account).
     pub notes: Option<Vec<NoteSummary>>,
     pub channels: Option<Vec<ChannelSummary>>,
@@ -76,9 +88,10 @@ pub struct AreasStore {
     hermes_hidden_known: Vec<HermesSessionDto>,
     /// Hermes sessions marked unread here: their dot shows even while they
     /// are open, until they are opened again.
-    hermes_unread_here: std::collections::HashSet<String>,
+    hermes_unread_here: MarksHere,
     /// Mark All as Read on Hermes's side while it runs (one at a time).
     hermes_mark_all: Option<HermesMarkAll>,
+    hermes_marks_asked: u64,
     pub terminals: Option<Vec<TerminalServerDto>>,
     /// The areas whose list could not be read (and none is held): the
     /// sidebar offers Try Again instead of a loading line.
@@ -90,6 +103,7 @@ pub struct AreasStore {
     pub hermes_answers: (u64, bool),
     /// The server chats send as `terminal_id` (`terminal.select`).
     pub terminal_selected: Option<String>,
+    terminal_pick: terminal_pick::TerminalPick,
     /// The areas whose lists are kept: those shown, and the composer's terminals.
     wanted: BTreeSet<Area>,
     /// Bumped whenever a list changes (the sidebar's rows cache).
@@ -104,6 +118,8 @@ pub struct AreasStore {
     hermes_out: bool,
     /// Somebody asked for the one that is out, or for one it replaced.
     hermes_asked: bool,
+    /// What failed is being read as the gateway comes back.
+    hermes_returning: super::list_retry::Returning,
 }
 
 impl AreasStore {
@@ -145,23 +161,30 @@ impl AreasStore {
     /// Session `id` was marked unread here (`true`), or read or opened
     /// again (`false`).
     pub fn hermes_marked_unread_here(&mut self, id: &str, unread: bool) {
-        if unread {
-            self.hermes_unread_here.insert(id.to_string());
-        } else {
-            self.hermes_unread_here.remove(id);
-        }
+        self.hermes_unread_here.set(id, unread);
+    }
+
+    /// Hermes is asked to mark session `id`, which shows so at once. Answers with
+    /// the mark's number, for [`Self::hermes_mark_ended`].
+    pub fn ask_hermes_mark(&mut self, id: &str, unread: bool) -> u64 {
+        self.hermes_unread_here.ask(id, unread)
+    }
+
+    pub fn hermes_mark_ended(&mut self, number: u64, kept: bool) {
+        self.hermes_unread_here.ended(number, kept);
     }
 
     /// Whether session `id` shows its unread dot while open: the gateway
     /// says it is unread, and it was marked so here.
     pub fn hermes_unread_while_open(&self, id: &str) -> bool {
-        self.hermes_unread_here.contains(id)
+        self.hermes_unread_here.shows(id)
     }
 
     /// The Hermes list as an action on a session answered it.
     pub fn adopt_hermes(&mut self, mut sessions: HermesSessions, cx: &mut Context<Self>) {
         self.hold_marking(&mut sessions);
         self.hermes = Some(sessions);
+        self.hermes_whose.listed(cx.background_executor().now());
         self.failed.remove(&Area::Hermes);
         self.changed(cx);
     }
@@ -200,7 +223,11 @@ impl AreasStore {
             return None;
         }
         let rpc = self.rpc.clone()?;
+        self.hermes_marks_asked += 1;
+        let asked = self.hermes_marks_asked;
         self.hermes_mark_all = Some(HermesMarkAll {
+            asked,
+            of: self.hermes_whose.now.clone(),
             held: self
                 .hermes
                 .iter()
@@ -208,7 +235,7 @@ impl AreasStore {
                 .filter(|s| s.unread == Some(true))
                 .map(|s| s.id.clone())
                 .collect(),
-            unread_here: std::mem::take(&mut self.hermes_unread_here),
+            marks: self.hermes_unread_here.ask_all_read(),
         });
         if let Some(mut sessions) = self.hermes.take() {
             self.hold_marking(&mut sessions);
@@ -224,7 +251,7 @@ impl AreasStore {
                     if s.generation != generation {
                         return;
                     }
-                    let Some(mark) = s.hermes_mark_all.take() else {
+                    let Some(mark) = s.hermes_mark_all.take_if(|m| m.asked == asked) else {
                         return;
                     };
                     match &result {
@@ -237,18 +264,17 @@ impl AreasStore {
                                 .filter(|s| s.unread == Some(true))
                                 .map(|s| s.id.as_str())
                                 .collect();
-                            for id in mark
-                                .unread_here
-                                .iter()
-                                .filter(|id| still.contains(&id.as_str()))
-                            {
-                                s.hermes_unread_here.insert(id.clone());
+                            for (id, number) in &mark.marks {
+                                let kept = !still.contains(&id.as_str());
+                                s.hermes_mark_ended(*number, kept);
                             }
                             s.adopt_hermes(marked.sessions.clone(), cx);
                         }
                         Err(e) => {
                             log::warn!("hermes.markAllRead: {e}");
-                            s.hermes_unread_here.extend(mark.unread_here);
+                            for (_, number) in &mark.marks {
+                                s.hermes_mark_ended(*number, false);
+                            }
                             s.refresh(Area::Hermes, cx);
                         }
                     }
@@ -279,6 +305,7 @@ impl AreasStore {
                     s.hermes_hidden = Some(match result {
                         Ok(list) => {
                             s.hermes_hidden_known = list.sessions.clone();
+                            s.hermes_whose.hidden_listed();
                             Ok(list.sessions)
                         }
                         Err(e) => {
@@ -331,14 +358,18 @@ impl AreasStore {
                 self.hermes = None;
                 self.hermes_out = false;
                 self.hermes_asked = false;
+                self.hermes_returning = Default::default();
                 self.hermes_hidden = None;
                 self.hermes_hidden_known.clear();
-                self.hermes_unread_here.clear();
+                // Mark All as Read, still out, ends the marks made before it.
+                if self.hermes_mark_all.is_none() {
+                    self.hermes_unread_here.clear();
+                }
             }
             Area::Terminal => {
                 self.terminals = None;
                 // The account's pick: the next account's list says its own.
-                self.terminal_selected = None;
+                self.forget_terminal_pick();
             }
             _ => {}
         }
@@ -381,11 +412,11 @@ impl AreasStore {
     }
 
     /// Whether Hermes's conversations, and the archived ones with them, are
-    /// being read because somebody asked: neither's failure shows then. One
-    /// read by itself (an event, the network's return) leaves it on screen,
-    /// or it would come and go with each.
+    /// being read because somebody asked, or the gateway is back: neither's
+    /// failure shows then. One read by itself (an event, the network's return)
+    /// leaves it on screen, or it would come and go with each.
     pub fn hermes_asked(&self) -> bool {
-        self.hermes_out && self.hermes_asked
+        self.hermes_out && (self.hermes_asked || self.hermes_returning.quiet())
     }
 
     /// Hermes's conversations are read once more when they, or the archived
@@ -409,8 +440,9 @@ impl AreasStore {
 
     /// Lists `area` again, if it is shown.
     pub fn refresh(&mut self, area: Area, cx: &mut Context<Self>) {
-        // Hidden Chats, while its pane has been read, follows Hermes.
-        if area == Area::Hermes && self.wanted.contains(&area) && self.hermes_hidden.is_some() {
+        // Hidden Chats, once its pane has asked for them, follows Hermes.
+        let hidden_asked = self.hermes_hidden.is_some() || self.hidden_out;
+        if area == Area::Hermes && self.wanted.contains(&area) && hidden_asked {
             self.refresh_hermes_hidden(cx);
         }
         self.read_list(area, cx);
@@ -485,6 +517,7 @@ impl AreasStore {
                                 Ok(mut sessions) => {
                                     s.hold_marking(&mut sessions);
                                     s.hermes = Some(sessions);
+                                    s.hermes_whose.listed(cx.background_executor().now());
                                     s.failed.remove(&Area::Hermes);
                                 }
                                 Err(e) => {
@@ -493,6 +526,7 @@ impl AreasStore {
                                     s.failed.insert(Area::Hermes);
                                 }
                             }
+                            s.hermes_read_ended(cx);
                             s.changed(cx);
                         }
                     })
@@ -508,7 +542,7 @@ impl AreasStore {
                             match result {
                                 Ok(list) => {
                                     s.terminals = Some(list.servers);
-                                    s.terminal_selected = list.selected_id;
+                                    s.terminal_said(list.selected_id);
                                 }
                                 Err(e) => {
                                     log::warn!("terminal.servers: {e}");
@@ -531,23 +565,6 @@ impl AreasStore {
         self.fetches.insert(area, task);
     }
 
-    /// The terminal servers and the selection, as `terminal.select`
-    /// answered them.
-    pub fn set_terminals(
-        &mut self,
-        servers: conduit_protocol::TerminalServers,
-        cx: &mut Context<Self>,
-    ) {
-        // A list read asked before this answer is older: it must not put
-        // the last pick back.
-        self.fetches.remove(&Area::Terminal);
-        // The list is read, whichever call brought it.
-        self.failed.remove(&Area::Terminal);
-        self.terminals = Some(servers.servers);
-        self.terminal_selected = servers.selected_id;
-        self.changed(cx);
-    }
-
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.revision += 1;
         cx.notify();
@@ -556,6 +573,7 @@ impl AreasStore {
 
 /// Follows the daemon's events and the session for `stores.areas`.
 pub fn wire(stores: &Stores, cx: &mut App) {
+    hermes_connection::wire(stores, cx);
     stores.connection.update(cx, |c, _| {
         c.subscribe(
             "areas",
@@ -580,7 +598,6 @@ pub fn wire(stores: &Stores, cx: &mut App) {
                 ConnectionEvent::Daemon(event) => match event.as_ref() {
                     Event::NotesChanged(_) => Area::Notes,
                     Event::ChannelsChanged => Area::Channels,
-                    Event::HermesChanged(_) => Area::Hermes,
                     Event::TurnFinished(done) if is_hermes_chat(&done.chat_id) => Area::Hermes,
                     // A terminal server comes and goes with the account's
                     // capabilities.
@@ -593,22 +610,14 @@ pub fn wire(stores: &Stores, cx: &mut App) {
         })
         .detach();
     }
-    let last_account: std::rc::Rc<std::cell::RefCell<Option<Option<String>>>> = Default::default();
+    let following = std::cell::RefCell::<Following>::default();
     let check = {
         let s = stores.clone();
         move |cx: &mut App| {
-            let account = s
-                .accounts
-                .read(cx)
-                .list
-                .as_ref()
-                .and_then(|l| l.active_account_id.clone());
-            let changed = last_account
-                .borrow()
-                .as_ref()
-                .is_some_and(|last| *last != account);
-            *last_account.borrow_mut() = Some(account);
-            if changed {
+            let Some(now) = following.borrow_mut().now(&s, cx) else {
+                return;
+            };
+            if now.changed {
                 s.areas.update(cx, |a, cx| a.reset(cx));
             }
             let session = s.session.read(cx);
@@ -624,7 +633,13 @@ pub fn wire(stores: &Stores, cx: &mut App) {
             } else {
                 vec![]
             };
-            s.areas.update(cx, |a, cx| a.set_wanted(&wanted, cx));
+            s.areas.update(cx, |a, cx| {
+                let kept = a.wanted.clone();
+                a.set_wanted(&wanted, cx);
+                for area in kept.into_iter().filter(|a| now.again && wanted.contains(a)) {
+                    a.refresh(area, cx);
+                }
+            });
         }
     };
     let check = std::rc::Rc::new(check);
@@ -870,6 +885,7 @@ mod tests {
                 kind: "system".into(),
                 requires_saved_chat: true,
                 device: false,
+                page_only: false,
             }],
             selected_id: None,
         });

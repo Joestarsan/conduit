@@ -1,6 +1,7 @@
 import 'package:collection/collection.dart';
 
 import '../../../models/chat_message.dart';
+import '../models/hermes_inline_diff.dart';
 import 'hermes_answer_text.dart';
 import 'hermes_message_mapper.dart';
 import 'hermes_tool_details.dart';
@@ -11,15 +12,21 @@ final class HermesKeptTurn {
   const HermesKeptTurn({
     required this.answer,
     required this.finished,
+    this.holes = const [],
     this.rows = const <int>{},
     this.question,
     this.after = 0,
     this.askedSince = 0,
+    this.sentAfter,
     this.at,
   });
 
   final ChatMessage answer;
   final bool finished;
+
+  /// Where in [answer]'s words some did not come here. What is stored is the answer,
+  /// once it has all that did.
+  final List<int> holes;
 
   /// The rows Hermes stored the turn in, as its receipt names them; empty
   /// before the turn ends, and from a Hermes that names none.
@@ -30,6 +37,10 @@ final class HermesKeptTurn {
   final ChatMessage? question;
   final int after;
   final int askedSince;
+
+  /// The newest row Hermes had as it was asked, where that is known. [after] is
+  /// only what this chat had read: rows between the two are another client's.
+  final int? sentAfter;
 
   /// Where the answer already stands by its own id.
   final int? at;
@@ -54,6 +65,33 @@ typedef HermesFoundTurn = ({ChatMessage answer, bool whole});
 /// is sure to repeat, and takes from them what they say more of a tool.
 ({List<ChatMessage> messages, Map<HermesKeptTurn, HermesFoundTurn> found})
 joinHermesKeptTurns(List<ChatMessage> messages, List<HermesKeptTurn> turns) {
+  final goesOn = turns
+      .where((turn) => _runsStill(messages, turn))
+      .firstOrNull;
+  if (goesOn != null) {
+    final running = _running(goesOn);
+    final joined = joinHermesKeptTurns(messages, [
+      for (final turn in turns) identical(turn, goesOn) ? running : turn,
+    ]);
+    return (
+      messages: [
+        // It is the one that is written, not a step of it that is stored.
+        for (final message in joined.messages)
+          message.id != running.answer.id &&
+                  isRestoredHermesDesktopRunningMessage(message)
+              ? message.copyWith(
+                  isStreaming: false,
+                  metadata: {...?message.metadata}
+                    ..remove(kHermesRestoredDesktopRunningMetadataKey),
+                )
+              : message,
+      ],
+      found: {
+        for (final MapEntry(:key, :value) in joined.found.entries)
+          identical(key, running) ? goesOn : key: value,
+      },
+    );
+  }
   final found = <HermesKeptTurn, HermesFoundTurn>{};
   final taken = <int>{};
   final shown = <int, List<ChatMessage>>{};
@@ -63,6 +101,20 @@ joinHermesKeptTurns(List<ChatMessage> messages, List<HermesKeptTurn> turns) {
   ]) {
     final shownAt = _shownAt(messages, turn);
     final (:held, :whole) = _find(messages, turn);
+    if (_hasHoles(turn) && !whole && shownAt == null) {
+      // Not stored as far as it was heard: that stays, in its place.
+      final asked = _askedIn(messages, turn).lastOrNull;
+      if (asked != null) {
+        final rows = _answerAround(messages, asked + 1, turn);
+        for (final index in rows) {
+          shown[index] = const [];
+        }
+        taken.addAll(rows);
+        shown[asked] = [messages[asked], turn.answer];
+        found[turn] = (answer: turn.answer, whole: false);
+        continue;
+      }
+    }
     if (held.isEmpty || held.any(taken.contains)) {
       if (shownAt != null) {
         shown[shownAt] = [turn.answer];
@@ -78,7 +130,9 @@ joinHermesKeptTurns(List<ChatMessage> messages, List<HermesKeptTurn> turns) {
         rows,
         turn.answer,
         // One that says less may have failed here alone.
-        failure: repeated.length == rows.length,
+        failure:
+            repeated.length == rows.length &&
+            !_sameRows(held, _unheardEnd(messages, turn)),
       );
       if (shownAt != null) shown[shownAt] = const [];
       for (final (place, index) in held.indexed) {
@@ -128,12 +182,18 @@ int? _shownAt(List<ChatMessage> messages, HermesKeptTurn turn) {
   HermesKeptTurn turn,
 ) {
   const none = (held: <int>[], whole: false);
-  ({List<int> held, bool whole}) as(List<int> held) => (
-    held: held,
-    whole:
-        turn.finished &&
-        _holdAll([for (final index in held) messages[index]], turn.answer),
-  );
+  final unheard = _unheardEnd(messages, turn);
+  final several = _isUnheard(turn) && _askedIn(messages, turn).length > 1;
+  ({List<int> held, bool whole}) as(List<int> held) {
+    final rows = [for (final index in held) messages[index]];
+    return (
+      held: held,
+      whole:
+          turn.finished &&
+          (_sameRows(held, unheard) ||
+              !several && _holdAll(rows, turn.answer)),
+    );
+  }
 
   if (turn.rows.isNotEmpty) {
     final named = [
@@ -153,14 +213,8 @@ int? _shownAt(List<ChatMessage> messages, HermesKeptTurn turn) {
     }
   }
   if (turn.at case final at?) return as(_answerAround(messages, at, turn));
-  final question = turn.question;
-  if (question == null) return none;
-  bool isOwn(ChatMessage message) {
-    final row = hermesChatMessageRowId(message);
-    // A row the chat knew before is an earlier turn's, whatever it asks.
-    final earlier = row == null ? !turn.finished : row <= turn.after;
-    return !earlier && hermesSameQuestion(message, question);
-  }
+  if (turn.question == null) return none;
+  bool isOwn(ChatMessage message) => _canBeAsked(message, turn, turn.after);
 
   final asked = [
     for (final (index, message) in messages.indexed)
@@ -171,6 +225,7 @@ int? _shownAt(List<ChatMessage> messages, HermesKeptTurn turn) {
     if (asked.isEmpty || !isOwn(messages[asked.last])) return none;
     return (held: _answerAround(messages, asked.last + 1, turn), whole: false);
   }
+  if (unheard != null) return (held: unheard, whole: true);
   final place = asked
       .where((index) => isOwn(messages[index]))
       .elementAtOrNull(turn.askedSince);
@@ -212,6 +267,181 @@ List<int> _answerAround(
   ];
 }
 
+/// Whether [message] can be the question of [turn]. A row up to [after] was there
+/// before, and is an earlier turn's, whatever it asks.
+bool _canBeAsked(ChatMessage message, HermesKeptTurn turn, int after) {
+  final row = hermesChatMessageRowId(message);
+  final earlier = row == null ? !turn.finished : row <= after;
+  final question = turn.question;
+  return message.role == 'user' &&
+      !earlier &&
+      question != null &&
+      hermesSameQuestion(message, question);
+}
+
+/// Whether [turn], which broke off here, is what the session of [messages] runs at:
+/// its question is the last one there, and has no answer to its end. A session can
+/// still count as running for a while after that one is stored.
+bool _runsStill(List<ChatMessage> messages, HermesKeptTurn turn) {
+  if (!_brokeOff(turn) ||
+      !isRestoredHermesDesktopRunningMessage(messages.lastOrNull)) {
+    return false;
+  }
+  final asked = _askedIn(messages, turn);
+  return asked.length == 1 &&
+      asked.single ==
+          messages.lastIndexWhere((message) => message.role == 'user') &&
+      _unheardEnd(messages, turn) == null;
+}
+
+/// [turn] as one that is being written, though not here.
+HermesKeptTurn _running(HermesKeptTurn turn) => HermesKeptTurn(
+  answer: turn.answer.copyWith(
+    error: null,
+    isStreaming: true,
+    metadata: {
+      ...?turn.answer.metadata,
+      kHermesRestoredDesktopRunningMetadataKey: true,
+    },
+  ),
+  finished: false,
+  rows: turn.rows,
+  question: turn.question,
+  after: turn.after,
+  askedSince: turn.askedSince,
+  sentAfter: turn.sentAfter,
+  at: turn.at,
+);
+
+/// Whether [turn] broke off here, without its end being heard.
+bool _brokeOff(HermesKeptTurn turn) =>
+    turn.finished && (turn.answer.error?.turnMayHaveRun ?? false);
+
+bool _hasHoles(HermesKeptTurn turn) => turn.finished && turn.holes.isNotEmpty;
+
+/// Whether more of [turn], which is over here, can be stored than was heard.
+bool _isUnheard(HermesKeptTurn turn) =>
+    _hasHoles(turn) || _brokeOff(turn);
+
+/// Where [messages] have a question that can be the one of [turn]. The first only,
+/// where it is known what was there before.
+List<int> _askedIn(List<ChatMessage> messages, HermesKeptTurn turn) {
+  final after = turn.sentAfter;
+  final asked = [
+    for (final (index, message) in messages.indexed)
+      if (_canBeAsked(message, turn, after ?? turn.after)) index,
+  ];
+  return after == null ? asked : asked.take(1).toList();
+}
+
+/// The rows of [turn], which broke off here without its end being heard, once
+/// [messages] have that end: words, and no tool that more would follow. They are the
+/// answer then. Null while they aren't there, or can't be told from another's.
+///
+/// After [HermesKeptTurn.sentAfter] the first such question is this turn's, whatever
+/// words came here: they can have holes. Where that isn't known, another client may
+/// have asked the same since the chat was read. Then only the one answer counts that
+/// goes on from what was shown here, and with nothing shown yet, the only one.
+List<int>? _unheardEnd(List<ChatMessage> messages, HermesKeptTurn turn) {
+  if (!_isUnheard(turn)) return null;
+  final asked = _askedIn(messages, turn);
+  final known = turn.sentAfter != null;
+  final shown =
+      turn.answer.content.trim().isNotEmpty ||
+      turn.answer.statusHistory.any(_isTool);
+  if (!known && !shown && asked.length > 1) return null;
+  final answers = [
+    for (final index in asked)
+      _answerAround(messages, index + 1, turn),
+  ].where((held) {
+    final rows = [for (final index in held) messages[index]];
+    if (!shown) return true;
+    if (_hasHoles(turn)) return _hasAllHeard(rows, turn);
+    return known || _goesOnFrom(turn.answer, rows);
+  }).toList();
+  if (answers.length != 1) return null;
+  final ended = _hasEnd([for (final index in answers.single) messages[index]]);
+  return ended ? answers.single : null;
+}
+
+/// Whether [rows] have all that was heard of [turn], what lies between its holes in one
+/// piece each: read too early, they don't reach as far yet.
+bool _hasAllHeard(List<ChatMessage> rows, HermesKeptTurn turn) {
+  String letters(String text) => text.replaceAll(RegExp(r'\s+'), '');
+  final stored = letters(rows.map((row) => row.content).join());
+  final words = turn.answer.content;
+  final cuts = [
+    0,
+    for (final hole in turn.holes) hole.clamp(0, words.length),
+    words.length,
+  ]..sort();
+  var from = 0;
+  for (var i = 1; i < cuts.length; i++) {
+    final piece = letters(words.substring(cuts[i - 1], cuts[i]));
+    final at = stored.indexOf(piece, from);
+    if (at < 0) return false;
+    from = at + piece.length;
+  }
+  return _holdTools(rows, turn.answer);
+}
+
+/// Where [messages], a session's transcript, have [question], which was asked
+/// [after] a row of it; -1 where they don't.
+int hermesQuestionAt(
+  List<ChatMessage> messages, {
+  required ChatMessage question,
+  required int after,
+}) => messages.indexWhere(
+  (message) =>
+      message.role == 'user' &&
+      (hermesChatMessageRowId(message) ?? 0) > after &&
+      hermesSameQuestion(message, question),
+);
+
+/// The rows of the answer to [question] that [messages], a session's transcript, has
+/// to its end. The question was asked [after] a row of it; another client may have
+/// asked the same before. Null while the answer isn't there, or not to its end.
+List<ChatMessage>? hermesAnswerHeard(
+  List<ChatMessage> messages, {
+  required ChatMessage question,
+  required int after,
+}) {
+  final asked = hermesQuestionAt(messages, question: question, after: after);
+  if (asked < 0) return null;
+  final rows = [
+    for (final message in messages.skip(asked + 1).takeWhile(
+      (message) => message.role != 'user',
+    ))
+      if (message.role == 'assistant' &&
+          hermesChatMessageRowId(message) != null)
+        message,
+  ];
+  return _hasEnd(rows) ? rows : null;
+}
+
+/// Whether [messages], a session's transcript, end in an answer's words, and in no
+/// question or tool that more would follow.
+bool hermesRowsEndInWords(List<ChatMessage> messages) =>
+    messages.lastOrNull?.role == 'assistant' && _hasEnd(messages);
+
+/// Whether [rows] end in words, and in no tool that more would follow.
+bool _hasEnd(List<ChatMessage> rows) {
+  final last = rows.lastOrNull;
+  return last != null &&
+      last.content.trim().isNotEmpty &&
+      !last.statusHistory.any(_isTool);
+}
+
+bool _sameRows(List<int> held, List<int>? end) =>
+    end != null && const ListEquality<int>().equals(held, end);
+
+/// Whether [rows] begin with what [answer] has, its last word cut or not.
+bool _goesOnFrom(ChatMessage answer, List<ChatMessage> rows) =>
+    _Words(
+      [for (final row in rows) row.content].join('\n'),
+    ).startsWith(answer.content) &&
+    _holdTools(rows, answer);
+
 /// Whether [rows] hold the words of [answer] and its tools, in its order. They
 /// may hold more, also between what came here.
 bool _holdAll(List<ChatMessage> rows, ChatMessage answer) {
@@ -228,6 +458,11 @@ bool _holdAll(List<ChatMessage> rows, ChatMessage answer) {
     }
     if (held < words.length) return false;
   }
+  return _holdTools(rows, answer);
+}
+
+/// Whether [rows] hold the tools of [answer], in its order.
+bool _holdTools(List<ChatMessage> rows, ChatMessage answer) {
   final tools = [for (final row in rows) ...row.statusHistory.where(_isTool)];
   var next = 0;
   for (final tool in answer.statusHistory.where(_isTool)) {
@@ -354,12 +589,12 @@ List<ChatMessage> _withKept(
         ...last.statusHistory,
       ],
       metadata: {
-        // The places of its thoughts are those in the text of all rows.
+        // The places of its thoughts and steps are those in the text of all rows.
         ...?rows.length > 1
-            ? withHermesThoughts(answer.metadata, const [])
+            ? withHermesPlacesOf(answer.metadata, null)
             : answer.metadata,
         ...?last.metadata,
-      },
+      }..remove(kHermesRestoredDesktopRunningMetadataKey),
       error: last.error ?? (failure ? answer.error : null),
     ),
   ];
@@ -396,8 +631,15 @@ ChatStatusUpdate _withDetails(
       HermesToolDetail.of(item) == HermesToolDetail.error
       ? HermesToolDetail.result.title
       : item.title;
-  final own = first?.items ?? tool.items;
   final others = first == null ? more!.items : tool.items;
+  // A stored edit may only name its files, where its stream had their lines.
+  final hasLines = others.any(
+    (item) => isHermesInlineDiffItem(item) && !isHermesChangedPathsItem(item),
+  );
+  final own = [
+    for (final item in first?.items ?? tool.items)
+      if (!hasLines || !isHermesChangedPathsItem(item)) item,
+  ];
   final kinds = own.map(kind).toSet();
   return tool.copyWith(
     items: [
@@ -430,6 +672,8 @@ final class _Words {
   int get length => _text.length;
 
   String from(int start) => _text.substring(start);
+
+  bool startsWith(String text) => _text.startsWith(_spaced(text));
 
   bool endsWith(String text) => _text.endsWith(_spaced(text));
 

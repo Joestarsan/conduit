@@ -117,6 +117,17 @@ class HermesRoom {
   /// starts the log again.
   final int? authorityEpoch;
 
+  HermesRoom named(String name) => HermesRoom(
+    id: id,
+    name: name,
+    memberProfiles: memberProfiles,
+    members: members,
+    updatedAt: updatedAt,
+    disbanded: disbanded,
+    latestSeq: latestSeq,
+    authorityEpoch: authorityEpoch,
+  );
+
   HermesRoomMember? member(String? memberId) {
     if (memberId == null) return null;
     for (final member in members) {
@@ -246,10 +257,13 @@ class HermesRoomContext {
       saved != null &&
       !tooLong &&
       !missingLead &&
-      (purpose.trim() != saved.purpose.trim() ||
-          notes.trim() != saved.notes.trim() ||
-          routing != saved.routing ||
-          leadMemberId != saved.leadMemberId);
+      !isSameAs(saved);
+
+  bool isSameAs(HermesRoomContext other) =>
+      purpose.trim() == other.purpose.trim() &&
+      notes.trim() == other.notes.trim() &&
+      routing == other.routing &&
+      leadMemberId == other.leadMemberId;
 
   static HermesRoomContext? fromJson(Object? json) {
     if (json is! Map) return null;
@@ -307,20 +321,3 @@ bool hermesRoomFits(int seats) =>
     stop: discuss && (working || memberActive),
   );
 }
-
-/// A send that settled in the log releases its draft. A refusal or any
-/// intervening edit leaves the field alone.
-bool hermesRoomDraftSettled({
-  required String? previous,
-  required String? unsent,
-  required bool sentSince,
-  required bool wasSending,
-  required bool sending,
-  required String draft,
-}) =>
-    previous != null &&
-    unsent == null &&
-    !sentSince &&
-    !wasSending &&
-    !sending &&
-    draft.trim() == previous;

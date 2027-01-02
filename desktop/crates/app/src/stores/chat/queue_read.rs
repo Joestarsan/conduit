@@ -39,12 +39,45 @@ impl ChatStore {
         self.is_streaming() && !self.writes() && !self.queue.stop && self.queue.answering
     }
 
+    /// Another device's answer runs that the daemon only told of: the chat is not read
+    /// for it yet.
+    pub fn told_of(&self) -> bool {
+        self.told && self.queue.stop && !self.is_streaming()
+    }
+
+    /// A message typed now would be queued behind the running answer. Behind
+    /// one that waits in the outbox (sent while offline) it is sent, and waits
+    /// there too, unless the daemon offers the queue then: to a Direct model it
+    /// would go at once.
+    pub fn queue_offered(&self) -> bool {
+        self.queue.offer
+            && (self.is_streaming()
+                || self.told_of()
+                || self.answer_queued()
+                || self.question_held())
+    }
+
+    /// Stop stops something.
+    pub fn stoppable(&self) -> bool {
+        self.told_of() || self.is_streaming() && !self.answer_waits()
+    }
+
+    /// A message waits to be sent in the chat: here, or at the Desktop Gateway of a
+    /// Hermes chat (the core's `activeChatHasWaitingMessageProvider`).
+    pub fn message_waits(&self, cx: &App) -> bool {
+        !self.queue.drafts.is_empty()
+            || (self.hermes.read(cx).queue()).is_some_and(|queue| !queue.is_empty())
+    }
+
     pub(super) fn set_queue(&mut self, queue: QueueState, cx: &mut Context<Self>) {
         if queue.chat_id != self.chat_id {
             return;
         }
         self.queue_told += 1;
         self.queue_idle &= !queue.answering;
+        if !queue.answering || !self.queue.answering {
+            self.told = queue.answering && !self.is_streaming();
+        }
         if queue != self.queue {
             self.queue = queue;
             self.drop_undo_of_queued();
@@ -98,7 +131,8 @@ impl ChatStore {
                         Ok(_) => {}
                         Err(_) => {
                             failed = TRIES.min(failed + 1);
-                            if !crossed {
+                            // What the daemon told of stands until it says otherwise.
+                            if !crossed && !s.told_of() {
                                 (s.queue.answering, s.queue.stop) = (false, false);
                                 s.queue_idle = false;
                             }
@@ -186,14 +220,23 @@ impl ChatStore {
             .filter_map(|turn| {
                 let id = &turn.message_id;
                 let messages = self.messages();
-                let (text, failed, blocks) = match messages.iter().find(|m| m.id == *id) {
+                let (text, failed, blocks, versions) = match messages.iter().find(|m| m.id == *id) {
                     Some(m) if m.streaming || m.queued.is_some() => return None,
-                    Some(m) => (&m.content, m.error_code.is_some(), &m.blocks),
-                    None => (messages.iter().flat_map(|m| &m.versions))
-                        .find(|v| v.id == *id && !v.streaming)
-                        .map(|v| (&v.content, v.error_code.is_some(), &v.blocks))?,
+                    Some(m) => (
+                        &m.content,
+                        m.error_code.is_some(),
+                        &m.blocks,
+                        m.versions.len(),
+                    ),
+                    // The last under its id: those before it are its own.
+                    None => messages.iter().find_map(|m| {
+                        let mut versions = m.versions.iter().enumerate();
+                        let (at, v) = versions.rfind(|(_, v)| v.id == *id && !v.streaming)?;
+                        Some((&v.content, v.error_code.is_some(), &v.blocks, at))
+                    })?,
                 };
-                if (turn.stale_text.iter().chain(&turn.before)).any(|before| before == text)
+                let mut old = turn.stale.iter().chain(&turn.before);
+                if old.any(|old| old.is_after(versions, text))
                     || text.trim_end().len() < turn.text.trim_end().len()
                     || (!failed && text.trim().is_empty())
                 {

@@ -15,13 +15,45 @@ use conduit_components::views::onboarding::first_run_frame;
 use conduit_components::views::overlays::card_marker;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Div, Entity, FontWeight, Role, SharedString, Stateful, div, px, relative,
+    AnyElement, App, Context, Div, Entity, FontWeight, Role, SharedString, Stateful, Subscription,
+    div, px, relative,
 };
 
 use crate::l10n::{ActiveL10n as _, L10n};
 use crate::shell::sheet::{SheetSpec, present_sheet};
+use crate::stores::Stores;
 use crate::stores::connection::{ConnectionStore, Diagnostics, KeychainFailure, Status};
 use crate::stores::session::SessionStore;
+use crate::views::talks_to::TalksTo;
+
+/// What Send waits for, if for anything of the connection: that there is one, and that
+/// the core that came back says whose page the window shows. A message to something on
+/// this computer waits for no network.
+pub fn send_waits_for(stores: &Stores, to: TalksTo, cx: &App) -> Option<Status> {
+    let connection = stores.connection.read(cx);
+    let no_network = connection.online() == Some(false) && to != TalksTo::Here;
+    if !connection.is_connected() || no_network {
+        return Some(connection.status(true, None));
+    }
+    let coming_back = stores.session.read(cx).is_coming_back(cx);
+    coming_back.then_some(Status::CoreStarting)
+}
+
+/// Runs `sync` as the core starts to come back, and as it is there ([`send_waits_for`]).
+pub fn on_coming_back<V: 'static>(
+    stores: &Stores,
+    cx: &mut Context<V>,
+    sync: fn(&mut V, &mut Context<V>),
+) -> Subscription {
+    // One made meanwhile has seen the start.
+    let mut before = stores.session.read(cx).is_coming_back(cx);
+    cx.observe(&stores.session, move |this, session, cx| {
+        let now = session.read(cx).is_coming_back(cx);
+        if std::mem::replace(&mut before, now) != now {
+            sync(this, cx);
+        }
+    })
+}
 
 /// The word beside the composer's Send while it can't send: the state the
 /// window's banner shows for the same connection ("Reconnecting…",
@@ -244,7 +276,7 @@ pub fn status_screen(status: &Status, store: &Entity<ConnectionStore>, cx: &App)
             buttons.push(show_logs.into_any_element());
             buttons.push(
                 Button::new("status-quit", l10n.desktop_menu_quit())
-                    .on_click(handler(|cx| cx.quit()))
+                    .on_click(handler(|cx| cx.defer(super::quitting::quit)))
                     .into_any_element(),
             );
         }
@@ -386,6 +418,7 @@ pub fn banner_pill(id: &'static str, label: SharedString, radius: f32, cx: &App)
     let r = t.roles;
     div()
         .id(id)
+        .debug_selector(|| "banner".into())
         .role(Role::Status)
         .aria_label(label)
         .min_w_0()
@@ -428,6 +461,75 @@ pub fn over_content(pill: Stateful<Div>, cx: &App) -> Div {
                 .child(pill),
         )
 }
+
+/// A banner ([`over_content`]) as a row of a page, which makes room for it.
+pub fn in_layout(banner: Div) -> Div {
+    banner.relative().top_0().flex_none().py(px(6.))
+}
+
+/// A banner ([`over_content`]) over a page's lower edge, or `above` it.
+pub fn at_the_end(banner: Div, above: f32) -> Div {
+    banner.top(gpui_kit::auto()).bottom(px(above + 12.))
+}
+
+/// This frame's banner for an editor, which has its Save at the page's lower edge: left by
+/// the main window before the editor is drawn.
+#[derive(Default)]
+pub struct Docked(pub Option<Div>);
+
+impl gpui_kit::Global for Docked {}
+
+/// `bar`, with that banner above it, whatever it grows to.
+pub fn with_notice(bar: Div, cx: &mut App) -> Div {
+    let banner = cx.default_global::<Docked>().0.take();
+    let banner = banner.map(|b| b.top(gpui_kit::auto()).bottom(relative(1.)).pb(px(12.)));
+    bar.relative().flex_none().w_full().children(banner)
+}
+
+/// A banner ([`over_content`]) over messages that have controls at the top: a thread's X,
+/// Try Again for earlier ones, and the day being read. It stands below those.
+pub fn over_messages(banner: Div, cx: &App) -> Div {
+    let header = conduit_components::views::shell::header::height_for(&cx.conduit().metrics);
+    banner.top(px(header + 50.))
+}
+
+/// The room a page leaves under its last row for a banner over its lower edge, set by the
+/// main window before it draws. The page keeps it until it is left, so that nothing moves
+/// as the banner goes either.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EndRoom(pub f32);
+
+impl EndRoom {
+    /// A banner of three lines, and what is around it.
+    pub const OF_A_BANNER: f32 = 92.;
+
+    pub fn of(cx: &App) -> gpui_kit::Pixels {
+        px(cx.try_global::<Self>().map_or(0., |room| room.0))
+    }
+
+    /// The last row of a list that draws only the rows in sight: the room, and nothing in
+    /// it. As padding, such a list would draw no rows there.
+    pub fn row(width: f32, cx: &App) -> Option<gpui_kit::Size<gpui_kit::Pixels>> {
+        let room = Self::of(cx);
+        (room > px(0.)).then(|| gpui_kit::size(px(width), room))
+    }
+
+    /// Scrolls a row that ends at `bottom` in such a list up until it is clear of the
+    /// banner. False if it ends above that already.
+    pub fn clear(scroll: &gpui_kit::ScrollHandle, bottom: gpui_kit::Pixels, cx: &App) -> bool {
+        let (height, room) = (scroll.bounds().size.height, Self::of(cx));
+        let mut offset = scroll.offset();
+        let over = bottom + offset.y - (height - room);
+        if room == px(0.) || height <= room || over <= px(0.) {
+            return false;
+        }
+        offset.y -= over;
+        scroll.set_offset(offset);
+        true
+    }
+}
+
+impl gpui_kit::Global for EndRoom {}
 
 /// A pill over routed content while the connection recovers.
 pub fn reconnect_banner(text: SharedString, cx: &App) -> Div {
@@ -594,5 +696,36 @@ mod tests {
             send_waits(&Status::Connected, &l10n),
             "You can send once you're back online."
         );
+    }
+}
+
+#[cfg(test)]
+mod coming_back_tests {
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
+    /// What is opened while the core comes back hears that it is there, too: Send would wait
+    /// for ever otherwise.
+    #[gpui_kit::test]
+    fn one_made_while_the_core_comes_back_hears_its_end(cx: &mut TestAppContext) {
+        let daemon = crate::stores::rpc::fake::FakeDaemon::new();
+        let scratch = crate::temp_dir_for_test();
+        let stores = cx.update(|cx| Stores::for_test(daemon.rpc(), scratch.path(), cx));
+        let comes_back = |is: bool, cx: &mut TestAppContext| {
+            stores
+                .session
+                .update(cx, |s, cx| s.comes_back_for_test(is, cx));
+            cx.run_until_parked();
+        };
+        comes_back(true, cx);
+        let heard = cx.new(|_| Vec::new());
+        let _followed = heard.update(cx, |_, cx| {
+            on_coming_back(&stores, cx, |heard: &mut Vec<()>, _| heard.push(()))
+        });
+        for (is, times) in [(true, 0), (false, 1), (false, 1), (true, 2)] {
+            comes_back(is, cx);
+            assert_eq!(heard.read_with(cx, |h, _| h.len()), times);
+        }
     }
 }

@@ -69,7 +69,9 @@ import 'admin_service.dart';
 import 'profile_service.dart';
 import 'release_notes_rpc_service.dart';
 
+part 'rpc_session_channels.dart';
 part 'rpc_session_core_services.dart';
+part 'rpc_session_hermes_rooms.dart';
 part 'rpc_session_hermes_sessions.dart';
 
 /// One connected renderer window.
@@ -206,29 +208,7 @@ class RpcSession {
 
   Future<void> _close() async {
     _events.detach(sessionId);
-    // The chats it showed are no longer on screen.
-    for (final view in _shownViews) {
-      _chats?.setShown(sessionId, ShownChat(view: view));
-    }
-    // If that was the last window, nobody is left to answer: questions
-    // still waiting take their conservative default now rather than hang
-    // the turn that asked them.
-    _uiRequests?.onWindowsChanged();
-    _handoff?.onWindowsChanged();
-    _channels?.forgetWindow(sessionId);
-    // The Hermes chats it watched are no longer shown here.
-    _hermesCards?.forgetWindow(sessionId);
-    // And the rooms it showed or listed.
-    _hermesRooms?.forgetWindow(sessionId);
-    // Its Apple engine runs nothing more; its commands are not answered.
-    _apple?.forgetWindow(sessionId);
-    // The Settings pages it had open are on no screen.
-    _settingsPages?.forgetWindow(sessionId);
-    _data?.forgetWindow(this);
-    // The import it read, passwords and all, goes with it.
-    _admin?.forgetWindow(sessionId);
-    // What its open pages still wanted to save is not sent.
-    _mcpApps?.forgetWindow(sessionId);
+    _forgetWindow();
     // What this window was recording is kept for its next launch.
     await _recordings?.closeOwnedBy(sessionId);
     await _peer.close();
@@ -273,7 +253,7 @@ class RpcSession {
             debugMessage: '${namespace.name}.* is not offered by this host',
           );
         }
-        return withTailscaleRefusals(() => handler(params));
+        return _answer(spec.name, () => handler(params));
       },
       // The window is told only the error's text; the trace stays here.
       onUnexpected: (error, stack) => DebugLogger.error(
@@ -1244,7 +1224,7 @@ class RpcSession {
 
     // queue.*: messages queued behind a running answer.
     _on(ConduitMethodSpecs.queueGet, (r) => _requireTurns().queueRead(r.id));
-    _on(ConduitMethodSpecs.queueAdd, (r) => _requireTurns().queueAddToShown(r));
+    _on(ConduitMethodSpecs.queueAdd, (r) => _requireTurns().queueAddStored(r));
     _on(ConduitMethodSpecs.queueEdit, (r) => _requireTurns().queueEdit(r));
     _on(ConduitMethodSpecs.queueRemove, (r) => _requireTurns().queueRemove(r));
     _on(
@@ -1270,6 +1250,7 @@ class RpcSession {
       turns: _requireTurns(),
       chats: _requireChats(),
       events: _events,
+      models: _models,
     );
     _on(ConduitMethodSpecs.intentsAsk, (request) => intents().ask(request));
     _on(ConduitMethodSpecs.intentsChats, (query) => intents().chats(query));
@@ -1314,7 +1295,7 @@ class RpcSession {
     );
     _on(
       ConduitMethodSpecs.skillsSearch,
-      (r) => _requireComposer().skills(r.query),
+      (r) => _requireComposer().skills(r.query, onTerminalOf: r.onTerminalOf),
     );
     _on(
       ConduitMethodSpecs.contextSearch,
@@ -1461,88 +1442,9 @@ class RpcSession {
       _need(_settingsPages).leave(sessionId, p);
     });
 
-    // channels.*.
-    const ok = OkResult(ok: true);
-    _on(ConduitMethodSpecs.channelsList, (_) => _requireChannels().list());
-    _on(ConduitMethodSpecs.channelsSave, (e) => _requireChannels().save(e));
-    _on(
-      ConduitMethodSpecs.channelsDelete,
-      (ref) => _requireChannels().delete(ref.id),
-    );
-    _on(
-      ConduitMethodSpecs.channelsLeave,
-      (ref) => _requireChannels().leave(ref.id),
-    );
-    _on(
-      ConduitMethodSpecs.channelsMessages,
-      (q) => _requireChannels().messages(q),
-    );
-    _on(ConduitMethodSpecs.channelsPost, (p) => _requireChannels().post(p));
-    _on(
-      ConduitMethodSpecs.channelsEditMessage,
-      (e) => _requireChannels().editMessage(e),
-    );
-    _on(ConduitMethodSpecs.channelsDeleteMessage, (p) async {
-      await _requireChannels().deleteMessage(p);
-      return ok;
-    });
-    _on(ConduitMethodSpecs.channelsReact, (p) async {
-      await _requireChannels().react(p);
-      return ok;
-    });
-    _on(ConduitMethodSpecs.channelsPin, (p) async {
-      await _requireChannels().pin(p);
-      return ok;
-    });
-    _on(ConduitMethodSpecs.channelsTyping, (p) {
-      _requireChannels().typing(p);
-      return ok;
-    });
-    _on(ConduitMethodSpecs.channelsMarkRead, (ref) async {
-      await _requireChannels().markRead(ref.id);
-      return ok;
-    });
-    _on(
-      ConduitMethodSpecs.channelsMembers,
-      (ref) => _requireChannels().members(ref.id),
-    );
-    _on(
-      ConduitMethodSpecs.channelsOpen,
-      (ref) => _requireChannels().open(ref.id),
-    );
-    _on(
-      ConduitMethodSpecs.channelsResolveLink,
-      (link) => _requireChannels().resolveLink(link.url),
-    );
-    _on(ConduitMethodSpecs.channelsFocus, (p) async {
-      await _requireChannels().focus(p.id, window: sessionId);
-      return ok;
-    });
-    _on(
-      ConduitMethodSpecs.channelsSetMuted,
-      (p) => _requireChannels().setMuted(p),
-    );
-    _on(
-      ConduitMethodSpecs.channelsMentions,
-      (q) => _requireChannels().mentions(q),
-    );
-    _on(
-      ConduitMethodSpecs.channelsMemberPage,
-      (q) => _requireChannels().memberPage(q),
-    );
-    _on(
-      ConduitMethodSpecs.channelsAddMembers,
-      (p) => _requireChannels().addMembers(p),
-    );
-    _on(
-      ConduitMethodSpecs.channelsRemoveMember,
-      (p) => _requireChannels().removeMember(p),
-    );
-    _on(
-      ConduitMethodSpecs.channelsAppAction,
-      (p) => _requireChannels().appAction(p),
-    );
+    _registerChannels();
 
+    const ok = OkResult(ok: true);
     // hermes.*.
     _on(ConduitMethodSpecs.hermesSettings, (_) => _requireHermes().settings());
     _on(
@@ -1771,6 +1673,10 @@ class RpcSession {
       (r) => _need(_hermesCards).removeQueued(r),
     );
     _on(
+      ConduitMethodSpecs.hermesWorkQueueAgain,
+      (r) => _need(_hermesCards).queueAgain(r),
+    );
+    _on(
       ConduitMethodSpecs.hermesContextGet,
       (r) => _need(_hermesCards).context(r),
     );
@@ -1783,65 +1689,7 @@ class RpcSession {
       (r) => _need(_hermesCards).answer(r),
     );
 
-    // hermes.bots.*, hermes.rooms.*: Bot Mode and Group Chats.
-    _on(ConduitMethodSpecs.hermesBotsList, (_) => _need(_hermesRooms).bots());
-    _on(
-      ConduitMethodSpecs.hermesBotsAvatar,
-      (r) => _need(_hermesRooms).avatar(r.name, connection: r.connection),
-    );
-    _on(
-      ConduitMethodSpecs.hermesBotsOpen,
-      (r) =>
-          _need(_hermesRooms)
-              .openBot(r.name, _requireHermes(), connection: r.connection),
-    );
-    _on(
-      ConduitMethodSpecs.hermesRoomsList,
-      (_) => _need(_hermesRooms).rooms(sessionId),
-    );
-    _on(
-      ConduitMethodSpecs.hermesRoomsCreate,
-      (r) => _need(_hermesRooms).create(r),
-    );
-    _on(
-      ConduitMethodSpecs.hermesRoomsWatch,
-      (r) =>
-          _need(_hermesRooms)
-              .watch(sessionId, r.roomId, connection: r.connection),
-    );
-    _on(
-      ConduitMethodSpecs.hermesRoomsUnwatch,
-      (r) => _need(_hermesRooms).unwatch(sessionId, r.roomId),
-    );
-    _on(ConduitMethodSpecs.hermesRoomsUnlist, (_) {
-      _need(_hermesRooms).unlist(sessionId);
-      return const OkResult(ok: true);
-    });
-    _on(ConduitMethodSpecs.hermesRoomsSend, (r) => _need(_hermesRooms).send(r));
-    _on(
-      ConduitMethodSpecs.hermesRoomsStop,
-      (r) => _need(_hermesRooms).stop(r.roomId, connection: r.connection),
-    );
-    _on(
-      ConduitMethodSpecs.hermesRoomsContinue,
-      (r) => _need(_hermesRooms).continueDiscussion(r),
-    );
-    _on(
-      ConduitMethodSpecs.hermesRoomsAnswer,
-      (r) => _need(_hermesRooms).answer(r),
-    );
-    _on(
-      ConduitMethodSpecs.hermesRoomsRename,
-      (r) => _need(_hermesRooms).rename(r),
-    );
-    _on(
-      ConduitMethodSpecs.hermesRoomsSaveContext,
-      (r) => _need(_hermesRooms).saveContext(r),
-    );
-    _on(
-      ConduitMethodSpecs.hermesRoomsDisband,
-      (r) => _need(_hermesRooms).disband(r.roomId, connection: r.connection),
-    );
+    _registerHermesRooms();
 
     // voice.*.
     _on(ConduitMethodSpecs.voiceSettings, (_) => _requireVoice().settings());
@@ -1918,6 +1766,14 @@ class RpcSession {
     _on(ConduitMethodSpecs.callsPause, (_) => _need(_calls).pause());
     _on(ConduitMethodSpecs.callsResume, (_) => _need(_calls).resume());
     _on(ConduitMethodSpecs.callsMute, (_) => _need(_calls).mute());
+    _on(
+      ConduitMethodSpecs.callsBeginTalking,
+      (_) => _need(_calls).beginTalking(),
+    );
+    _on(
+      ConduitMethodSpecs.callsEndTalking,
+      (p) => _need(_calls).endTalking(p),
+    );
     _on(ConduitMethodSpecs.callsSkip, (_) => _need(_calls).skip());
     _on(ConduitMethodSpecs.callsStopWork, (p) => _need(_calls).stopWork(p));
     _on(ConduitMethodSpecs.callsReport, (p) async {
@@ -2119,12 +1975,17 @@ class RpcSession {
     _on(
       ConduitMethodSpecs.notesGet,
       (open) async => NoteResult(
-        note: await _requireNotes().get(open.id, pageId: open.pageId),
+        note: await _requireNotes().get(
+          open.id,
+          pageId: open.pageId,
+          newest: open.newest,
+          from: open.accountId,
+        ),
       ),
     );
     _on(ConduitMethodSpecs.notesSave, (r) => _requireNotes().save(r));
     _on(ConduitMethodSpecs.notesDelete, (ref) async {
-      await _requireNotes().delete(ref.id);
+      await _requireNotes().delete(ref.id, from: ref.accountId);
       return const DeletedResult(deleted: true);
     });
     _on(
@@ -2134,6 +1995,7 @@ class RpcSession {
             note: await _requireNotes().discardDraft(
               open.id,
               pageId: open.pageId,
+              from: open.accountId,
             ),
           ),
     );
@@ -2146,7 +2008,7 @@ class RpcSession {
     _on(ConduitMethodSpecs.notesDetach, (r) => _requireNotes().detach(r));
     _on(
       ConduitMethodSpecs.notesRecordings,
-      (ref) => _requireNotes().recordings(ref.id),
+      (ref) => _requireNotes().recordings(ref.id, from: ref.accountId),
     );
     _on(
       ConduitMethodSpecs.notesAddRecording,

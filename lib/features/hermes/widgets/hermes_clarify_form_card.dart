@@ -6,10 +6,13 @@ import 'package:flutter/widgets.dart';
 
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 import 'package:conduit/shared/widgets/platform_ui/vocabulary.dart';
+import 'package:conduit_core/features/chat/providers/chat_providers.dart'
+    show HermesDecisionAnswerOutcome;
 import 'package:conduit_core/features/hermes/models/hermes_clarify_form.dart';
 
 import '../../../l10n/app_localizations.dart';
 import '../../../shared/theme/theme_extensions.dart';
+import '../../../shared/widgets/composer_prompt_column.dart';
 import '../../../shared/widgets/composer_prompt_surface.dart';
 import '../../../shared/widgets/conduit_components.dart';
 
@@ -28,6 +31,8 @@ class HermesClarifyFormCard extends StatefulWidget {
     required this.questions,
     required this.onSubmit,
     this.held,
+    this.answers = const {},
+    this.onAnswers,
   });
 
   final List<HermesClarifyQuestion> questions;
@@ -35,20 +40,33 @@ class HermesClarifyFormCard extends StatefulWidget {
   /// Why the last answers were held back; null when they failed otherwise.
   final String? held;
 
+  /// What was chosen and typed before, by question, and what is now.
+  final Map<String, HermesClarifyDraft> answers;
+  final ValueChanged<Map<String, HermesClarifyDraft>>? onAnswers;
+
   /// Sends the answers of the questions still open, by id (null skips
-  /// one). Resolves to whether Hermes took them.
-  final Future<bool> Function(Map<String, String?> answers) onSubmit;
+  /// one).
+  final Future<HermesDecisionAnswerOutcome> Function(
+    Map<String, String?> answers,
+  )
+  onSubmit;
 
   @override
   State<HermesClarifyFormCard> createState() => _HermesClarifyFormCardState();
 }
 
 class _HermesClarifyFormCardState extends State<HermesClarifyFormCard> {
-  final Map<String, HermesClarifyDraft> _drafts = {};
-  final Map<String, TextEditingController> _text = {};
+  late final Map<String, HermesClarifyDraft> _drafts = {...widget.answers};
+  late final Map<String, TextEditingController> _text = {
+    for (final MapEntry(key: id, :value) in _drafts.entries)
+      id: TextEditingController(text: value.text),
+  };
   bool _submitting = false;
   bool _sent = false;
   bool _failed = false;
+
+  /// Nothing says whether the answers arrived.
+  bool _unsure = false;
 
   List<HermesClarifyQuestion> get _open =>
       widget.questions.where((question) => !question.locked).toList();
@@ -72,6 +90,7 @@ class _HermesClarifyFormCardState extends State<HermesClarifyFormCard> {
       _drafts[question.id] = draft;
       _failed = false;
     });
+    widget.onAnswers?.call({..._drafts});
   }
 
   void _toggleChoice(HermesClarifyQuestion question, String choice) {
@@ -126,14 +145,18 @@ class _HermesClarifyFormCardState extends State<HermesClarifyFormCard> {
       _submitting = true;
       _failed = false;
     });
-    final sent = await widget.onSubmit(
+    final outcome = await widget.onSubmit(
       hermesClarifyAnswers(widget.questions, _drafts),
     );
     if (!mounted) return;
     setState(() {
       _submitting = false;
-      _sent = sent;
-      _failed = !sent;
+      _sent = outcome == HermesDecisionAnswerOutcome.answered;
+      // An answer sent again that failed says nothing of the first.
+      _unsure =
+          outcome == HermesDecisionAnswerOutcome.unsure ||
+          _unsure && outcome == HermesDecisionAnswerOutcome.failed;
+      _failed = outcome == HermesDecisionAnswerOutcome.failed;
     });
   }
 
@@ -147,16 +170,26 @@ class _HermesClarifyFormCardState extends State<HermesClarifyFormCard> {
           (question) => question.locked || _draft(question).settles(question),
         )
         .length;
+    if (_submitting || _unsure) {
+      return ComposerPromptAnswered(
+        title: l10n.hermesClarificationTitle,
+        answer: [
+          for (final answer in hermesClarifyAnswers(questions, _drafts).values)
+            answer ?? l10n.hermesClarifySkip,
+        ].join('\n'),
+        unsure: _unsure && !_submitting,
+        failed: _failed ? widget.held ?? l10n.hermesClarifySendFailed : null,
+        onSendAgain: _submit,
+      );
+    }
     final maxHeight = math.max(
       160.0,
       hermesHeightAboveKeyboard(context) * _kMaxFormHeightFraction,
     );
     return ComposerPromptSurface(
-      semanticsLabel: l10n.hermesClarificationTitle,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
+      child: ComposerPromptColumn(
+        mostBody: maxHeight,
+        header: [
           Row(
             children: [
               Icon(
@@ -166,13 +199,7 @@ class _HermesClarifyFormCardState extends State<HermesClarifyFormCard> {
               ),
               const SizedBox(width: Spacing.sm),
               Expanded(
-                child: Text(
-                  l10n.hermesClarificationTitle,
-                  style: AppTypography.standard.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: theme.textPrimary,
-                  ),
-                ),
+                child: ComposerPromptHeading(l10n.hermesClarificationTitle),
               ),
               if (questions.length > 1 && !_sent)
                 Text(
@@ -184,6 +211,8 @@ class _HermesClarifyFormCardState extends State<HermesClarifyFormCard> {
             ],
           ),
           const SizedBox(height: Spacing.sm),
+        ],
+        body: [
           if (_sent)
             Text(
               l10n.hermesResponseSent,
@@ -191,31 +220,24 @@ class _HermesClarifyFormCardState extends State<HermesClarifyFormCard> {
                 color: theme.success,
               ),
             )
-          else ...[
-            ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: maxHeight),
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (final (index, question) in questions.indexed) ...[
-                      if (index > 0) const SizedBox(height: Spacing.md),
-                      _QuestionBlock(
-                        key: ValueKey('hermes-clarify-${question.id}'),
-                        question: question,
-                        number: questions.length > 1 ? index + 1 : null,
-                        draft: _draft(question),
-                        controller: _controller(question),
-                        enabled: !_submitting,
-                        onChoice: (choice) => _toggleChoice(question, choice),
-                        onTyped: (value) => _typed(question, value),
-                        onSkip: () => _toggleSkip(question),
-                      ),
-                    ],
-                  ],
-                ),
+          else
+            for (final (index, question) in questions.indexed) ...[
+              if (index > 0) const SizedBox(height: Spacing.md),
+              _QuestionBlock(
+                key: ValueKey('hermes-clarify-${question.id}'),
+                question: question,
+                number: questions.length > 1 ? index + 1 : null,
+                draft: _draft(question),
+                controller: _controller(question),
+                enabled: !_submitting,
+                onChoice: (choice) => _toggleChoice(question, choice),
+                onTyped: (value) => _typed(question, value),
+                onSkip: () => _toggleSkip(question),
               ),
-            ),
+            ],
+        ],
+        footer: [
+          if (!_sent) ...[
             const SizedBox(height: Spacing.sm),
             if (_failed) ...[
               Semantics(
@@ -291,11 +313,13 @@ class _QuestionBlock extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          heading,
-          style: AppTypography.bodySmallStyle.copyWith(
-            fontWeight: FontWeight.w600,
-            color: theme.textPrimary,
+        ComposerPromptQuestion(
+          child: Text(
+            heading,
+            style: AppTypography.bodySmallStyle.copyWith(
+              fontWeight: FontWeight.w600,
+              color: theme.textPrimary,
+            ),
           ),
         ),
         const SizedBox(height: Spacing.xs),

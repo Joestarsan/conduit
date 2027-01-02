@@ -9,6 +9,7 @@ import 'package:conduit_core/database/app_database.dart';
 import 'package:conduit_core/providers/app_providers.dart';
 import 'package:conduit_core/auth/sign_in_failure.dart' show isOpenWebUiError;
 import 'package:conduit_core/services/api_service.dart';
+import 'package:conduit_core/sync/sends_ahead.dart';
 import 'package:conduit_core/sync/kept_replies.dart';
 
 import 'package:conduit_core/utils/debug_logger.dart';
@@ -47,7 +48,8 @@ final class ChatSeemsGone implements Exception {
   const ChatSeemsGone();
 }
 
-/// Open WebUI took a chat's body and refused its move, pin or archive.
+/// Open WebUI refused a chat's title, move, pin or archive, and has all else
+/// that the update held.
 final class ChatBodyTakenRefusal extends SyncTerminalException {
   ChatBodyTakenRefusal(SyncTerminalException refused)
     : super(statusCode: refused.statusCode, message: refused.message);
@@ -115,6 +117,14 @@ abstract interface class ChatOwnershipProbe {
   /// Whether the session this client sends as still reads chat [chatId] as
   /// its owner, as Open WebUI's message delete requires.
   Future<ChatOwnership> chatOwnership(String chatId);
+}
+
+/// A [SyncApiClient] that can read one folder with its project `data`, which no
+/// list carries.
+abstract interface class FolderReads {
+  /// The `data` of folder [id] as the server has it. Null when it doesn't give
+  /// the folder to this account.
+  Future<Map<String, dynamic>?> folderData(String id);
 }
 
 /// Thin client seam so `PullSync`/`PushSync` are unit-testable against
@@ -319,6 +329,10 @@ abstract interface class SyncApiClient {
   /// server has notes off, or the account may not have them).
   Future<(List<Map<String, dynamic>>, bool)> getNoteListRaw({int? page});
 
+  /// GET `/api/v1/notes/pinned` — the ids of every note the account has pinned,
+  /// all in one answer.
+  Future<Set<String>> getPinnedNoteIds();
+
   /// GET `/api/v1/notes/{id}` — the FULL (untruncated) `NoteResponse` map;
   /// null on 404. 401/403 (not owner / no read) throws
   /// [SyncTerminalException], so callers do not collapse auth/permission
@@ -358,16 +372,27 @@ abstract interface class SyncApiClient {
 }
 
 /// Production implementation over [ApiService].
-class ApiSyncApiClient implements SyncApiClient, ChatOwnershipProbe {
+class ApiSyncApiClient
+    implements
+        SyncApiClient,
+        ChatOwnershipProbe,
+        FolderReads,
+        KnowsSends {
   /// [ownsDatabase] tells whether the session [api] sends as now owns the
   /// account of a database ([ownedBy]).
   ApiSyncApiClient(
     this.api, {
     required bool Function(AppDatabase db) ownsDatabase,
   }) : _ownsDatabase = ownsDatabase,
-       _session = null;
+       _session = null,
+       _afterSends = false;
 
-  ApiSyncApiClient._owned(this.api, this._ownsDatabase, this._session);
+  ApiSyncApiClient._owned(
+    this.api,
+    this._ownsDatabase,
+    this._session, {
+    this._afterSends = false,
+  });
 
   final ApiService api;
   final bool Function(AppDatabase db) _ownsDatabase;
@@ -375,17 +400,42 @@ class ApiSyncApiClient implements SyncApiClient, ChatOwnershipProbe {
   /// The session this client's requests go as, once [ownedBy] bound it.
   final ApiAuthSnapshot? _session;
 
+  /// Whether its reads let the messages going out pass.
+  final bool _afterSends;
+
+  @override
+  SendsAhead get sendsAhead => api.sendsAhead;
+
+  @override
+  SyncApiClient afterSends() => ApiSyncApiClient._owned(
+    api,
+    _ownsDatabase,
+    _session,
+    afterSends: true,
+  );
+
+  @override
+  Future<SyncApiClient> sendsPassed() async {
+    await _sendsPassed();
+    return ApiSyncApiClient._owned(api, _ownsDatabase, _session);
+  }
+
+  Future<void> _sendsPassed() =>
+      _afterSends ? sendsAhead.letThemPass() : Future.value();
+
   @override
   SyncApiClient? ownedBy(AppDatabase db) => _ownsDatabase(db)
       ? ApiSyncApiClient._owned(
           api,
           _ownsDatabase,
           _session ?? api.captureAuthSnapshot(),
+          afterSends: _afterSends,
         )
       : null;
 
   @override
-  Future<List<Map<String, dynamic>>> getChatListPage(int page) {
+  Future<List<Map<String, dynamic>>> getChatListPage(int page) async {
+    await _sendsPassed();
     return api.getChatListPageRaw(
       page: page,
       includePinned: true,
@@ -398,27 +448,35 @@ class ApiSyncApiClient implements SyncApiClient, ChatOwnershipProbe {
   bool get pagesChatsAsKnown => api.pagesChatsAsKnown;
 
   @override
-  Future<List<Map<String, dynamic>>> getArchivedChatListPage(int page) {
+  Future<List<Map<String, dynamic>>> getArchivedChatListPage(int page) async {
+    await _sendsPassed();
     return api.getArchivedChatListPageRaw(page: page, authSnapshot: _session);
   }
 
   @override
-  Future<Set<String>> getPinnedChatIds() async => {
-    for (final item in await api.getPinnedChatListRaw(authSnapshot: _session))
-      if (item['id'] case final String id when id.isNotEmpty) id,
-  };
+  Future<Set<String>> getPinnedChatIds() async {
+    await _sendsPassed();
+    return {
+      for (final item in await api.getPinnedChatListRaw(authSnapshot: _session))
+        if (item['id'] case final String id when id.isNotEmpty) id,
+    };
+  }
 
   @override
-  Future<int?> getArchivedChatCount() =>
-      api.getArchivedChatCountRaw(authSnapshot: _session);
+  Future<int?> getArchivedChatCount() async {
+    await _sendsPassed();
+    return api.getArchivedChatCountRaw(authSnapshot: _session);
+  }
 
   @override
-  Future<Map<String, dynamic>?> getChatRaw(String id) {
+  Future<Map<String, dynamic>?> getChatRaw(String id) async {
+    await _sendsPassed();
     return api.getChatRaw(id, authSnapshot: _session);
   }
 
   @override
   Future<bool> probeChatExists(String id) async {
+    await _sendsPassed();
     // §7.5 reconcile-only: 404 AND the vendored normal-user 401 NOT_FOUND both
     // mean "gone". Any other failure rethrows so the reconcile loop skips
     // (does NOT purge) this candidate this run.
@@ -436,6 +494,7 @@ class ApiSyncApiClient implements SyncApiClient, ChatOwnershipProbe {
 
   @override
   Future<(List<Map<String, dynamic>>, bool)> getFoldersRaw() async {
+    await _sendsPassed();
     final (owned, enabled) = await api.getFolders(authSnapshot: _session);
     if (!enabled) return (owned, false);
     // Open WebUI 0.14.1 lists the folders shared with the account among its
@@ -443,6 +502,7 @@ class ApiSyncApiClient implements SyncApiClient, ChatOwnershipProbe {
     // folder of another user is shared. Unread, the account throws, as a
     // failed shared route does.
     if (owned.any((raw) => raw.containsKey('write_access'))) {
+      await _sendsPassed();
       final me = await sessionUserId();
       if (me == null) throw StateError('The session names no user');
       return (
@@ -467,6 +527,7 @@ class ApiSyncApiClient implements SyncApiClient, ChatOwnershipProbe {
     // it, so a partial (owned-only) list would drop cached shared folders.
     // Servers without the route answer 404, which `getSharedFolders` maps to
     // an empty list rather than an error.
+    await _sendsPassed();
     final shared = await api.getSharedFolders(authSnapshot: _session);
     final ownedIds = {for (final raw in owned) raw['id']};
     return (
@@ -722,6 +783,21 @@ class ApiSyncApiClient implements SyncApiClient, ChatOwnershipProbe {
   }
 
   @override
+  Future<Map<String, dynamic>?> folderData(String id) async {
+    try {
+      final folder = await api.getFolderById(id, authSnapshot: _session);
+      if (folder == null) return null;
+      final data = folder['data'];
+      return data is Map ? Map<String, dynamic>.from(data) : {};
+    } on DioException catch (error) {
+      if (const {401, 403, 404}.contains(error.response?.statusCode)) {
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  @override
   Future<bool> updateFolderParent(String id, String? parentId) async {
     try {
       await api.writeOnce(
@@ -774,13 +850,25 @@ class ApiSyncApiClient implements SyncApiClient, ChatOwnershipProbe {
   // ---- Phase 5 NOTES ----
 
   @override
-  Future<(List<Map<String, dynamic>>, bool)> getNoteListRaw({int? page}) {
+  Future<(List<Map<String, dynamic>>, bool)> getNoteListRaw({int? page}) async {
+    await _sendsPassed();
     return api.getNotes(page: page, authSnapshot: _session);
   }
 
   @override
-  Future<Map<String, dynamic>?> getNoteRaw(String id) =>
-      api.getNoteRaw(id, authSnapshot: _session);
+  Future<Set<String>> getPinnedNoteIds() async {
+    await _sendsPassed();
+    return {
+      for (final item in await api.getPinnedNoteListRaw(authSnapshot: _session))
+        if (item['id'] case final String id when id.isNotEmpty) id,
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>?> getNoteRaw(String id) async {
+    await _sendsPassed();
+    return api.getNoteRaw(id, authSnapshot: _session);
+  }
 
   @override
   Future<Map<String, dynamic>> createNote({

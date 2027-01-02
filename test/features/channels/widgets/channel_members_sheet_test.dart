@@ -6,6 +6,7 @@ import 'package:checks/checks.dart';
 import 'package:conduit/features/channels/widgets/channel_members_sheet.dart';
 import 'package:conduit/features/workspace/widgets/workspace_access_grants.dart';
 import 'package:conduit/l10n/app_localizations.dart';
+import 'package:conduit/shared/services/navigation_service.dart';
 import 'package:conduit/l10n/conduit_localizations.dart';
 import 'package:conduit/shared/widgets/legacy_design_compatibility.dart';
 import 'package:conduit/shared/theme/app_theme.dart';
@@ -162,6 +163,59 @@ void main() {
     });
   }
 
+  testWidgets('on a phone on its side with the keyboard up, the sheet scrolls '
+      'to a found member', (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(844, 390);
+    addTearDown(tester.view.reset);
+    await _Harness.open(tester, directory: _people(1, 65));
+    await tester.tap(_sheetSearchField);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 200);
+    await tester.pumpAndSettle();
+    await _search(tester, find.byType(ChannelMembersSheet), 'Person 033');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final found = find.byKey(const Key('channel-member-user-33'));
+    await tester.ensureVisible(found);
+    await tester.pumpAndSettle();
+    expect(found.hitTestable(), findsOneWidget);
+    expect(tester.getRect(found).bottom, lessThanOrEqualTo(390 - 200));
+  });
+
+  testWidgets('with large text and the keyboard up, the sheet for adding '
+      'scrolls to its button', (tester) async {
+    _usePhone(tester);
+    await _Harness.open(
+      tester,
+      directory: _people(1, 5),
+      channel: _groupChannel(owner: 'user-1'),
+      userId: 'user-1',
+    );
+    await tester.tap(find.byKey(const Key('channel-members-add')));
+    await tester.pumpAndSettle();
+    tester.platformDispatcher.textScaleFactorTestValue = 3.1;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final keyboardTop = await _raiseKeyboard(tester);
+    expect(tester.takeException(), isNull);
+    final sheet = find.byType(ChannelAddMembersSheet);
+    final confirm = find.byKey(const Key('channel-add-members-confirm'));
+    for (
+      var i = 0;
+      i < 10 && tester.getRect(confirm).bottom > keyboardTop;
+      i++
+    ) {
+      await tester.drag(
+        find.descendant(of: sheet, matching: find.byType(Scrollable)).first,
+        const Offset(0, -80),
+      );
+      await tester.pumpAndSettle();
+    }
+    expect(confirm.hitTestable(), findsOneWidget);
+    expect(tester.getRect(confirm).bottom, lessThanOrEqualTo(keyboardTop));
+  });
+
   testWidgets('an ordinary member can browse and search but cannot manage', (
     tester,
   ) async {
@@ -192,11 +246,16 @@ void main() {
 
   testWidgets('removing a member sends the remove and shows the refreshed '
       'list, and you cannot remove yourself', (tester) async {
+    Completer<void>? reading;
     final harness = await _Harness.open(
       tester,
       directory: _people(1, 5),
       channel: _groupChannel(owner: 'user-1'),
       userId: 'user-1',
+      handler: (h, request) async {
+        if (request.method == 'GET') await reading?.future;
+        return h.serve(request);
+      },
     );
 
     // Your own row says so and offers no remove.
@@ -222,11 +281,18 @@ void main() {
 
     await tester.tap(find.byKey(const Key('channel-member-remove-user-3')));
     await tester.pumpAndSettle();
+    reading = Completer<void>();
     await tester.tap(find.text('Remove'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
 
-    expect(find.text('Person 003 removed'), findsOneWidget);
+    // Removed, and the list read again: a tapped notification waits until
+    // the sheet has said so.
     check(harness.mutations).length.equals(1);
+    check(NavigationService.closeOverChat()).isFalse();
+    reading.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Person 003 removed'), findsOneWidget);
     check(harness.mutations.single.path)
         .endsWith('/channel-1/update/members/remove');
     check(harness.mutations.single.data as Map<String, dynamic>).deepEquals({
@@ -235,6 +301,48 @@ void main() {
     expect(find.byKey(const Key('channel-member-user-3')), findsNothing);
     expect(find.text('Members (4)'), findsWidgets);
     check(harness.membersChanged).equals(1);
+    check(NavigationService.closeOverChat()).isTrue();
+    await tester.pumpAndSettle();
+    expect(find.byType(ChannelMembersSheet), findsNothing);
+  });
+
+  testWidgets('a second member is removed, and somebody added, while the first '
+      'is on its way', (tester) async {
+    final first = Completer<void>();
+    final harness = await _Harness.open(
+      tester,
+      directory: _people(1, 5),
+      channel: _groupChannel(owner: 'user-1'),
+      userId: 'user-1',
+      handler: (h, request) async {
+        if (request.method == 'POST') await first.future;
+        return h.serve(request);
+      },
+    );
+    for (final id in ['user-3', 'user-4']) {
+      await tester.tap(find.byKey(Key('channel-member-remove-$id')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remove'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(Key('channel-member-$id')), findsNothing);
+    }
+    expect(find.text('Members (3)'), findsWidgets);
+    check(harness.mutations).length.equals(1);
+    await tester.tap(find.byKey(const Key('channel-members-add')));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChannelAddMembersSheet), findsOneWidget);
+
+    first.complete();
+    await tester.pumpAndSettle();
+    check([for (final request in harness.mutations) request.data]).deepEquals([
+      {
+        'user_ids': ['user-3'],
+      },
+      {
+        'user_ids': ['user-4'],
+      },
+    ]);
+    check(harness.membersChanged).equals(2);
   });
 
   testWidgets('a refused remove says so and leaves the member in place', (
@@ -320,6 +428,48 @@ void main() {
     await tester.tap(find.byKey(const Key('workspace-principal-user-user-6')));
     await tester.pump();
     expect(find.text('Add (1)'), findsOneWidget);
+  });
+
+  testWidgets('adding members closes for a tapped notification until someone '
+      'is picked', (tester) async {
+    await _Harness.open(
+      tester,
+      directory: _people(1, 5),
+      channel: _groupChannel(owner: 'user-1'),
+      userId: 'user-1',
+      permissions: const {
+        'access_grants': {'allow_users': false},
+      },
+      groups: const [
+        {'id': 'group-1', 'name': 'Editors'},
+      ],
+    );
+    Future<void> tap(String key) async {
+      await tester.tap(find.byKey(Key(key)));
+      await tester.pumpAndSettle();
+    }
+
+    await tap('channel-members-add');
+    await tap('channel-add-members-pick');
+    check(NavigationService.closeOverChat()).isTrue();
+    await tester.pumpAndSettle();
+    expect(find.byType(WorkspacePrincipalPicker), findsNothing);
+    expect(find.byType(ChannelAddMembersSheet), findsNothing);
+    expect(find.byType(ChannelMembersSheet), findsNothing);
+
+    await tap('host-open');
+    await tap('channel-members-add');
+    await tap('channel-add-members-pick');
+    await tap('workspace-principal-group-group-1');
+    check(NavigationService.closeOverChat()).isFalse();
+    await tap('workspace-principal-add');
+    check(NavigationService.closeOverChat()).isFalse();
+    await tester.pumpAndSettle();
+    expect(find.byType(ChannelAddMembersSheet), findsOneWidget);
+    await tap('channel-add-remove-group-group-1');
+    check(NavigationService.closeOverChat()).isTrue();
+    await tester.pumpAndSettle();
+    expect(find.byType(ChannelMembersSheet), findsNothing);
   });
 
   testWidgets('the sheet closes when the account changes underneath it', (
@@ -744,6 +894,7 @@ class _Harness {
       UncontrolledProviderScope(
         container: container,
         child: MaterialApp(
+          navigatorKey: NavigationService.navigatorKey,
           theme: AppTheme.light(TweakcnThemes.t3Chat),
           localizationsDelegates: conduitLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,

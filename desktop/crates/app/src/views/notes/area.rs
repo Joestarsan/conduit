@@ -8,11 +8,12 @@
 //! whether to keep it as a note of its own, as the phone's editor offers.
 //! Quitting waits for the open note's save too.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::time::Duration;
 
 use conduit_components::ActiveConduitTheme as _;
 use conduit_components::theme::HAIRLINE;
+use conduit_protocol::NoteDetail;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Entity, Role, SharedString, Subscription, Window, div, px,
@@ -24,16 +25,22 @@ use super::pane::{NotePane, PaneEvent};
 use crate::l10n::ActiveL10n as _;
 use crate::shell::sheet::{SheetSpec, present_sheet};
 use crate::stores::Stores;
+use crate::stores::composer::DraftsRead;
 use crate::stores::navigation::{AreaItem, NavigationEvent};
 
 thread_local! {
-    /// New Note: the next note pane opened puts the caret in its text.
-    static FOCUS_BODY_NEXT: Cell<bool> = const { Cell::new(false) };
+    /// New Note: the note just made, for the pane it opens in.
+    static MADE: RefCell<Option<NoteDetail>> = const { RefCell::new(None) };
 }
 
-/// The next note pane opened takes the keyboard into its text (New Note).
-pub fn focus_body_next(_: &mut App) {
-    FOCUS_BODY_NEXT.with(|f| f.set(true));
+/// New Note: opened next, `note` is shown as it was made, with the caret in its text. It
+/// isn't read again first: what is typed meanwhile would go nowhere.
+pub fn new_note_made(note: NoteDetail, _: &mut App) {
+    MADE.set(Some(note));
+}
+
+pub(super) fn forget_made() {
+    MADE.take();
 }
 
 pub struct NotesArea {
@@ -74,6 +81,16 @@ impl NotesArea {
             // own account is back.
             cx.observe_in(&stores.accounts, window, |this, _, window, cx| {
                 this.offer_held_drafts(window, cx)
+            }),
+            // Another person has the same account: nothing of the last one's is held
+            // for it, nor saved there.
+            // Those of other accounts are kept.
+            cx.observe_global::<DraftsRead>(|this, cx| {
+                let stays = |pane: &Entity<NotePane>| pane.read(cx).is_the_same_persons(cx);
+                let note = this.note.take().filter(stays);
+                this.retiring.retain(stays);
+                this.note = note;
+                cx.notify();
             }),
         ];
         // Quitting saves the note shown first.
@@ -129,7 +146,7 @@ impl NotesArea {
                     return;
                 }
                 self.leave_current(window, cx);
-                let focus_body = FOCUS_BODY_NEXT.with(|f| f.replace(false));
+                let made = MADE.take().filter(|note| note.summary.id == id);
                 // Left while its save is still out: shown again, rather than
                 // a fresh pane reading the stored text from before that save
                 // (its own later save would write over it). Only to the
@@ -146,7 +163,7 @@ impl NotesArea {
                     return;
                 }
                 let stores = self.stores.clone();
-                let pane = cx.new(|cx| NotePane::new(stores, id, focus_body, window, cx));
+                let pane = cx.new(|cx| NotePane::new(stores, id, made, window, cx));
                 let sub =
                     cx.subscribe_in(&pane, window, |this, pane, e: &PaneEvent, window, cx| {
                         this.on_pane(pane.clone(), e, window, cx)
@@ -247,6 +264,11 @@ impl NotesArea {
         cx.spawn_in(window, async move |this, cx| {
             let keep = ask.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                // Another person has the account since: nothing of the draft is
+                // kept or shown.
+                if !pane.read(cx).is_the_same_persons(cx) {
+                    return;
+                }
                 // Answered after another account became active: the draft
                 // goes nowhere, and is offered again under its own account.
                 if !pane.read(cx).account_active(cx) {

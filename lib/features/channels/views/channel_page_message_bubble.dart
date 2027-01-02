@@ -1,5 +1,129 @@
 part of 'channel_page.dart';
 
+/// An editor of a message, for as long as it is open.
+final class _OpenEditor {
+  _OpenEditor(this._known, {required this.onTyped})
+    : controller = TextEditingController.fromValue(
+        TextEditingValue(
+          text: _known,
+          selection: TextSelection.collapsed(offset: _known.length),
+        ),
+      ) {
+    controller.addListener(() {
+      if (controller.text == _known) return;
+      _known = controller.text;
+      onTyped(_known);
+    });
+  }
+
+  final TextEditingController controller;
+  final focus = FocusNode();
+  final ValueChanged<String> onTyped;
+  String _known;
+
+  /// Once its field is off the screen.
+  void closeSoon() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    controller.dispose();
+    focus.dispose();
+  });
+}
+
+extension _ChannelMessageActions on _ChannelPageState {
+  List<ConduitContextMenuAction> _buildMessageActions(ChannelMessage message) {
+    final l10n = AppLocalizations.of(context)!;
+    final me = ref.read(currentUserProvider).value;
+    final channel = ref.read(activeChannelProvider);
+    final may = channelMessageActions(
+      message,
+      channel: channel?.id == widget.channelId ? channel : null,
+      userId: me?.id,
+      admin: me?.role == 'admin',
+    );
+
+    return [
+      ConduitContextMenuAction(
+        cupertinoIcon: CupertinoIcons.smiley,
+        sfSymbol: 'face.smiling',
+        materialIcon: Icons.emoji_emotions_outlined,
+        label: l10n.channelMessageReact,
+        onSelected: () async => _showEmojiPicker(message),
+      ),
+      // As the composer decides: only while posting is allowed.
+      if (channelAcceptsPostsHere(ref.read, widget.channelId) ??
+          _details.hasError)
+        ConduitContextMenuAction(
+          cupertinoIcon: CupertinoIcons.reply,
+          sfSymbol: 'arrowshape.turn.up.left',
+          materialIcon: Icons.reply_outlined,
+          label: l10n.channelMessageReply,
+          takeKeyboard: () => _writeReplyTo(message),
+          onSelected: () async {
+            if (mounted) _chooseReply(message);
+          },
+        ),
+      if (message.parentId == null)
+        ConduitContextMenuAction(
+          cupertinoIcon: CupertinoIcons.bubble_left_bubble_right,
+          sfSymbol: 'bubble.left.and.bubble.right',
+          materialIcon: Icons.forum_outlined,
+          label: message.replyCount > 0
+              ? l10n.threadWithCount(message.replyCount)
+              : l10n.thread,
+          onSelected: () async => _openThread(message),
+        ),
+      ConduitContextMenuAction(
+        cupertinoIcon: message.isPinned
+            ? CupertinoIcons.pin_slash
+            : CupertinoIcons.pin,
+        sfSymbol: message.isPinned ? 'pin.slash' : 'pin',
+        materialIcon: Icons.push_pin_outlined,
+        label: message.isPinned ? l10n.unpin : l10n.pin,
+        onSelected: () async => _togglePin(message),
+      ),
+      if (may.edit)
+        ConduitContextMenuAction(
+          cupertinoIcon: CupertinoIcons.pencil,
+          sfSymbol: 'pencil',
+          materialIcon: Icons.edit_outlined,
+          label: l10n.channelMessageEdit,
+          takeKeyboard: () => _focusEditor(message.id),
+          inPlace: true,
+          onSelected: () async => _startEditingMessage(message),
+        ),
+      if (may.delete)
+        ConduitContextMenuAction(
+          cupertinoIcon: CupertinoIcons.delete,
+          sfSymbol: 'trash',
+          materialIcon: Icons.delete_outline,
+          label: l10n.channelMessageDelete,
+          destructive: true,
+          onSelected: () async => _deleteMessage(message),
+        ),
+    ];
+  }
+
+  /// Asks before [message] goes, for everybody and for good. A yes counts only for the
+  /// channel and the session it was asked in.
+  Future<bool> _confirmsDelete(ChannelMessage message) async {
+    final api = ref.read(apiServiceProvider);
+    if (api == null) return false;
+    final session = ref.read(openWebUiAuthSessionEpochProvider);
+    final (channelId, operation) = (widget.channelId, _operationGeneration);
+    final l10n = AppLocalizations.of(context)!;
+    final confirmed = await ThemedDialogs.confirm(
+      context,
+      title: l10n.channelMessageDeleteTitle,
+      message: message.replyCount > 0
+          ? l10n.channelMessageDeleteConfirmThread
+          : l10n.channelMessageDeleteConfirm,
+      confirmText: l10n.channelMessageDelete,
+      isDestructive: true,
+    );
+    return confirmed &&
+        _ownsChannelOperation(api, session, channelId, operation);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Message bubble
 // ---------------------------------------------------------------------------
@@ -11,11 +135,12 @@ class _MessageBubble extends StatelessWidget {
     required this.channelId,
     required this.onAppReply,
     required this.message,
+    this.send,
+    this.onRetry,
     this.avatarUrl,
     this.showProfile = true,
     required this.currentUserId,
-    required this.isEditing,
-    this.editController,
+    this.edit,
     this.onSubmitEdit,
     this.onCancelEdit,
     required this.contextMenuActions,
@@ -28,15 +153,19 @@ class _MessageBubble extends StatelessWidget {
   /// Shows the private answer to a button on an app card.
   final ValueChanged<AppChannelReplyEvent> onAppReply;
   final ChannelMessage message;
+
+  /// While the server doesn't have [message].
+  final ChannelSend? send;
+  final VoidCallback? onRetry;
   final String? avatarUrl;
 
-  /// Whether to show the avatar and sender name.
-  /// False for consecutive messages from the same
-  /// sender.
+  /// Whether to show the avatar, the sender's name and the time
+  /// ([channelPostHasHeading]).
   final bool showProfile;
   final String? currentUserId;
-  final bool isEditing;
-  final TextEditingController? editController;
+
+  /// The message's editor, while it is open.
+  final _OpenEditor? edit;
   final VoidCallback? onSubmitEdit;
   final VoidCallback? onCancelEdit;
   final List<ConduitContextMenuAction> contextMenuActions;
@@ -46,10 +175,6 @@ class _MessageBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = context.conduitTheme;
-    final created = message.createdDateTime;
-    final timestamp = created == null
-        ? ''
-        : LocaleDisplayFormatters.compactRelativeTime(context, created);
 
     return ConduitContextMenu(
       actions: contextMenuActions,
@@ -73,7 +198,7 @@ class _MessageBubble extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (showProfile) ...[
-                    _buildHeader(theme, timestamp),
+                    ChannelSenderLine(message),
                     const SizedBox(height: Spacing.xxs),
                   ],
                   if (message.replyToMessage != null)
@@ -153,13 +278,13 @@ class _MessageBubble extends StatelessWidget {
                         ],
                       ),
                     ),
-                  if (isEditing)
+                  if (edit case final edit?)
                     Row(
                       children: [
                         Expanded(
                           child: TextField(
-                            controller: editController,
-                            autofocus: true,
+                            controller: edit.controller,
+                            focusNode: edit.focus,
                             style: AppTypography.chatMessageStyle.copyWith(
                               color: theme.textPrimary,
                             ),
@@ -193,26 +318,28 @@ class _MessageBubble extends StatelessWidget {
                       ],
                     )
                   else
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        ChannelMessageContent(
-                          content: message.content,
-                          stateScopeId: 'channel:${message.id}',
-                        ),
-                        ChannelMessageAttachments(
-                          files: message.data?['files'],
-                        ),
-                        if (message.isAppMessage)
-                          ChannelAppMessageCards(
-                            // Rows are reused by position; a button's state
-                            // stays with its message.
-                            key: ValueKey(message.id),
-                            message: message,
-                            channelId: channelId,
-                            onReply: onAppReply,
+                    _sendState(
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ChannelMessageContent(
+                            content: message.content,
+                            stateScopeId: 'channel:${message.id}',
                           ),
-                      ],
+                          ChannelMessageAttachments(
+                            files: message.data?['files'],
+                          ),
+                          if (message.isAppMessage)
+                            ChannelAppMessageCards(
+                              // Rows are reused by position; a button's state
+                              // stays with its message.
+                              key: ValueKey(message.id),
+                              message: message,
+                              channelId: channelId,
+                              onReply: onAppReply,
+                            ),
+                        ],
+                      ),
                     ),
                   if (message.replyCount > 0 && onThreadTap != null)
                     Padding(
@@ -224,9 +351,8 @@ class _MessageBubble extends StatelessWidget {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              AppLocalizations.of(
-                                context,
-                              )!.channelReplies(message.replyCount),
+                              AppLocalizations.of(context)!
+                                  .channelReplies(message.replyCount),
                               style: AppTypography.bodySmallStyle.copyWith(
                                 color: theme.textPrimary.withValues(alpha: 0.6),
                                 height: 1.3,
@@ -257,6 +383,15 @@ class _MessageBubble extends StatelessWidget {
     );
   }
 
+  Widget _sendState(Widget content) => switch (send) {
+    final send? => UnsentMessage(
+      failed: send.failed,
+      onRetry: onRetry!,
+      child: content,
+    ),
+    null => content,
+  };
+
   static const double _avatarSize = 28;
 
   Widget _buildAvatar(ConduitThemeExtension theme) {
@@ -274,35 +409,6 @@ class _MessageBubble extends StatelessWidget {
       size: _avatarSize,
       imageUrl: avatarUrl,
       fallbackText: message.userName,
-    );
-  }
-
-  Widget _buildHeader(ConduitThemeExtension theme, String timestamp) {
-    return Row(
-      children: [
-        Flexible(
-          child: Text(
-            messageDisplayName(message),
-            style: AppTypography.bodySmallStyle.copyWith(
-              color: theme.textSecondary,
-              fontWeight: FontWeight.w500,
-              letterSpacing: 0.1,
-            ),
-            overflow: TextOverflow.ellipsis,
-          ),
-        ),
-        if (message.isAppMessage) ...[
-          const SizedBox(width: Spacing.xs),
-          const ChannelAppBadge(),
-        ],
-        const SizedBox(width: Spacing.sm),
-        Text(
-          timestamp,
-          style: AppTypography.labelSmallStyle.copyWith(
-            color: theme.textSecondary,
-          ),
-        ),
-      ],
     );
   }
 }

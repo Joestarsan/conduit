@@ -1,3 +1,4 @@
+import 'package:conduit_core/utils/plain_letters.dart';
 import 'workspace_skill_content.dart';
 
 /// Helpers for the Python-source identity of a workspace tool.
@@ -20,8 +21,8 @@ abstract final class WorkspaceToolContent {
   // not `str.isidentifier()` (letters, digits, underscores; no leading digit)
   // and lowercases it. Mirror that rule client-side.
   static final RegExp _validId = RegExp(r'^[a-zA-Z_][a-zA-Z0-9_]*$');
+  static final RegExp _digit = RegExp('[0-9]');
   static final RegExp _nonWord = RegExp(r'[^A-Za-z0-9_]+');
-  static final RegExp _combiningMarks = RegExp('[̀-ͯ]');
   static final RegExp _trimUnderscores = RegExp(r'^_+|_+$');
 
   // GitHub `tree` (folder) URL → raw `main.py`, mirroring the server's
@@ -57,17 +58,13 @@ abstract final class WorkspaceToolContent {
 
   /// Derives a safe tool id token from a display [name], mirroring Open WebUI's
   /// `nameToId`: fold accents, replace every run of non-word characters with a
-  /// single underscore, trim leading/trailing underscores, and lowercase.
+  /// single underscore, trim leading/trailing underscores, and lowercase. One that
+  /// would start with a digit gets an underscore, as no such id is valid.
   static String nameToId(String name) {
-    final lowered = name.trim().toLowerCase().replaceAll(_combiningMarks, '');
-    final folded = StringBuffer();
-    for (final ch in lowered.split('')) {
-      folded.write(_accentFolds[ch] ?? ch);
-    }
-    return folded
-        .toString()
+    final id = plainLetters(name.trim())
         .replaceAll(_nonWord, '_')
         .replaceAll(_trimUnderscores, '');
+    return id.startsWith(_digit) ? '_$id' : id;
   }
 
   /// Converts a raw id/name (`web_search`) into a title-cased display name
@@ -192,37 +189,4 @@ abstract final class WorkspaceToolContent {
     }
     return 0;
   }
-
-  static const Map<String, String> _accentFolds = {
-    'à': 'a',
-    'á': 'a',
-    'â': 'a',
-    'ã': 'a',
-    'ä': 'a',
-    'å': 'a',
-    'æ': 'ae',
-    'ç': 'c',
-    'è': 'e',
-    'é': 'e',
-    'ê': 'e',
-    'ë': 'e',
-    'ì': 'i',
-    'í': 'i',
-    'î': 'i',
-    'ï': 'i',
-    'ñ': 'n',
-    'ò': 'o',
-    'ó': 'o',
-    'ô': 'o',
-    'õ': 'o',
-    'ö': 'o',
-    'ø': 'o',
-    'ù': 'u',
-    'ú': 'u',
-    'û': 'u',
-    'ü': 'u',
-    'ý': 'y',
-    'ÿ': 'y',
-    'ß': 'ss',
-  };
 }

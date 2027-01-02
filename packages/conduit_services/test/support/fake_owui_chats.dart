@@ -63,6 +63,14 @@ final class FakeOwuiChats {
   /// The share ids read, in order.
   final List<String> shareReads = <String>[];
 
+  /// What a filter leaves of an answer that a client asks it for, as before 0.9.
+  String? filterLeaves;
+
+  /// While set, the filter takes until it completes; [filterAsked] completes as it
+  /// begins.
+  Completer<void>? holdFilter;
+  final Completer<void> filterAsked = Completer<void>();
+
   Completer<void>? holdAdmission;
   Completer<void> admissionAsked = Completer<void>();
 
@@ -123,6 +131,13 @@ final class FakeOwuiChats {
   /// it, once [chatReadsToPass] more reads have gone through; [chatReadAsked]
   /// completes as one reaches it.
   Completer<void>? holdChatReads;
+
+  /// While set, the next read of a chat it keeps is made as it is asked for, and answered
+  /// once [answer] completes: [asked] does as it is made.
+  ({Completer<void> asked, Completer<void> answer})? lateChatRead;
+
+  /// How often each chat it keeps was read.
+  final Map<String, int> chatReads = <String, int>{};
   int chatReadsToPass = 0;
   Completer<void> chatReadAsked = Completer<void>();
 
@@ -136,6 +151,22 @@ final class FakeOwuiChats {
   Completer<void>? holdChatSaves;
   Completer<void> chatSaveAsked = Completer<void>();
 
+  final _storedAs = <(bool Function(), Completer<void>)>[];
+
+  /// Completes once [ready], asked now and after each answered request.
+  Future<void> storedAs(bool Function() ready) {
+    if (ready()) return Future.value();
+    final told = Completer<void>();
+    _storedAs.add((ready, told));
+    return told.future;
+  }
+
+  void _tellStored() => _storedAs.removeWhere((waits) {
+    if (!waits.$1()) return false;
+    waits.$2.complete();
+    return true;
+  });
+
   /// Completed with the chat's id, and cleared, once a save of a chat it
   /// keeps is applied.
   Completer<String>? chatSaved;
@@ -145,6 +176,14 @@ final class FakeOwuiChats {
   /// [chatDeleteAsked] completes as one reaches it.
   Completer<void>? holdChatDeletes;
   Completer<void> chatDeleteAsked = Completer<void>();
+
+  /// While set, a copy of a chat, a branch, its link and Compact are refused with
+  /// it, as 400.
+  Map<String, dynamic>? actionRefusal;
+
+  /// Chats whose delete is refused, as Open WebUI refuses it to an account that
+  /// has no right to delete chats.
+  final refusedChatDeletes = <String>{};
 
   /// While set, a message delete (`DELETE /api/v1/chats/{id}/messages/{id}`)
   /// is done, and its answer waits for it. [messageDeleteAsked] completes as
@@ -171,6 +210,16 @@ final class FakeOwuiChats {
 
   /// The running tasks, by id, and the chat each answers in.
   final Map<String, String> _running = <String, String>{};
+  /// Whether the list of a chat's tasks can't be read.
+  bool taskListsFail = false;
+
+  /// While set, the list of a chat's tasks is answered once it completes.
+  Completer<void>? holdTaskLists;
+
+  /// While set, the next list of a chat's tasks is made as it is asked for, and answered
+  /// once [answer] completes: [asked] does as it is made.
+  ({Completer<void> asked, Completer<void> answer})? lateTaskList;
+
   /// Their answers, which a stop finishes with the words written by then, as
   /// Open WebUI saves a cancelled one before it answers the stop. It says
   /// before that, too, when the chat has no other task.
@@ -184,7 +233,7 @@ final class FakeOwuiChats {
     void save() => message?.addAll({'content': ?said?.text, 'done': true});
     said?.late ?? false ? _lateSave = save : save();
     if (chat != null && !_running.containsValue(chat)) {
-      chatActive(chat, active: false);
+      _active(chat, active: false);
     }
   }
 
@@ -206,6 +255,9 @@ final class FakeOwuiChats {
   /// Tool calls answered with `POST /api/v1/chats/{id}/messages/{id}/resolve`,
   /// as `chatId/messageId`.
   final List<String> resolutions = <String>[];
+
+  /// A call was answered on another device: an answer to it is refused.
+  bool answeredElsewhere = false;
 
   /// Messages deleted with `DELETE /api/v1/chats/{id}/messages/{id}`, as
   /// `chatId/messageId`.
@@ -256,6 +308,19 @@ final class FakeOwuiChats {
   Completer<void>? _outgoingReady;
   var _closed = false;
 
+  /// Whether the app has joined on the socket, and so hears what is said there.
+  var _joined = false;
+
+  /// What a test has the server say, it says once, and as a server it keeps
+  /// nothing for an app that connects later: said too early, a test would wait
+  /// for it for ever.
+  void _isHeard() {
+    if (_joined) return;
+    throw StateError(
+      'No app is connected to hear this: wait for connected() first.',
+    );
+  }
+
   void _push(String packet) {
     if (_webSocket case final socket?) {
       try {
@@ -272,17 +337,25 @@ final class FakeOwuiChats {
   }
 
   /// Tells the answer [messageId] of [chatId] [event], beside its words.
-  void tell(String chatId, String messageId, Map<String, dynamic> event) =>
-      _event(chatId, messageId, event);
+  void tell(String chatId, String messageId, Map<String, dynamic> event) {
+    _isHeard();
+    _event(chatId, messageId, event);
+  }
 
   void _event(
     String chatId,
     String messageId,
-    Map<String, dynamic> data,
-  ) => _push(
+    Map<String, dynamic> data, {
+    String? by,
+  }) => _push(
     '42${jsonEncode(<Object>[
       'events',
-      <String, dynamic>{'chat_id': chatId, 'message_id': messageId, 'data': data},
+      <String, dynamic>{
+        'chat_id': chatId,
+        'message_id': messageId,
+        'data': data,
+        if (by != null) ...{'user_id': by, 'shared': true},
+      },
     ])}',
   );
 
@@ -297,6 +370,7 @@ final class FakeOwuiChats {
   /// what its `chat:completion` carries, and is stored as Open WebUI does;
   /// `done`, it ends the answer's task.
   void say(String chatId, String messageId, Map<String, dynamic> data) {
+    _isHeard();
     final history =
         (stored[chatId]!['chat'] as Map)['history'] as Map<String, dynamic>;
     final message =
@@ -316,15 +390,19 @@ final class FakeOwuiChats {
     String chatId,
     String messageId,
     List<Map<String, Object?>> output,
-  ) => _event(chatId, messageId, <String, dynamic>{
-    'type': 'chat:runs:cancel',
-    'data': <String, dynamic>{'output': output},
-  });
+  ) {
+    _isHeard();
+    _event(chatId, messageId, <String, dynamic>{
+      'type': 'chat:runs:cancel',
+      'data': <String, dynamic>{'output': output},
+    });
+  }
 
   /// An MCP server's form for the answer [messageId], asked on the socket with
   /// an acknowledgement, as Open WebUI asks (`request:elicitation`). Completes
   /// with the first answer to it, as sent (`431[...]`).
   Future<String> askForm(String chatId, String messageId) {
+    _isHeard();
     _push(
     '421${jsonEncode(<Object>[
       'events',
@@ -350,11 +428,18 @@ final class FakeOwuiChats {
 
   /// Says on the socket whether [chatId] has a task running, as Open WebUI's
   /// `chat:active` does when the chat's first task starts and its last ends.
-  void chatActive(String chatId, {required bool active}) =>
+  /// With [by], as the readers of a shared chat hear it of that person.
+  void chatActive(String chatId, {required bool active, String? by}) {
+    _isHeard();
+    _active(chatId, active: active, by: by);
+  }
+
+  /// The server's own word of it, heard or not.
+  void _active(String chatId, {required bool active, String? by}) =>
       _event(chatId, '', <String, dynamic>{
         'type': 'chat:active',
         'data': <String, dynamic>{'active': active},
-      });
+      }, by: by);
 
   var _refusing = false;
 
@@ -365,6 +450,7 @@ final class FakeOwuiChats {
     _refusing = true;
     final socket = _webSocket;
     _webSocket = null;
+    _joined = false;
     unawaited(socket?.close());
     _push('1');
   }
@@ -392,6 +478,7 @@ final class FakeOwuiChats {
     }
     final socket = _webSocket;
     _webSocket = null;
+    _joined = false;
     unawaited(socket?.close());
     _push('1');
   }
@@ -485,6 +572,7 @@ final class FakeOwuiChats {
       final session = ++_sessions;
       _sid = 'eio-$session';
       _outgoing.clear();
+      _joined = false;
       _webSocket = socket;
       socket.add(
         '0${jsonEncode(<String, dynamic>{'sid': _sid, 'upgrades': <String>[], 'pingInterval': 25000, 'pingTimeout': 20000, 'maxPayload': 1000000})}',
@@ -502,6 +590,7 @@ final class FakeOwuiChats {
               socket.add(
                 '40${jsonEncode(<String, dynamic>{'sid': 'socket-$session'})}',
               );
+              if (identical(_webSocket, socket)) _joined = true;
             } on StateError {
               // The server closed this socket while the connect was on its
               // way: it gets no answer.
@@ -509,7 +598,10 @@ final class FakeOwuiChats {
           }
         },
         onDone: () {
-          if (identical(_webSocket, socket)) _webSocket = null;
+          if (identical(_webSocket, socket)) {
+            _webSocket = null;
+            _joined = false;
+          }
         },
         onError: (Object _) {},
       );
@@ -526,6 +618,7 @@ final class FakeOwuiChats {
       }
       _sid = 'eio-${++_sessions}';
       _outgoing.clear();
+      _joined = false;
       return reply(
         HttpStatus.ok,
         '0${jsonEncode(<String, dynamic>{'sid': _sid, 'upgrades': <String>[], 'pingInterval': 25000, 'pingTimeout': 20000, 'maxPayload': 1000000})}',
@@ -542,6 +635,7 @@ final class FakeOwuiChats {
           _push(
             '40${jsonEncode(<String, dynamic>{'sid': 'socket-$_sessions'})}',
           );
+          _joined = true;
         }
       }
       return reply(HttpStatus.ok, 'ok');
@@ -841,6 +935,14 @@ final class FakeOwuiChats {
       await request.drain<void>();
       return json(stored.values.where((row) => row['archived'] == true).length);
     }
+    if (actionRefusal case final refused?
+        when request.method != 'GET' &&
+            RegExp(
+              r'^/api/v1/chats/[^/]+/(clone|fork|share|compact)$',
+            ).hasMatch(path)) {
+      await request.drain<void>();
+      return json(refused, 400);
+    }
     // A shared chat's link, read as Open WebUI's `/s/{id}` page reads it.
     final share = RegExp(r'^/api/v1/chats/share/([^/]+)$').firstMatch(path);
     if (!post && share != null) {
@@ -942,7 +1044,7 @@ final class FakeOwuiChats {
       stored[id] = copy;
       return json(copy);
     }
-    if (post || request.method == 'DELETE') {
+    if (post || request.method == 'DELETE' || path.endsWith('/pinned')) {
       final row = await fakeOwuiEnvelopeRoute(request, path, stored);
       if (row != null) return json(row);
     }
@@ -954,6 +1056,13 @@ final class FakeOwuiChats {
       await request.drain<void>();
       if (!chatDeleteAsked.isCompleted) chatDeleteAsked.complete();
       await holdChatDeletes?.future;
+      if (refusedChatDeletes.contains(chatDeleted[1])) {
+        return json(<String, dynamic>{
+          'detail':
+              'You do not have permission to access this resource. Please '
+              'contact your administrator for assistance.',
+        }, 401);
+      }
       stored.remove(chatDeleted[1]);
       return json(true);
     }
@@ -1015,6 +1124,15 @@ final class FakeOwuiChats {
     }
     if (chatId != null && stored.containsKey(chatId)) {
       final row = stored[chatId]!;
+      if (!post) chatReads.update(chatId, (n) => n + 1, ifAbsent: () => 1);
+      if (lateChatRead case final late? when !post) {
+        lateChatRead = null;
+        final copy = jsonDecode(jsonEncode(row));
+        await request.drain<void>();
+        late.asked.complete();
+        await late.answer.future;
+        return json(copy);
+      }
       var held = post ? holdChatSaves : holdChatReads;
       if (held != null && !post && chatReadsToPass > 0) {
         chatReadsToPass--;
@@ -1176,6 +1294,11 @@ final class FakeOwuiChats {
         return json(<String, dynamic>{'detail': 'not found'}, 404);
       }
       resolutions.add('$chat/${resolve[2]}');
+      if (answeredElsewhere) {
+        return json(<String, dynamic>{
+          'detail': 'Tool call has already been resolved.',
+        }, 409);
+      }
       final task = 'task-${++_tasks}';
       _running[task] = chat;
       if (!comparesByHand) unawaited(_run(task, chat, resolve[2]!, null));
@@ -1225,209 +1348,28 @@ final class FakeOwuiChats {
     }
     if (path.startsWith('/api/tasks/chat/')) {
       await request.drain<void>();
+      if (taskListsFail) return json(<String, dynamic>{}, 502);
+      await holdTaskLists?.future;
       final chat = path.substring('/api/tasks/chat/'.length);
-      return json(<String, dynamic>{
-        'task_ids': <String>[
-          for (final MapEntry(:key, :value) in _running.entries)
-            if (value == chat) key,
-        ],
-      });
+      final tasks = <String>[
+        for (final MapEntry(:key, :value) in _running.entries)
+          if (value == chat) key,
+      ];
+      if (lateTaskList case final late?) {
+        lateTaskList = null;
+        late.asked.complete();
+        await late.answer.future;
+      }
+      return json(<String, dynamic>{'task_ids': tasks});
     }
     if (post && path == '/api/chat/completed') {
-      return json(await body());
+      final asked = await body();
+      final last = (asked['messages'] as List?)?.lastOrNull as Map?;
+      if (filterLeaves case final left?) last?['content'] = left;
+      if (!filterAsked.isCompleted) filterAsked.complete();
+      await holdFilter?.future;
+      return json(asked);
     }
     return false;
-  }
-
-  /// A chat's stop with no task of [userId]'s running there, as Open WebUI
-  /// 0.13 answers it: each of the user's answers in [chatId] still not done is
-  /// marked done, with the text it has stored and without moving the chat's
-  /// `updated_at`, and the user's sockets hear that it ended.
-  void _finishUnfinished(String chatId, String userId) {
-    final row = stored[chatId];
-    final messages =
-        ((row?['chat'] as Map?)?['history'] as Map?)?['messages'] as Map?;
-    for (final message in messages?.values ?? const <Object?>[]) {
-      if (message is! Map ||
-          message['role'] != 'assistant' ||
-          message['done'] != false ||
-          (message['user_id'] ?? row!['user_id']) != userId) {
-        continue;
-      }
-      message['done'] = true;
-      final id = message['id'] as String;
-      _event(chatId, id, <String, dynamic>{
-        'type': 'chat:completion',
-        'data': <String, dynamic>{'done': true, 'output': null},
-      });
-      _event(chatId, id, <String, dynamic>{'type': 'chat:tasks:cancel'});
-      _event(chatId, id, <String, dynamic>{
-        'type': 'chat:active',
-        'data': <String, dynamic>{'active': false},
-      });
-    }
-  }
-
-  /// Streams [task]'s answer [messageId] in [chatId], word by word, into
-  /// [message] (its stored copy) and onto the socket; a stopped task ends
-  /// where it was.
-  Future<void> _run(
-    String task,
-    String chatId,
-    String messageId,
-    Map<String, dynamic>? message,
-  ) async {
-    final words = answer.split(' ');
-    final open = holdStream;
-    holdStream = null;
-    if (open != null) _holds[task] = open;
-    final unheard = firstWordUnheard;
-    firstWordUnheard = false;
-    final first = holdFirstWord;
-    holdFirstWord = null;
-    if (message != null) _written[task] = message;
-    if (first != null) {
-      await first.future;
-      if (!_running.containsKey(task)) return;
-    }
-    for (var i = 0; i < words.length; i++) {
-      final content = words.take(i + 1).join(' ');
-      message?['content'] = content;
-      if (i > 0 || !unheard) {
-        _event(chatId, messageId, <String, dynamic>{
-          'type': 'chat:completion',
-          'data': <String, dynamic>{'content': content},
-        });
-      }
-      if (i == 0 && open != null) await open.future;
-      if (!_running.containsKey(task)) return;
-    }
-    message?['done'] = true;
-    _running.remove(task);
-    _written.remove(task);
-    _holds.remove(task);
-    _event(chatId, messageId, <String, dynamic>{
-      'type': 'chat:completion',
-      'data': <String, dynamic>{'done': true, 'content': answer},
-    });
-  }
-
-  /// Continues [task]'s stored answer [message] with [answer]'s words, as
-  /// Open WebUI 0.13.4 streams a continuation: every event a snapshot of the
-  /// whole output, its earlier words first; a stopped task ends where it was.
-  Future<void> _continue(
-    String task,
-    String chatId,
-    String messageId,
-    Map<String, dynamic> message,
-  ) async {
-    final before = message['content'] as String? ?? '';
-    final words = answer.split(' ');
-    final open = holdStream;
-    holdStream = null;
-    if (open != null) _holds[task] = open;
-    List<Map<String, dynamic>> output(String text, String status) => [
-      <String, dynamic>{
-        'type': 'message',
-        'id': 'msg-$messageId',
-        'role': 'assistant',
-        'status': status,
-        'content': <Map<String, dynamic>>[
-          <String, dynamic>{'type': 'output_text', 'text': text},
-        ],
-      },
-    ];
-    final late = saveContinuationLate;
-    var text = before;
-    for (var i = 0; i < words.length; i++) {
-      text = '$before ${words.take(i + 1).join(' ')}';
-      if (!late) {
-        message
-          ..['content'] = text
-          ..['output'] = output(text, 'in_progress');
-      }
-      _event(chatId, messageId, <String, dynamic>{
-        'type': 'chat:completion',
-        'data': <String, dynamic>{
-          'output': output(text, 'in_progress'),
-          'flush': true,
-        },
-      });
-      if (i == 0 && open != null) await open.future;
-      if (!_running.containsKey(task)) {
-        message['done'] = true;
-        return;
-      }
-    }
-    void save() => message
-      ..['done'] = true
-      ..['content'] = text
-      ..['output'] = output(text, 'completed');
-    if (late) {
-      message['done'] = true;
-      _lateSave = save;
-    } else {
-      save();
-    }
-    _running.remove(task);
-    _holds.remove(task);
-    _event(chatId, messageId, <String, dynamic>{
-      'type': 'chat:completion',
-      'data': <String, dynamic>{
-        'done': true,
-        'output': output(text, 'completed'),
-      },
-    });
-  }
-
-  /// The answer [id] to [question], in [chatId]'s stored history, as Open
-  /// WebUI adds them when it takes the completion; null for a chat it does
-  /// not keep. Only an answer the chat did not have becomes its current
-  /// message (`upsert_message_to_history` in Open WebUI's `models/chats.py`).
-  Map<String, dynamic>? _answerIn(
-    String chatId, {
-    required String id,
-    required Map<String, dynamic>? question,
-    required String? model,
-    int modelIdx = 0,
-  }) {
-    final row = stored[chatId];
-    if (row == null) return null;
-    final chat = row['chat'] as Map<String, dynamic>;
-    final history = Map<String, dynamic>.of(
-      chat['history'] as Map<String, dynamic>? ?? const {},
-    );
-    final messages = Map<String, dynamic>.of(
-      history['messages'] as Map<String, dynamic>? ?? const {},
-    );
-    final questionId = question?['id'] as String?;
-    if (questionId != null) {
-      final asked = messages[questionId] = <String, dynamic>{
-        ...question!,
-        ...?messages[questionId] as Map<String, dynamic>?,
-      };
-      asked['childrenIds'] = <Object?>{
-        ...asked['childrenIds'] as List? ?? const [],
-        id,
-      }.toList();
-    }
-    final known = messages.containsKey(id);
-    final message = messages[id] = <String, dynamic>{
-      'id': id,
-      'parentId': questionId,
-      'childrenIds': <String>[],
-      'role': 'assistant',
-      'content': '',
-      'model': model,
-      'modelName': model,
-      'modelIdx': modelIdx,
-      'timestamp': DateTime.now().millisecondsSinceEpoch ~/ 1000,
-      'done': false,
-    };
-    history
-      ..['messages'] = messages
-      ..['currentId'] = known ? history['currentId'] : id;
-    chat['history'] = history;
-    return message;
   }
 }

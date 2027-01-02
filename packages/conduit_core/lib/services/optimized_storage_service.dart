@@ -3503,7 +3503,7 @@ class OptimizedStorageService {
 
   /// Records that [accountId] is [userId]'s account, once a sign-in to it
   /// has been proved ([_AccountFacts]).
-  Future<void> bindAccountUser(String accountId, String userId) =>
+  Future<String?> bindAccountUser(String accountId, String userId) =>
       _bindAccountUser(accountId, userId);
 
   /// Records that [accountId]'s last sign-in was a pasted token whose saved
@@ -4031,10 +4031,11 @@ class OptimizedStorageService {
   /// Deciding that under the same locks as the removal, which a sign-in
   /// commits under too, is what keeps a sign-in from landing in between,
   /// after which its session would be deleted with the account. Returns
-  /// whether [thenActivate] has a session to restore.
+  /// whether [thenActivate] has a session to restore. Null hands over to none,
+  /// where it is the only account.
   Future<bool?> removePendingAccount(
     String accountId, {
-    required String thenActivate,
+    required String? thenActivate,
   }) => _removeAccount(
     accountId,
     thenActivate: thenActivate,
@@ -4065,8 +4066,10 @@ class OptimizedStorageService {
           if (!wasActive) return null;
           // The account to hand over to must be another one, and may have
           // been removed meanwhile.
-          if (thenActivate == accountId ||
-              !configs.any((config) => config.id == thenActivate)) {
+          if (thenActivate == null
+              ? configs.length > 1
+              : thenActivate == accountId ||
+                    !configs.any((config) => config.id == thenActivate)) {
             return null;
           }
           final registry = await _getRegistryStrictUnlocked(
@@ -4794,7 +4797,7 @@ class OptimizedStorageService {
   }
 
   Future<void> setThemeMode(String mode) async {
-    await PreferencesStore.put(_themeModeKey, mode);
+    await PreferencesStore.putOrKeep(_themeModeKey, mode);
   }
 
   String? getThemePaletteId() {
@@ -4802,7 +4805,7 @@ class OptimizedStorageService {
   }
 
   Future<void> setThemePaletteId(String paletteId) async {
-    await PreferencesStore.put(_themePaletteKey, paletteId);
+    await PreferencesStore.putOrKeep(_themePaletteKey, paletteId);
   }
 
   String? getLocaleCode() {
@@ -4811,9 +4814,9 @@ class OptimizedStorageService {
 
   Future<void> setLocaleCode(String? code) async {
     if (code == null || code.isEmpty) {
-      await PreferencesStore.remove(_localeCodeKey);
+      await PreferencesStore.putOrKeep(_localeCodeKey, null);
     } else {
-      await PreferencesStore.put(_localeCodeKey, code);
+      await PreferencesStore.putOrKeep(_localeCodeKey, code);
     }
   }
 
@@ -5230,43 +5233,6 @@ class OptimizedStorageService {
   // ---------------------------------------------------------------------------
   // Batch operations
   // ---------------------------------------------------------------------------
-  Future<void> _clearUserScopedCacheEntries() async {
-    // Capture the logical owner before any database resolution or query can
-    // suspend. A concurrent server switch must not make cleanup that started
-    // for A remove B's per-server transport preferences after the Drift work
-    // settles.
-    final initiatingServerId = _rawStoredActiveServerId();
-
-    // Active store: the per-server Drift app cache.
-    await _withDatabase<void>(
-      (database) => database.appCacheDao.deleteKeys(<String>[
-        _localUserKey,
-        _localUserAvatarKey,
-        _localBackendConfigKey,
-        _localToolsKey,
-        _localDefaultModelKey,
-        _localModelsKey,
-      ]),
-    );
-    // Transport options moved to shared_preferences (PR-1).
-    if (initiatingServerId != null && initiatingServerId.isNotEmpty) {
-      await PreferencesStore.remove(_transportOptionsKey(initiatingServerId));
-    }
-    // Legacy Hive caches-box cleanup for installs that predate the Drift cache.
-    final boxes = await _resolveBoxes();
-    await Future.wait([
-      boxes.caches.delete(_localUserKey),
-      boxes.caches.delete(_localUserAvatarKey),
-      boxes.caches.delete(_localBackendConfigKey),
-      boxes.caches.delete(_localTransportOptionsKey),
-      boxes.caches.delete(_localToolsKey),
-      boxes.caches.delete(_localDefaultModelKey),
-      boxes.caches.delete(_localModelsKey),
-      boxes.caches.delete(_localConversationsKey),
-      boxes.caches.delete(_localFoldersKey),
-    ]);
-  }
-
   /// Clear user-scoped cached data while preserving token and saved credentials.
   ///
   /// Used when an existing token is invalidated but saved credentials may still

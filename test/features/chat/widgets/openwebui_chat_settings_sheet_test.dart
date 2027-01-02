@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:conduit/shared/services/navigation_service.dart';
 import 'package:conduit/features/chat/widgets/openwebui_chat_settings_sheet.dart';
 import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit/l10n/conduit_localizations.dart';
@@ -297,6 +298,7 @@ void main() {
       UncontrolledProviderScope(
         container: container,
         child: MaterialApp(
+          navigatorKey: NavigationService.navigatorKey,
           theme: AppTheme.light(TweakcnThemes.t3Chat),
           localizationsDelegates: conduitLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
@@ -919,6 +921,13 @@ void main() {
       expect(tester.getTopLeft(closeButton()).dy, greaterThanOrEqualTo(0));
       expect(saveEnabled(tester), isTrue);
 
+      tester.platformDispatcher.textScaleFactorTestValue = 3.1;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await tester.ensureVisible(saveButton());
+      await tester.pumpAndSettle();
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
       keyboard(tester, up: false);
       await tester.pumpAndSettle();
       await activateButton(tester, saveButton());
@@ -1170,6 +1179,21 @@ void main() {
   });
 
   group('unsaved edits', () {
+    testWidgets('hold the editor open for a tapped notification, which '
+        'closes it while there are none', (tester) async {
+      await openSheet(tester, active: null);
+      expect(NavigationService.closeOverChat(), isTrue);
+      await tester.pumpAndSettle();
+      expect(find.byType(OpenWebUiChatSettingsSheet), findsNothing);
+
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await typeInto(tester, field('seed'), '3');
+      expect(NavigationService.closeOverChat(), isFalse);
+      await tester.pumpAndSettle();
+      expect(fieldText(tester, 'seed'), '3');
+    });
+
     testWidgets('Save stays off until something changes', (tester) async {
       final params = {'temperature': 0.2};
       await tester.runAsync(() => seed('c1', params));

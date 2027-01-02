@@ -8,15 +8,18 @@ part of 'optimized_storage_service.dart';
 extension _AccountFacts on OptimizedStorageService {
   /// [accountId] proved to be [userId]'s. A kept session shown again proves
   /// it too, so this says nothing about how the account last signed in.
-  Future<void> _bindAccountUser(String accountId, String userId) {
+  /// Answers with the user it named until now, if that was another one: read
+  /// in the same hold of the lock that replaces it.
+  Future<String?> _bindAccountUser(String accountId, String userId) async {
     final normalized = userId.trim();
-    if (normalized.isEmpty) return Future<void>.value();
-    return _updateAccount(
-      accountId,
-      (account) => account.userId == normalized
-          ? null
-          : account.copyWith(userId: normalized),
-    );
+    if (normalized.isEmpty) return null;
+    String? before;
+    await _updateAccount(accountId, (account) {
+      if (account.userId == normalized) return null;
+      before = account.userId;
+      return account.copyWith(userId: normalized);
+    });
+    return before;
   }
 
   /// A session the server just accepted was stored for [accountId], so its

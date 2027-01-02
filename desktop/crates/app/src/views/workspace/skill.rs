@@ -2,10 +2,11 @@
 //! instructions in Markdown (written, or previewed), as the phone's skill
 //! editor; switched on and off from the list or here.
 
+pub mod kept;
+
 use std::rc::Rc;
 
 use conduit_components::ActiveConduitTheme as _;
-use conduit_components::announce::Says as _;
 use conduit_components::views::kit::{Segment, Segmented, Switch};
 use conduit_components::views::markdown::text_view;
 use conduit_protocol::{
@@ -16,8 +17,8 @@ use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, AsyncApp, Context, Entity, EventEmitter, Role, Subscription, Task, WeakEntity,
-    Window, div, px,
+    AnyElement, App, AsyncApp, Context, Entity, EventEmitter, ScrollHandle, Subscription, Task,
+    WeakEntity, Window, div, px,
 };
 
 use super::WorkspacePane;
@@ -53,9 +54,12 @@ pub struct SkillEditor {
     initial: SkillForm,
     id_typed: bool,
     submitted: bool,
+    /// Counts the Saves refused for what is missing: each comes into view.
+    refusals: u64,
+    scroll: ScrollHandle,
     saving: bool,
-    loading: bool,
     failure: Option<String>,
+    listed: std::rc::Rc<std::cell::RefCell<Option<String>>>,
     _subscriptions: Vec<Subscription>,
     _load: Option<Task<()>>,
 }
@@ -132,9 +136,11 @@ impl SkillEditor {
             initial: SkillForm::default(),
             id_typed: false,
             submitted: false,
+            refusals: 0,
+            scroll: ScrollHandle::new(),
             saving: false,
-            loading: false,
             failure: None,
+            listed: Default::default(),
             _subscriptions: subscriptions,
             _load: None,
         };
@@ -204,10 +210,12 @@ impl SkillEditor {
         self.initial = self.form(cx);
         self.id_typed = true;
         self.submitted = false;
+        cx.emit(EditorEvent::Adopted);
         cx.notify();
     }
 
     fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.failure = None;
         match self.detail.clone() {
             Some(detail) => self.adopt(detail, window, cx),
             None => cx.emit(EditorEvent::Closed),
@@ -296,6 +304,10 @@ impl ItemEditor for SkillEditor {
         self.id.clone()
     }
 
+    fn unread(&self) -> Option<&String> {
+        self.id.as_ref().filter(|_| self.detail.is_none())
+    }
+
     fn is_dirty(&self, cx: &App) -> bool {
         if self.id.is_none() {
             return self.form(cx) != SkillForm::default();
@@ -307,24 +319,19 @@ impl ItemEditor for SkillEditor {
         let Some(id) = self.id.clone() else {
             return;
         };
-        self.loading = self.detail.is_none();
-        let call = self.rpc.call::<methods::WorkspaceGet>(&WorkspaceRef {
-            kind: WorkspaceKind::Skills,
-            id,
-        });
+        self.failure.take_if(|_| self.detail.is_none());
+        let kind = WorkspaceKind::Skills;
+        let item = WorkspaceRef { kind, id };
+        let call = self.rpc.call::<methods::WorkspaceGet>(&item);
         let handle = window.window_handle();
         self._load = Some(
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                 let result = call.await;
                 let _ = handle.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |s, cx| {
-                        s.loading = false;
-                        match result {
+                        match editor::item_read(result, item, &s.stores, cx) {
                             Ok(detail) => s.adopt(detail, window, cx),
-                            Err(e) => {
-                                log::warn!("workspace.get skill: {e}");
-                                s.failure = Some(editor::failure_text(&e, &cx.l10n().clone()));
-                            }
+                            Err(why) => s.failure = Some(why),
                         }
                         cx.notify();
                     });
@@ -340,6 +347,7 @@ impl ItemEditor for SkillEditor {
         }
         self.submitted = true;
         if !self.valid(cx) {
+            self.refusals += 1;
             cx.notify();
             return;
         }
@@ -427,6 +435,8 @@ impl ItemEditor for SkillEditor {
 
 impl Render for SkillEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::views::sheet::show_answers(&self.scroll, window, cx);
+        let attempt = self.refusals;
         let t = cx.conduit().clone();
         let l = cx.l10n().clone();
         let writable = self.writable();
@@ -434,11 +444,15 @@ impl Render for SkillEditor {
         let (name_error, id_error, content_error) = self.errors(false, &l, cx);
         let form = self.form(cx);
         let mut basics = vec![
-            forms::field(
+            forms::field_answered(
                 l.desktop_workspace_skill_name(),
                 &self.name,
                 None,
-                name_error.map(Into::into),
+                forms::Answer {
+                    error: name_error.map(Into::into),
+                    attempt,
+                },
+                false,
                 window,
                 cx,
             )
@@ -446,11 +460,15 @@ impl Render for SkillEditor {
         ];
         if creating {
             basics.push(
-                forms::field(
+                forms::field_answered(
                     l.desktop_workspace_skill_id(),
                     &self.skill_id,
                     None,
-                    id_error.map(Into::into),
+                    forms::Answer {
+                        error: id_error.map(Into::into),
+                        attempt,
+                    },
+                    false,
                     window,
                     cx,
                 )
@@ -540,6 +558,7 @@ impl Render for SkillEditor {
             forms::form_group(
                 vec![
                     div()
+                        .debug_selector(|| "skill-content".into())
                         .p(px(12.))
                         .flex()
                         .flex_col()
@@ -558,14 +577,7 @@ impl Render for SkillEditor {
                         )
                         .child(content)
                         .when_some(content_error, |d, e| {
-                            d.child(
-                                div()
-                                    .id("skill-content-error")
-                                    .role(Role::Alert)
-                                    .text_size(px(t.metrics.small))
-                                    .text_color(t.roles.danger)
-                                    .says(e),
-                            )
+                            d.child(forms::part_error("skill-content-error", e, attempt, cx))
                         })
                         .into_any_element(),
                 ],
@@ -601,9 +613,10 @@ impl Render for SkillEditor {
                 can_save: !self.submitted || self.valid(cx),
                 read_only: !writable,
                 creating,
-                loading: self.loading,
+                unread: self.unread().cloned(),
+                listed: self.listed.clone(),
                 failure: self.failure.clone(),
-                scroll: None,
+                scroll: Some(self.scroll.clone()),
             },
             self.pane.clone(),
             body,

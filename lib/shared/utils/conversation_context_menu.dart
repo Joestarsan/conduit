@@ -8,7 +8,8 @@ import 'package:conduit_core/providers/primary_account_providers.dart';
 import 'package:conduit/core/services/native_sheet_bridge.dart';
 import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit/shared/theme/theme_extensions.dart';
-import 'package:conduit/shared/utils/not_reached_message.dart';
+import 'package:conduit/shared/utils/chat_action_notices.dart';
+import 'package:conduit/shared/utils/server_said_text.dart';
 import 'package:conduit/shared/widgets/measure_size.dart';
 import 'package:conduit/shared/widgets/themed_dialogs.dart';
 import 'package:conduit/shared/widgets/themed_sheets.dart';
@@ -50,6 +51,14 @@ class ConduitContextMenuAction {
   /// Chosen: a check mark, which on iOS its icons draw.
   final bool checked;
 
+  /// Puts the cursor in the field that [onSelected] shows, once the menu is gone.
+  /// Flutter's menu on the iPhone shows what it is for a second time as it closes, with
+  /// the same field in it: [onSelected] waits there, too.
+  final VoidCallback? takeKeyboard;
+
+  /// What it shows stands where the menu's child was.
+  final bool inPlace;
+
   /// Which of a chat's menu items this is, where it is one.
   final ChatPageMoreItem? item;
 
@@ -62,6 +71,8 @@ class ConduitContextMenuAction {
     this.onBeforeClose,
     this.destructive = false,
     this.checked = false,
+    this.takeKeyboard,
+    this.inPlace = false,
     this.item,
   });
 }
@@ -115,6 +126,8 @@ class _ConduitContextMenuState extends State<ConduitContextMenu> {
           iosSymbol: action.sfSymbol,
           isDestructive: action.destructive,
           checked: action.checked,
+          takeKeyboard: action.takeKeyboard,
+          inPlace: action.inPlace,
           onPressed: () {
             ConduitHaptics.selectionClick();
             action.onBeforeClose?.call();
@@ -160,18 +173,23 @@ class _ConduitContextMenuState extends State<ConduitContextMenu> {
     final contextMenu = CupertinoContextMenu.builder(
       actions: [
         for (final action in widget.actions)
-          CupertinoContextMenuAction(
-            isDestructiveAction: action.destructive,
-            trailingIcon: action.cupertinoIcon,
-            onPressed: () {
-              Navigator.of(context, rootNavigator: true).pop();
-              Future.microtask(() {
-                ConduitHaptics.selectionClick();
-                action.onBeforeClose?.call();
-                action.onSelected();
-              });
-            },
-            child: Text(action.label),
+          Builder(
+            builder: (menu) => CupertinoContextMenuAction(
+              isDestructiveAction: action.destructive,
+              trailingIcon: action.cupertinoIcon,
+              onPressed: () {
+                final route = ModalRoute.of(menu);
+                Navigator.of(context, rootNavigator: true).pop();
+                Future.microtask(() async {
+                  ConduitHaptics.selectionClick();
+                  action.onBeforeClose?.call();
+                  if (action.takeKeyboard != null) await route?.completed;
+                  await action.onSelected();
+                  action.takeKeyboard?.call();
+                });
+              },
+              child: Text(action.label),
+            ),
           ),
       ],
       builder: (context, animation) {
@@ -284,7 +302,8 @@ List<ConduitContextMenuAction> buildConversationActionsWithFolders({
   required List<Folder> folders,
   bool canMarkUnread = false,
 }) {
-  if (conversation == null) {
+  // Nothing stores the demo's chats: no change of one would go through.
+  if (conversation == null || demoIsOn(ref.watch)) {
     return [];
   }
 
@@ -380,12 +399,16 @@ List<ConduitContextMenuAction> buildConversationActionsWithFolders({
   }
 
   Future<void> duplicateConversation() async {
-    final failed = l10n.libreChatCopyFailed;
+    final copied = startChatCopy(context, selectionId);
+    if (copied == null) return;
+    final failed = l10n.hermesContinueInCopyFailed;
     // The copy opens unless the user has moved on (another chat, another
     // account, or a chat still opening) while it was made: it is then only
     // listed.
     final startedSelection = ref.read(conversationSelectionProvider).generation;
-    final startedFor = ref.read(primaryAccountProvider);
+    final startedFor = ref.read(chatRefusalOwnerProvider);
+    // What became of it is for that account alone.
+    bool isTheirs() => ref.read(chatRefusalOwnerProvider) == startedFor;
     // The chats reported as answering, and the open chat while its answer
     // is still arriving here: one streamed over HTTP may never be reported.
     bool answering() {
@@ -427,7 +450,7 @@ List<ConduitContextMenuAction> buildConversationActionsWithFolders({
       }
       if (!context.mounted) return;
       if (!chat.chatCopyMayOpen(
-        sameAccount: ref.read(primaryAccountProvider) == startedFor,
+        sameAccount: isTheirs(),
         startedSelection: startedSelection,
         currentSelection: ref.read(conversationSelectionProvider).generation,
       )) {
@@ -438,40 +461,44 @@ List<ConduitContextMenuAction> buildConversationActionsWithFolders({
       final result = await ref
           .read(conversationSelectionProvider.notifier)
           .select(copy);
+      copied();
       switch (result.disposition) {
         case ConversationSelectionDisposition.committed:
           NavigationService.router.go(Routes.chat);
           sidebar.request();
         case ConversationSelectionDisposition.failed:
           // The copy was made but could not be opened.
-          if (!context.mounted) return;
+          if (!context.mounted || !isTheirs()) return;
           await _showConversationError(context, failed);
         case ConversationSelectionDisposition.canceled:
           // Another chat was chosen meanwhile: nothing to report.
           break;
       }
     } on ChatBranchException catch (error) {
-      if (!context.mounted) return;
+      copied();
+      if (!context.mounted || !isTheirs()) return;
       await _showConversationError(
         context,
         switch (error.reason) {
           ChatBranchFailure.responseRunning => l10n.chatBranchWaitForResponse,
           ChatBranchFailure.responseWaiting => l10n.chatBranchWaitForSend,
-          ChatBranchFailure.forkForbidden => l10n.chatForkForbidden,
+          ChatBranchFailure.forkForbidden => l10n.chatDuplicateForbidden,
           _ => failed,
         },
         error,
       );
     } catch (error) {
-      if (!context.mounted) return;
+      copied();
+      if (!context.mounted || !isTheirs()) return;
       await _showConversationError(context, failed, error);
+    } finally {
+      copied();
     }
   }
 
   Future<void> moveConversation() async {
     await _moveConversation(
       context,
-      ref,
       selectionId,
       currentFolderId: currentFolderId,
       folders: folders,
@@ -611,43 +638,43 @@ class _ConversationMoveTarget {
 
 Future<void> _moveConversation(
   BuildContext context,
-  WidgetRef ref,
   String conversationId, {
   required String? currentFolderId,
   required List<Folder> folders,
 }) async {
+  // The row can go at any time, as the list scrolls or is read again: the move
+  // goes on, and is told of on the screen there is then.
+  final l10n = AppLocalizations.of(context)!;
+  final container = ProviderScope.containerOf(context, listen: false);
+  final startedFor = container.read(chatRefusalOwnerProvider);
+  bool isTheirs() => container.read(chatRefusalOwnerProvider) == startedFor;
+  BuildContext? page() => context.mounted ? context : NavigationService.context;
+  Future<void> tell(String message, [Object? error]) async {
+    final screen = page();
+    if (screen == null || !isTheirs()) return;
+    await _showConversationError(screen, message, error);
+  }
+
   final target = await _showConversationMoveSheet(
     context,
     folders: folders,
     currentFolderId: currentFolderId,
   );
-  if (!context.mounted || target == null) return;
+  if (target == null || !isTheirs()) return;
   var folderId = target.folderId;
   if (target.createsFolder) {
-    final created = await CreateFolderDialog.show(
-      context,
-      ref,
-      onError: (message) => _showConversationError(context, message),
-    );
-    if (!context.mounted || created == null) return;
+    final screen = page();
+    if (screen == null || !screen.mounted) return;
+    final created = await CreateFolderDialog.show(screen, onError: tell);
+    if (created == null) return;
     folderId = created.id;
   }
-  if (folderId == currentFolderId) return;
-  final destination = folderId;
-
-  final l10n = AppLocalizations.of(context)!;
+  if (folderId == currentFolderId || !isTheirs()) return;
   try {
-    // The page can close while the move waits for the chat.
-    await chat.moveOpenWebUiConversation(
-      ProviderScope.containerOf(context, listen: false),
-      conversationId,
-      destination,
-    );
-    if (!context.mounted) return;
+    await chat.moveOpenWebUiConversation(container, conversationId, folderId);
     ConduitHaptics.selectionClick();
   } catch (error) {
-    if (!context.mounted) return;
-    await _showConversationError(context, l10n.failedToMoveChat, error);
+    await tell(l10n.failedToMoveChat, error);
   }
 }
 
@@ -893,53 +920,13 @@ Future<void> _renameConversation(
       ConduitHaptics.selectionClick();
       return;
     }
-    await _saveConversationTitle(container, conversationId, newName);
+    await chat.renameOpenWebUiConversation(container, conversationId, newName);
     ConduitHaptics.selectionClick();
   } catch (error) {
     if (!errorContext.mounted) return;
     await _showConversationError(errorContext, renameError, error);
   }
 }
-
-/// Saves [title] as the Open WebUI chat [conversationId]'s title, and shows
-/// it in the chat list and the open chat.
-Future<void> _saveConversationTitle(
-  ProviderContainer container,
-  String conversationId,
-  String title,
-) async {
-  final current = await chat.renameOpenWebUiConversation(
-    container,
-    conversationId,
-    title,
-  );
-  if (current) _showConversationTitle(container, conversationId, title);
-}
-
-/// Shows [title] for the chat [conversationId] in the chat list and the
-/// open chat, once the server holds it.
-void _showConversationTitle(
-  ProviderContainer container,
-  String conversationId,
-  String title,
-) {
-  container
-      .read(conversationsProvider.notifier)
-      .updateConversationFromRemote(
-        conversationId,
-        (conversation) => conversation.copyWith(title: title),
-      );
-  refreshConversationsCache(container);
-  final active = container.read(activeConversationProvider);
-  if (active != null && conversationMatchesScopedId(active, conversationId)) {
-    container
-        .read(activeConversationProvider.notifier)
-        .set(active.copyWith(title: title));
-  }
-}
-
-/// Chats whose title is being generated: a second tap waits for the first.
-final Set<String> _titlesBeingGenerated = <String>{};
 
 /// Asks the server for a title made from the Open WebUI chat
 /// [conversationId] and saves it straight away, as the Generate button of
@@ -953,19 +940,8 @@ Future<void> _generateConversationTitle(
   WidgetRef ref,
   String conversationId,
 ) async {
-  if (!_titlesBeingGenerated.add(conversationId)) return;
-  try {
-    await _generateConversationTitleOnce(context, ref, conversationId);
-  } finally {
-    _titlesBeingGenerated.remove(conversationId);
-  }
-}
-
-Future<void> _generateConversationTitleOnce(
-  BuildContext context,
-  WidgetRef ref,
-  String conversationId,
-) async {
+  final ended = startChatTitle(context, conversationId);
+  if (ended == null) return;
   final l10n = AppLocalizations.of(context)!;
   // The menu can close while the title is written; the app's container
   // outlives it.
@@ -994,6 +970,7 @@ Future<void> _generateConversationTitleOnce(
     message = l10n.generateTitleFailed;
     failure = error;
   }
+  ended();
   if (message == null || !messageContext.mounted) return;
   await _showConversationError(messageContext, message, failure);
 }
@@ -1053,7 +1030,8 @@ Future<void> _confirmAndDeleteConversation(
   }
 }
 
-/// Says [message], or that the server was not reached when [error] is that.
+/// Says [message] with what the server said of it, or that the server was not
+/// reached when [error] is that.
 Future<void> _showConversationError(
   BuildContext context,
   String message, [
@@ -1066,7 +1044,7 @@ Future<void> _showConversationError(
     context,
     title: l10n.errorMessage,
     content: Text(
-      failedOrNotReached(l10n, error, message),
+      chatActionFailed(l10n, error, message),
       style: AppTypography.bodyMediumStyle.copyWith(color: theme.textSecondary),
     ),
     actions: [

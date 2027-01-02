@@ -10,7 +10,7 @@ extension _Reconcile on SyncEngine {
   /// reason; [reconcileNow] drives [ReconcileReason.manualRefresh].
   DeletionReconcile? _buildReconcile(Ref ref) {
     final db = _boundDb;
-    final client = db == null ? null : _boundClient?.ownedBy(db);
+    final client = forSync(db == null ? null : _boundClient?.ownedBy(db));
     final chatLocks = _boundChatLocks;
     final clock = _boundClock;
     if (db == null || client == null || chatLocks == null || clock == null) {
@@ -31,11 +31,11 @@ extension _Reconcile on SyncEngine {
         ).scopedId,
       ),
       // What the server says to one session is nothing to the next.
-      onChangeLost: (title) {
+      onChangeLost: (chatId, title) {
         if (ref.mounted &&
             identical(ref.read(appDatabaseProvider), db) &&
             identical(ref.read(openWebUiAuthSessionEpochProvider), session)) {
-          _tellRefused(ref, ChatRefusal.gone, title);
+          _tellRefused(ref, ChatRefusal.gone, chatId, title);
         }
       },
     );
@@ -45,23 +45,66 @@ extension _Reconcile on SyncEngine {
   /// drain of a cycle is over by then.
   Future<ReconcileResult?> _reconcileNotes(
     Ref ref,
-    ReconcileReason reason,
-  ) async {
-    final result = await _buildNoteReconcile(ref)?.run(reason);
+    ReconcileReason reason, {
+    String? foundGone,
+  }) async {
+    final result = await _buildNoteReconcile(
+      ref,
+    )?.run(reason, foundGone: foundGone);
     if (result != null && result.purged > 0) _drainOutbox().ignore();
     return result;
   }
 
-  void _tellRefused(Ref ref, ChatRefusal refusal, String title) {
+  void _tellRefused(
+    Ref ref,
+    ChatRefusal refusal,
+    String? settingsOf,
+    String title,
+  ) {
     // An open folder's page reads no change of the database.
     ref.read(conversationsProvider.notifier).refreshFolderConversations();
-    ref.read(hostChatChangeRefusedProvider)(refusal, title);
+    _showOpenChatAsStored(ref).ignore();
+    ref.read(hostChatChangeRefusedProvider)(refusal, settingsOf, title);
   }
 
-  Future<void> _letGoneNotesGo(Ref ref) async {
+  /// The list follows the database, the open chat doesn't: what was put back
+  /// shows there too.
+  Future<void> _showOpenChatAsStored(Ref ref) async {
+    Conversation? open() => ref.read(activeConversationProvider);
+    final asked = open();
+    final db = ref.read(appDatabaseProvider);
+    if (asked == null ||
+        db == null ||
+        chatStorageKindOf(asked) != ChatStorageKind.openWebUi) {
+      return;
+    }
+    final chat = await db.chatsDao.getChat(asked.id);
+    if (chat == null || !ref.mounted) return;
+    final shown = open();
+    if (!isSameStoredConversation(asked, shown) ||
+        !identical(ref.read(appDatabaseProvider), db)) {
+      return;
+    }
+    ref
+        .read(activeConversationProvider.notifier)
+        .set(
+          shown!.copyWith(
+            title: chat.title,
+            pinned: chat.pinned,
+            archived: chat.archived,
+            folderId: chat.folderId,
+          ),
+        );
+  }
+
+  Future<void> _letGoneNotesGo(Ref ref, String? found) async {
     if (!_refreshBoundDependencies() || _inert) return;
     try {
-      await _reconcileNotes(ref, ReconcileReason.manualRefresh);
+      await _reconcileNotes(
+        ref,
+        ReconcileReason.manualRefresh,
+        foundGone: found,
+      );
     } catch (error, stackTrace) {
       DebugLogger.error(
         'gone-notes-failed',
@@ -76,7 +119,7 @@ extension _Reconcile on SyncEngine {
   /// list/probe endpoints + note lock domain). Mirrors [_buildReconcile].
   NoteDeletionReconcile? _buildNoteReconcile(Ref ref) {
     final db = _boundDb;
-    final client = db == null ? null : _boundClient?.ownedBy(db);
+    final client = forSync(db == null ? null : _boundClient?.ownedBy(db));
     final noteLocks = _boundNoteLocks;
     final clock = _boundClock;
     if (db == null || client == null || noteLocks == null || clock == null) {
@@ -118,7 +161,7 @@ extension _Reconcile on SyncEngine {
     final looks = _looksForMoreChats;
     final memo = _pullFetchMemo;
     final db = _boundDb;
-    final client = db == null ? null : _boundClient?.ownedBy(db);
+    final client = forSync(db == null ? null : _boundClient?.ownedBy(db));
     final clock = _boundClock;
     if (db == null || client == null || clock == null) return;
     // It waits for a server whose version is still to be read.

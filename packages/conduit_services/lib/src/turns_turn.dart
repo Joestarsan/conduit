@@ -29,6 +29,10 @@ final class _Turn {
   /// an Open WebUI answer followed from the queued-answer outbox.
   final Object? transport;
 
+  /// Another device asked for it ([_AnswersElsewhere]).
+  bool elsewhere = false;
+  bool get runsElsewhere => elsewhere && !finished;
+
   /// The send that started this turn; null for one followed from the
   /// queued-answer outbox. [session.pending] may already be the next send.
   _PendingTurn? pending;
@@ -51,6 +55,9 @@ final class _Turn {
 
   /// [messageBlockInputsHash] of the answer as last seen.
   int? blockInputs;
+
+  /// The follow-up questions that came after the turn, as the windows were told.
+  List<String> lateFollowUps = const <String>[];
 
   /// The blocks need publishing though the text may not have changed.
   bool blocksDirty = false;

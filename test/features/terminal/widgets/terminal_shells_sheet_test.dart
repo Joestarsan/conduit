@@ -9,6 +9,7 @@ import 'package:conduit/features/terminal/widgets/terminal_shells_sheet.dart';
 import 'package:conduit/features/terminal/widgets/terminal_tab.dart';
 import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit/l10n/conduit_localizations.dart';
+import 'package:conduit/shared/services/navigation_service.dart';
 import 'package:conduit_core/database/database_provider.dart';
 import 'package:conduit_core/providers/app_providers.dart'
     show systemTerminalLiveFeaturesProvider;
@@ -54,6 +55,7 @@ void main() {
           }),
         ],
         child: MaterialApp(
+          navigatorKey: NavigationService.navigatorKey,
           localizationsDelegates: conduitLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: ValueListenableBuilder<bool>(
@@ -222,6 +224,68 @@ void main() {
     expect(find.byType(TerminalEndShellButton), findsNothing);
   });
 
+  testWidgets('a shell goes from the list at the press, and a refusal is told '
+      'once, also where the list was left', (tester) async {
+    final (service, l10n, _, _) = await open(
+      tester,
+      TerminalServerInfo(
+        kind: TerminalServerKind.system,
+        selectionId: 'box',
+        systemServerId: 'box',
+        baseUrl: Uri.parse('https://owui.example/api/v1/terminals/box'),
+      ),
+    );
+    await tester.tap(find.bySemanticsLabel(l10n.terminalShells).first);
+    await tester.pumpAndSettle();
+    Future<void> end(String id) async {
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(ValueKey('terminal-shell-$id')),
+          matching: find.byType(TerminalEndShellButton),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l10n.terminalEndShell).last);
+      await tester.pumpAndSettle();
+    }
+
+    final back = find.byKey(const ValueKey('terminal-shell-s-1'));
+    service.ending['s-1'] = Completer<void>();
+    await end('s-1');
+    expect(back, findsNothing);
+    service.ending['s-1']!.completeError(StateError('not ended'));
+    await tester.pumpAndSettle();
+    expect(back, findsOneWidget);
+    expect(find.text(l10n.terminalEndShellFailed), findsOneWidget);
+    await tester.pump(const Duration(seconds: 12));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.terminalEndShellFailed), findsNothing);
+
+    for (final id in ['s-1', 's-2']) {
+      service.ending[id] = Completer<void>();
+      await end(id);
+    }
+    expect(find.text(l10n.terminalShellsNone), findsOneWidget);
+    // A tapped notification closes it, and it is opened again.
+    expect(NavigationService.closeOverChat(), isTrue);
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel(l10n.terminalShells).first);
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.terminalShellsNone), findsOneWidget);
+
+    service.ending['s-1']!.complete();
+    service.ending['s-2']!.completeError(StateError('not ended'));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.terminalEndShellFailed), findsOneWidget);
+    // The list that is open by then has the refused one again.
+    expect(back, findsNothing);
+    expect(
+      find.byKey(const ValueKey('terminal-shell-s-2')),
+      findsOneWidget,
+    );
+    expect(service.ended, ['s-1', 's-1', 's-2']);
+  });
+
   testWidgets('shells of other chats stand apart with their chat, open here '
       'unless that was deleted, and end', (tester) async {
     final (service, l10n, joined, _) = await open(
@@ -266,25 +330,35 @@ void main() {
     expect(joined, ['of-temporary']);
   });
 
-  testWidgets('a direct terminal, whose key several people may use, offers no '
-      'shells and says nothing of one', (tester) async {
-    final (service, l10n, joined, _) = await open(
-      tester,
-      TerminalServerInfo(
-        kind: TerminalServerKind.direct,
-        selectionId: 'https://terminal.example',
-        baseUrl: Uri.parse('https://terminal.example'),
-        apiKey: 'shared',
-      ),
-    );
-    expect(find.bySemanticsLabel(l10n.terminalShells), findsNothing);
-    await tester.tap(find.bySemanticsLabel(l10n.terminalConnectAction));
-    await tester.pumpAndSettle();
-    expect(joined, ['new']);
-    await tester.tap(find.bySemanticsLabel(l10n.terminalDisconnectAction));
-    await tester.pumpAndSettle();
-    expect(service.listed, 0);
-    expect(service.ended, isEmpty);
+  testWidgets('a direct terminal\'s list says that it isn\'t everybody\'s', (
+    tester,
+  ) async {
+    for (final direct in [true, false]) {
+      final (_, l10n, _, _) = await open(
+        tester,
+        direct
+            ? TerminalServerInfo(
+                kind: TerminalServerKind.direct,
+                selectionId: 'https://terminal.example',
+                baseUrl: Uri.parse('https://terminal.example'),
+                apiKey: 'shared',
+              )
+            : TerminalServerInfo(
+                kind: TerminalServerKind.system,
+                selectionId: 'box',
+                systemServerId: 'box',
+                baseUrl: Uri.parse('https://owui.example/api/v1/terminals/box'),
+              ),
+      );
+      await tester.tap(find.bySemanticsLabel(l10n.terminalShells).first);
+      await tester.pumpAndSettle();
+      expect(find.text('vim'), findsOneWidget);
+      expect(
+        find.textContaining(l10n.terminalShellsNoteDirect),
+        direct ? findsOneWidget : findsNothing,
+      );
+      await tester.pumpWidget(const SizedBox());
+    }
   });
 }
 
@@ -375,6 +449,9 @@ final class _Service extends Mock implements TerminalService {
   /// Holds the next list, as it is then, until completed.
   Completer<void>? nextList;
 
+  /// Holds the end of a shell until completed.
+  final ending = <String, Completer<void>>{};
+
   @override
   Future<void> endShell(
     TerminalServerInfo server,
@@ -383,6 +460,7 @@ final class _Service extends Mock implements TerminalService {
     bool elsewhere = false,
   }) async {
     ended.add(elsewhere ? 'elsewhere: $id' : id);
+    await ending[id]?.future;
     this.elsewhere = [...this.elsewhere.where((shell) => shell.id != id)];
     _running = [..._running.where((shell) => shell.id != id)];
   }

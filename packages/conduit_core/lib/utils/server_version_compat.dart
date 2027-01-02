@@ -119,6 +119,10 @@ class ServerVersionCompat {
   /// connection of the user's.
   static const String expiringSignInSessionsVersion = '0.14.3';
 
+  /// The first Open WebUI that takes the skills of a chat's terminal, named in
+  /// a message.
+  static const String terminalSkillsVersion = '0.11.4';
+
   /// The first Open WebUI release that runs a coding agent as a scheduled
   /// task, and lists the agents a task's terminal offers.
   static const String automationAgentsVersion = '0.13.3';
@@ -127,6 +131,9 @@ class ServerVersionCompat {
   /// Integrations: the models, tool servers and terminals a user kept in
   /// their own settings come from their Tether devices instead.
   static const String directConnectionsRemovedVersion = '0.13.4';
+
+  /// The first Open WebUI release that keeps the terminal with each chat.
+  static const String chatTerminalVersion = '0.13.4';
 
   /// The first Open WebUI release that no longer reads `model_item` and
   /// `tool_servers` from a chat request, and passes them on to the provider

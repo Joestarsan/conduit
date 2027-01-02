@@ -10,13 +10,12 @@ import 'package:meta/meta.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:uuid/uuid.dart';
-
 import 'package:conduit_core/auth/oidc/oidc_pkce.dart';
 import 'package:conduit_core/utils/debug_logger.dart';
-
 import 'package:conduit_core/network/external_link.dart';
 import 'package:conduit_core/network/upload_timeout.dart';
 
+import 'package:conduit_core/features/hermes/models/hermes_project.dart';
 import 'package:conduit_core/features/hermes/models/hermes_background_work.dart';
 import 'package:conduit_core/features/hermes/models/hermes_bot.dart';
 import 'package:conduit_core/features/hermes/models/hermes_chat_input.dart';
@@ -54,8 +53,11 @@ import 'package:conduit_core/features/hermes/services/hermes_stream_parser.dart'
 import 'package:conduit_core/models/answer_failure.dart';
 import 'package:conduit_core/features/hermes/services/hermes_json_guard.dart';
 import 'package:conduit_core/features/hermes/services/hermes_pending_decision_store.dart';
+import 'package:conduit_core/features/hermes/services/hermes_queued_answer.dart'
+    show hermesRowsEndInAnswer;
+import 'package:conduit_core/features/hermes/services/hermes_reach_wait.dart';
 import 'package:conduit_core/features/hermes/services/hermes_run_transport.dart'
-    show hermesSandboxApprovalSummary;
+    show hermesSandboxApprovalText;
 import 'package:conduit_core/features/hermes/services/hermes_tool_failure.dart';
 import 'package:conduit_core/features/hermes/services/hermes_turn_usage.dart';
 import 'package:conduit_core/features/hermes/models/hermes_session.dart'
@@ -76,13 +78,17 @@ part 'hermes_desktop_gateway_model.dart';
 part 'hermes_desktop_gateway_settings.dart';
 part 'hermes_desktop_gateway_tasks.dart';
 part 'hermes_desktop_live_runtime.dart';
+part 'hermes_desktop_live_words.dart';
+part 'hermes_desktop_projects.dart';
 part 'hermes_desktop_queue.dart';
 part 'hermes_desktop_raw_rest.dart';
 part 'hermes_desktop_rooms.dart';
+part 'hermes_desktop_session_runs.dart';
 part 'hermes_desktop_session_titles.dart';
 part 'hermes_desktop_session_tools.dart';
 part 'hermes_desktop_todos.dart';
 part 'hermes_desktop_turn_runtime.dart';
+part 'hermes_desktop_unheard_ends.dart';
 part 'hermes_desktop_working_directories.dart';
 
 typedef HermesDesktopCredentialsWriter = Future<void> Function(
@@ -636,18 +642,9 @@ String hermesExpandedAliasCommand(String target, String original) {
 bool hermesTranscriptHasNewPrompt(Set<String> baseline, Set<String> current) =>
     current.difference(baseline).isNotEmpty;
 
-@visibleForTesting
-Uri? parseHermesOAuthUrl(Object? value) {
-  final uri = parseAllowedExternalLink(value?.toString() ?? '');
-  return uri != null && const {'http', 'https'}.contains(uri.scheme)
-      ? uri
-      : null;
-}
-
 /// Hermes Dashboard REST + Desktop Gateway implementation.
-///
 final class HermesDesktopApiService
-    implements HermesBackendService, HermesSessionHistoryService {
+    implements HermesSessionHistoryService, HermesSessionPrompts {
   HermesDesktopApiService({
     required this.config,
     Dio? dio,
@@ -822,7 +819,9 @@ final class HermesDesktopApiService
   final _turnStates = StreamController<HermesDesktopTurnState>.broadcast();
   final _sessionTurnStateChanges = StreamController<String>.broadcast();
   final Map<String, HermesDesktopTurnState> _sessionTurnStates = {};
+  final _runs = _SessionRuns();
   final _transcriptChanges = StreamController<String>.broadcast();
+  final _unheardEnds = <String>{};
 
   /// The agent's task list per chat (stored id), and which chat's changed.
   final Map<String, HermesTodoState> _todoStates = {};
@@ -886,6 +885,7 @@ final class HermesDesktopApiService
   bool _authoritativeRunning = true;
   bool _supportsMcpRpcLifecycle = true;
   bool _reconciliationStale = false;
+  AppLifecyclePort? _lifecycle;
   StreamSubscription<AppLifecyclePhase>? _lifecycleSubscription;
   int _desktopContract = 0;
 
@@ -914,6 +914,7 @@ final class HermesDesktopApiService
   /// reconciliation simply never becomes necessary.
   void startLifecycleObservation(AppLifecyclePort lifecycle) {
     if (_closed || _lifecycleSubscription != null) return;
+    _lifecycle = lifecycle;
     _lifecycleSubscription = lifecycle.changes.listen(
       _runtimeDidChangeAppLifecycleState,
     );
@@ -939,6 +940,7 @@ final class HermesDesktopApiService
           ..onCancel = subscription.cancel;
       });
 
+  @override
   HermesDesktopTurnState turnStateFor(String storedId) {
     if (!_authoritativeRunning) {
       return HermesDesktopTurnState.unsupportedGateway;
@@ -950,14 +952,14 @@ final class HermesDesktopApiService
         HermesDesktopTurnState.idle;
   }
 
+  @override
   Stream<String> get transcriptChanges => _transcriptChanges.stream;
 
   /// Asks the open chat of [storedId] to read its transcript again.
   void refreshTranscript(String storedId) => _emitTranscriptChange(storedId);
 
-  /// Asks the open chat of [storedId] to read its transcript again after a
-  /// change that shortened it (an undo the chat did not see): the read is
-  /// taken as it is, not refused as an incomplete one.
+  /// [refreshTranscript] after a change that shortened it (an undo the chat did
+  /// not see): the read is taken as it is, not refused as an incomplete one.
   void refreshShortenedTranscript(String storedId) {
     _lastTranscripts.remove(storedId);
     _shortenedTranscripts.add(storedId);
@@ -1091,6 +1093,7 @@ final class HermesDesktopApiService
   @override
   Future<List<Map<String, dynamic>>> getCurrentSessionMessages(String id) =>
       _runtimeGetSessionMessages(id, current: true);
+  @override
   Future<List<HermesPendingDesktopDecision>> pendingDecisionsForSession(
     String storedId,
   ) => _runtimePendingDecisionsForSession(storedId);
@@ -1418,6 +1421,7 @@ final class HermesDesktopApiService
     truncateBeforeRowId: truncateBeforeRowId,
     truncateSeenThroughRowId: truncateSeenThroughRowId,
   );
+  @override
   Future<void> interrupt(String storedId) => _runtimeInterrupt(storedId);
   Future<bool> steer(String storedId, String text) =>
       _runtimeSteer(storedId, text);
@@ -1441,22 +1445,17 @@ final class HermesDesktopApiService
   );
   Future<void> resolveApprovalChoice(
     String runtimeId, {
+    String? storedSessionId,
     required String approvalId,
     required String choice,
-  }) => _runtimeResolveApprovalChoice(
+    bool Function()? stillValid,
+  }) => _answerSentLast(_runtimeResolveApprovalChoice(
     runtimeId,
+    storedSessionId: storedSessionId,
     approvalId: approvalId,
     choice: choice,
-  );
-  Future<void> resolveApprovalChoiceForSession(
-    String storedSessionId, {
-    required String approvalId,
-    required String choice,
-  }) => _runtimeResolveApprovalChoiceForSession(
-    storedSessionId,
-    approvalId: approvalId,
-    choice: choice,
-  );
+    stillValid: stillValid,
+  ));
   Future<void> respondToDecision({
     required String runtimeId,
     String? storedSessionId,
@@ -1466,7 +1465,7 @@ final class HermesDesktopApiService
     String? mcpServer,
     String? mcpAction,
     bool Function()? stillValid,
-  }) => _runtimeRespondToDecision(
+  }) => _answerSentLast(_runtimeRespondToDecision(
     runtimeId: runtimeId,
     storedSessionId: storedSessionId,
     requestId: requestId,
@@ -1475,7 +1474,7 @@ final class HermesDesktopApiService
     mcpServer: mcpServer,
     mcpAction: mcpAction,
     stillValid: stillValid,
-  );
+  ));
 
   /// Answers a whole clarify form [requestId] at once: [answers] holds the
   /// questions still open, by id, with null for a skipped one.
@@ -1485,13 +1484,13 @@ final class HermesDesktopApiService
     required String requestId,
     required Map<String, String?> answers,
     bool Function()? stillValid,
-  }) => _runtimeRespondToClarifyForm(
+  }) => _answerSentLast(_runtimeRespondToClarifyForm(
     runtimeId: runtimeId,
     storedSessionId: storedSessionId,
     requestId: requestId,
     answers: answers,
     stillValid: stillValid,
-  );
+  ));
   @override
   void close() {
     if (_closed) return;
@@ -1505,12 +1504,13 @@ final class HermesDesktopApiService
     unawaited(_sessionTurnStateChanges.close());
     unawaited(_transcriptChanges.close());
     unawaited(_todoChanges.close());
+    unawaited(_thinking.changes.close());
     unawaited(_workingDirectoryChanges.close());
     unawaited(_sessionTitleChanges.close());
     unawaited(_backgroundWorkHints.close());
     unawaited(_sideTaskChanges.close());
     unawaited(_queueDisconnects?.cancel());
-    unawaited(_queueChanges.close());
+    _queues.close(_queueChanges);
     unawaited(_desktopContractChanges.close());
     _eventBuffer.clear();
     _bindings.clear();

@@ -12,7 +12,7 @@
 //! store only remembers which session is which bot's, for the sidebar's
 //! selection.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -24,9 +24,13 @@ use gpui_kit::{App, AsyncApp, Context, Image, Task, WeakEntity};
 
 use super::Stores;
 use super::connection::ConnectionEvent;
+use super::leaving::Leaving;
+use super::list_retry::Returning;
 use super::navigation::{AreaItem, NavigationEvent, Selection};
 use super::rpc::Rpc;
 use super::session::Route;
+use super::session::coming_back::Following;
+use super::unsaved::{Typist, goes_with, is_of};
 
 /// The window's bots and rooms, for views far from the stores (a reply in a
 /// Bot Chat draws its bot's face).
@@ -47,51 +51,6 @@ pub struct RoomKey {
     pub account: Option<String>,
     pub gateway: Option<String>,
     pub room: String,
-}
-
-/// A send to a room whose fate is not known yet. While one is kept for a
-/// key, no other message goes to that room from this app: only the same
-/// send again, which the room posts at most once.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Unresolved {
-    /// The send's identity: an answer settles only its own send.
-    pub token: u64,
-    /// As sent (trimmed).
-    pub text: String,
-    /// The newest event the room showed when they went out: only a message
-    /// after it can be them.
-    pub after: i64,
-    /// An attempt is out (its answer not in yet).
-    pub in_flight: bool,
-}
-
-impl Unresolved {
-    /// Whether `view`'s log shows these words posted: the user's own
-    /// message with them, newer than the send.
-    pub fn posted_in(&self, view: &HermesRoomView) -> bool {
-        view.items.iter().any(|item| {
-            item.kind == conduit_protocol::HermesRoomItemKind::Message
-                && item.own
-                && item.seq > self.after
-                && item.text.trim() == self.text
-        })
-    }
-}
-
-/// What a send's answer says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SendOutcome {
-    /// Hermes has the words.
-    Posted,
-    /// Nothing was posted.
-    Refused,
-    /// Unknown (an unclear answer, or no answer).
-    Unclear,
-}
-
-/// The newest event `view` shows.
-pub fn newest_seq(view: &HermesRoomView) -> i64 {
-    view.items.iter().map(|i| i.seq).max().unwrap_or(i64::MIN)
 }
 
 /// The room the main window shows.
@@ -156,14 +115,13 @@ pub struct HermesRoomsStore {
     /// wait for the room while another shows (the user's own, so a
     /// reconnect drops none of them).
     drafts: HashMap<RoomKey, String>,
-    /// Sends whose fate is not known yet, by [`RoomKey`]: kept apart from
-    /// the field's words, which a restored draft never replaces.
-    unresolved: HashMap<RoomKey, Unresolved>,
-    /// Words a send for the key was answered as having posted, until the
-    /// pane showing that key gives them up (one opened since included).
-    confirmed: HashMap<RoomKey, String>,
-    /// The last send identity given out.
-    last_token: u64,
+    /// Who was signed in to each account last, once known.
+    people: HashMap<String, Typist>,
+    /// What a person typed who may have gone.
+    put_by: HashMap<Typist, HashMap<RoomKey, String>>,
+    /// Rooms whose field takes back what couldn't be handed to the daemon: it is in
+    /// [`Self::drafts`] by now.
+    given_back: HashSet<RoomKey>,
     revision: u64,
     bots_fetch: Option<Task<()>>,
     rooms_fetch: Option<Task<()>>,
@@ -178,9 +136,17 @@ pub struct HermesRoomsStore {
     /// Somebody asked for the read that is out, or for one it replaced.
     bots_asked: bool,
     rooms_asked: bool,
+    /// What failed is being read as the gateway comes back.
+    bots_returning: Returning,
+    rooms_returning: Returning,
+    /// What failed waits for the conversations to say if it is the gateway: the bots,
+    /// the rooms.
+    waits: (bool, bool),
+    /// Rooms disbanded here: left out of every list, also of one read meanwhile.
+    leaving: Leaving<HermesRoomDto>,
     /// Rooms Mark All as Read is marking: they show as read whatever a list
     /// read meanwhile says, until it answers.
-    read_held: std::collections::HashSet<String>,
+    read_held: HashSet<String>,
     /// The Mark All as Read that took [`Self::read_held`], and the last
     /// one's number: only it releases the hold.
     read_hold: Option<u64>,
@@ -202,7 +168,8 @@ impl HermesRoomsStore {
         self.rpc.clone()
     }
 
-    /// The account in charge: room drafts are its own.
+    /// The account in charge ([`AccountsStore::scope_key`](super::accounts::AccountsStore),
+    /// LibreChat's too): room drafts are its own.
     pub fn set_account(&mut self, account: Option<String>) {
         self.account = account;
     }
@@ -236,120 +203,61 @@ impl HermesRoomsStore {
         }
     }
 
-    /// The send for `key` whose fate is not known yet.
-    pub fn unresolved(&self, key: &RoomKey) -> Option<&Unresolved> {
-        self.unresolved.get(key)
+    /// Whether words typed in a room wait, of account `scope` or of anybody.
+    pub fn has_drafts(&self, scope: Option<&str>, cx: &App) -> bool {
+        let put_by = self.put_by.values().flat_map(|drafts| drafts.keys());
+        (self.drafts.keys().chain(put_by)).any(|key| is_of(key.account.as_deref(), scope, cx))
     }
 
-    /// Starts a new send of `text` for `key`: its identity, or None while
-    /// another send for the key is unresolved -- nothing else goes to that
-    /// room until it is settled (its answer, its words in the log, or the
-    /// user's Discard or Try Again).
-    pub fn begin_send(&mut self, key: &RoomKey, text: &str, after: i64) -> Option<u64> {
-        if self.unresolved.contains_key(key) {
-            return None;
-        }
-        self.last_token += 1;
-        let token = self.last_token;
-        self.unresolved.insert(
-            key.clone(),
-            Unresolved {
-                token,
-                text: text.to_string(),
-                after,
-                in_flight: true,
-            },
-        );
-        Some(token)
+    /// `account` was signed out of, or every one.
+    pub fn forget_drafts(&mut self, account: Option<&str>) {
+        (self.drafts).retain(|key, _| !goes_with(key.account.as_deref(), account));
+        (self.put_by).retain(|by, _| !goes_with(by.scope.as_deref(), account));
     }
 
-    /// Try Again: `key`'s unresolved send goes again as itself, when no
-    /// attempt is out: its identity and words.
-    pub fn retry_send(&mut self, key: &RoomKey) -> Option<(u64, String)> {
-        let u = self.unresolved.get_mut(key).filter(|u| !u.in_flight)?;
-        u.in_flight = true;
-        Some((u.token, u.text.clone()))
-    }
-
-    /// A send's answer: it settles only its own send. Posted, its words are
-    /// posted: a draft still holding exactly them goes, and whatever pane
-    /// shows the key now (the one that sent, or one opened since) gives
-    /// them up. Refused, nothing was posted. Unclear, the send stays,
-    /// waiting on the room.
-    pub fn finish_send(
-        &mut self,
-        key: &RoomKey,
-        token: u64,
-        outcome: SendOutcome,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(u) = self.unresolved.get_mut(key).filter(|u| u.token == token) else {
-            return;
-        };
-        match outcome {
-            // The answer did not say: the send stays unresolved until its
-            // words show in the room's log or the user acts.
-            SendOutcome::Unclear => u.in_flight = false,
-            SendOutcome::Refused => {
-                self.unresolved.remove(key);
+    /// What was typed in an account goes with it, or with the person: somebody else is signed
+    /// in to it.
+    pub fn follow_accounts(&mut self, now: &Typist, listed: &[String]) {
+        if let Some(account) = now.scope.clone() {
+            let was = self.people.insert(account.clone(), now.clone());
+            if was.as_ref().is_some_and(|was| was.is_another(now)) {
+                // Put by until it is known who came.
+                let its = |key: &RoomKey| key.account.as_ref() == Some(&account);
+                let gone: HashMap<_, _> = self.drafts.extract_if(|key, _| its(key)).collect();
+                if let Some(was) = was.filter(|was| was.person.is_some() && !gone.is_empty()) {
+                    self.put_by.insert(was, gone);
+                }
             }
-            SendOutcome::Posted => self.settle_posted(key),
+            if now.person.is_some() {
+                let of_it = self.put_by.extract_if(|by, _| by.scope == now.scope);
+                let theirs = of_it
+                    .filter(|(by, _)| by == now)
+                    .flat_map(|(_, drafts)| drafts);
+                for (key, words) in theirs.collect::<Vec<_>>() {
+                    self.drafts.entry(key).or_insert(words);
+                }
+            }
         }
+        let listed = |account: &String| listed.contains(account);
+        (self.drafts).retain(|key, _| key.account.as_ref().is_none_or(listed));
+        (self.put_by).retain(|by, _| by.scope.as_ref().is_none_or(listed));
+    }
+
+    /// `words` were never handed to the daemon: they go back to `key`'s field, before
+    /// what was typed since.
+    pub fn give_back(&mut self, key: &RoomKey, words: &str, cx: &mut Context<Self>) {
+        let words = match self.draft(key) {
+            Some(since) => format!("{words}\n{since}"),
+            None => words.to_string(),
+        };
+        self.drafts.insert(key.clone(), words);
+        self.given_back.insert(key.clone());
         cx.notify();
     }
 
-    /// The send for `key` is posted: it goes, a draft still holding exactly
-    /// its words goes, and whatever pane shows the key gives them up.
-    fn settle_posted(&mut self, key: &RoomKey) {
-        let Some(u) = self.unresolved.remove(key) else {
-            return;
-        };
-        if self.drafts.get(key).is_some_and(|d| d.trim() == u.text) {
-            self.drafts.remove(key);
-        }
-        self.confirmed.insert(key.clone(), u.text);
-    }
-
-    /// The user lets `key`'s unresolved send go: its words stay in the
-    /// field, to send again or not.
-    pub fn discard_unresolved(&mut self, key: &RoomKey, cx: &mut Context<Self>) {
-        if self.unresolved.get(key).is_some_and(|u| !u.in_flight) {
-            self.unresolved.remove(key);
-            cx.notify();
-        }
-    }
-
-    /// Words the room still holds for a retry, with no send of ours kept:
-    /// followed as an unresolved send of their own (a room opened again).
-    pub fn adopt_unsent(&mut self, key: &RoomKey, text: &str, after: i64) {
-        if self.unresolved.contains_key(key) {
-            return;
-        }
-        self.last_token += 1;
-        self.unresolved.insert(
-            key.clone(),
-            Unresolved {
-                token: self.last_token,
-                text: text.to_string(),
-                after,
-                in_flight: false,
-            },
-        );
-    }
-
-    /// The room's log shows send `token`'s exact words, as the user's own
-    /// message, newer than the send: a confirmed post, settled as a send
-    /// answered as sent (a draft still holding exactly them goes, and the
-    /// pane showing the key gives them up if its field holds exactly them).
-    pub fn settle_seen_posted(&mut self, key: &RoomKey, token: u64) {
-        if self.unresolved.get(key).is_some_and(|u| u.token == token) {
-            self.settle_posted(key);
-        }
-    }
-
-    /// The words confirmed posted for `key` since its pane last looked.
-    pub fn take_confirmed(&mut self, key: &RoomKey) -> Option<String> {
-        self.confirmed.remove(key)
+    /// The words `key`'s field takes back, if it does.
+    pub fn take_back(&mut self, key: &RoomKey) -> Option<String> {
+        (self.given_back.remove(key)).then(|| self.draft(key).map(str::to_string))?
     }
 
     /// The Hermes connection requests go out under.
@@ -417,6 +325,7 @@ impl HermesRoomsStore {
         self.generation += 1;
         self.bots = None;
         self.rooms = None;
+        self.leaving.clear();
         self.read_held.clear();
         self.read_hold = None;
         self.avatars.clear();
@@ -629,7 +538,32 @@ impl HermesRoomsStore {
         self.read_rooms(cx);
     }
 
-    fn held_read(&self, rooms: &mut HermesRooms) {
+    /// Room `room_id` is being disbanded: gone from the list. False where it was already.
+    pub fn room_leaves(&mut self, room_id: &str, cx: &mut Context<Self>) -> bool {
+        let first = self.leaving.leave(room_id);
+        if let Some(rooms) = &mut self.rooms {
+            self.leaving.hide(&mut rooms.rooms, |room| &room.id);
+        }
+        self.changed(cx);
+        first
+    }
+
+    /// Room `room_id` is not disbanded after all.
+    pub fn room_stays(&mut self, room_id: &str, cx: &mut Context<Self>) {
+        match &mut self.rooms {
+            Some(rooms) => {
+                self.leaving
+                    .back(room_id, &mut rooms.rooms, |room| &room.id);
+            }
+            None => {
+                self.leaving.gone(room_id);
+            }
+        }
+        self.changed(cx);
+    }
+
+    fn held_read(&mut self, rooms: &mut HermesRooms) {
+        self.leaving.hide(&mut rooms.rooms, |room| &room.id);
         for room in &mut rooms.rooms {
             if self.read_held.contains(&room.id) {
                 room.unread = false;
@@ -671,6 +605,9 @@ impl HermesRoomsStore {
         self.rooms_out = false;
         self.bots_asked = false;
         self.rooms_asked = false;
+        self.bots_returning = Returning::No;
+        self.rooms_returning = Returning::No;
+        self.waits = (false, false);
     }
 
     /// Another account (or none): everything goes.
@@ -706,6 +643,11 @@ impl HermesRoomsStore {
         self.bots_failed.is_some() || self.rooms_failed.is_some()
     }
 
+    /// The bots' and the rooms' last read failed.
+    pub fn failed_lists(&self) -> (bool, bool) {
+        (self.bots_failed.is_some(), self.rooms_failed.is_some())
+    }
+
     /// The lists alone. `asked`: by somebody, who then waits for a read that
     /// is out too.
     pub fn read_failed_lists_again(&mut self, asked: bool, cx: &mut Context<Self>) {
@@ -729,17 +671,49 @@ impl HermesRoomsStore {
         }
     }
 
+    /// One of Hermes's lists was read after it had failed: the gateway is back.
+    /// What failed here meanwhile is read at once ([`Returning`]).
+    pub fn hermes_is_back(&mut self, cx: &mut Context<Self>) {
+        let other = Some(Failure::Other);
+        self.bots_returning.begin(self.bots_failed == other);
+        self.rooms_returning.begin(self.rooms_failed == other);
+        self.read_failed_lists_again(false, cx);
+        self.changed(cx);
+    }
+
+    /// Which of the two failed otherwise than by an ended sign-in, which is told at once.
+    pub fn failed_otherwise(&self) -> (bool, bool) {
+        let other = Some(Failure::Other);
+        (self.bots_failed == other, self.rooms_failed == other)
+    }
+
+    /// The failure of the bots, the rooms, isn't told until the conversations, which are
+    /// being read, have answered.
+    pub fn wait_for_conversations(&mut self, which: (bool, bool), cx: &mut Context<Self>) {
+        self.waits = (self.waits.0 || which.0, self.waits.1 || which.1);
+        self.changed(cx);
+    }
+
+    pub fn conversations_answered(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.waits) != (false, false) {
+            self.changed(cx);
+        }
+    }
+
     /// Whether the bots could not be read. Having listed none before is no
     /// answer to that. Not while somebody waits for the next read; one made
     /// by itself leaves the message on screen.
     pub fn bots_missing(&self) -> bool {
-        self.bots_failed.is_some() && !(self.bots_out && self.bots_asked)
+        self.bots_failed.is_some()
+            && !(self.waits.0 && self.failed_otherwise().0)
+            && !(self.bots_out && (self.bots_asked || self.bots_returning.quiet()))
     }
 
     /// Whether the rooms could not be read, as [`Self::bots_missing`].
     pub fn rooms_missing(&self) -> bool {
         (self.rooms.as_ref()).map_or(self.rooms_failed.is_some(), |r| r.failed)
-            && !(self.rooms_out && self.rooms_asked)
+            && !(self.waits.1 && self.failed_otherwise().1)
+            && !(self.rooms_out && (self.rooms_asked || self.rooms_returning.quiet()))
     }
 
     /// Whether one of the two could not be read as the sign-in at Hermes has
@@ -785,6 +759,10 @@ impl HermesRoomsStore {
                             s.bots_failed = Failure::of(&e);
                         }
                     }
+                    let failed = s.bots_failed == Some(Failure::Other);
+                    if s.bots_returning.read(failed) {
+                        s.read_bots(cx);
+                    }
                     s.changed(cx);
                 });
             }),
@@ -827,6 +805,10 @@ impl HermesRoomsStore {
                                 rooms.failed = true;
                             }
                         }
+                    }
+                    let failed = s.rooms_failed == Some(Failure::Other);
+                    if s.rooms_returning.read(failed) {
+                        s.read_rooms(cx);
                     }
                     s.changed(cx);
                 });
@@ -933,6 +915,11 @@ impl HermesRoomsStore {
     /// from before an account or connection change lists nothing.
     pub fn patch_listed(&mut self, room: HermesRoomDto, asked_in: u64, cx: &mut Context<Self>) {
         if asked_in != self.generation {
+            return;
+        }
+        // Being disbanded: for its row, should that come back.
+        if let Some(row) = self.leaving.saved(&room.id) {
+            *row = room;
             return;
         }
         if let Some(rooms) = &mut self.rooms {
@@ -1050,21 +1037,15 @@ pub fn wire(stores: &Stores, cx: &mut App) {
         })
         .detach();
     }
-    let last_account: std::rc::Rc<std::cell::RefCell<Option<Option<String>>>> = Default::default();
+    let following = std::cell::RefCell::<Following>::default();
     let check = {
         let s = stores.clone();
         move |cx: &mut App| {
-            let account = s
-                .accounts
-                .read(cx)
-                .list
-                .as_ref()
-                .and_then(|l| l.active_account_id.clone());
-            let changed = last_account
-                .borrow()
-                .as_ref()
-                .is_some_and(|last| *last != account);
-            *last_account.borrow_mut() = Some(account.clone());
+            let Some(now) = following.borrow_mut().now(&s, cx) else {
+                return;
+            };
+            let changed = now.changed;
+            let account = s.accounts.read(cx).scope_in_session();
             s.hermes_rooms.update(cx, |h, _| h.set_account(account));
             if changed {
                 s.hermes_rooms.update(cx, |h, cx| h.reset(cx));
@@ -1080,7 +1061,7 @@ pub fn wire(stores: &Stores, cx: &mut App) {
             s.hermes_rooms.update(cx, |h, cx| {
                 h.set_gateway(gateway);
                 h.set_wanted(wanted, cx);
-                if changed && wanted {
+                if (changed || now.again) && wanted {
                     h.refresh(cx);
                 }
             });

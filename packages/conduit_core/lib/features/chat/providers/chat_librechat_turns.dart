@@ -209,6 +209,9 @@ Future<void> _sendLibreChatMessage(
   ChatMessage? replacing,
   required bool temporary,
   List<FileUploadState> states = const [],
+
+  /// The message as the page shows it already: it goes on under the same ids.
+  TurnOnItsWay? ahead,
 }) async {
   if (voice?.reply != null) {
     throw StateError('LibreChat chats do not keep spoken answers.');
@@ -258,11 +261,11 @@ Future<void> _sendLibreChatMessage(
   if (replacing != null) _dropUnsentLibreChatTurn(ref, replacing);
   final existing = ref.read(chatMessagesProvider) as List<ChatMessage>;
   final parentId = active == null ? null : _libreChatParentFor(existing);
-  final userId = const Uuid().v4();
+  final userId = ahead?.userMessageId ?? const Uuid().v4();
   if (replacing != null) {
     (ref.read(leftInBoxProvider) as LeftInBox).isNow(replacing.id, userId);
   }
-  final assistantId = const Uuid().v4();
+  final assistantId = ahead?.assistantMessageId ?? const Uuid().v4();
   final now = DateTime.now();
   final user = ChatMessage(
     id: userId,
@@ -354,8 +357,9 @@ Future<void> _sendLibreChatMessage(
   );
   final registry =
       ref.read(libreChatRunRegistryProvider) as LibreChatRunRegistry;
+  final bool taken;
   try {
-    await _runLibreChatTurn(
+    taken = await _runLibreChatTurn(
       registry,
       streams: streams,
       owner: _LibreChatConversationOwner(active),
@@ -369,6 +373,12 @@ Future<void> _sendLibreChatMessage(
     if (again != null) standsFailed(again, _shownIn(ref));
     rethrow;
   }
+  // Stopped before that, it stands in the chat to be sent again.
+  if (!taken) {
+    handle.failure ??= ChatCompletionStopped(RequestOptions());
+    if (again != null) standsFailed(again, _shownIn(ref));
+    return;
+  }
   handle.accepted = true;
   // Spent once the server has the turn. A refused one keeps them, for the
   // draft that is sent again. Read through the registry: the page that sent
@@ -376,30 +386,43 @@ Future<void> _sendLibreChatMessage(
   registry._ref.read(libreChatUploadedFilesProvider.notifier).forget(fileIds);
 }
 
-/// Starts [request] and follows it, trying a start the server deferred
-/// again with the same request id, so the server takes it once.
-Stream<LibreChatTurnUpdate> _startLibreChatTurn(
-  LibreChatTurnRunner runner,
-  LibreChatTurnRequest request,
-  Future<void> Function(Duration) sleep,
-) async* {
-  for (var attempt = 1; ; attempt++) {
-    // `yield*` would pass the start's error on rather than throw it here.
-    var started = false;
-    try {
-      await for (final update in runner.run(request)) {
-        started = true;
-        yield update;
-      }
-      return;
-    } on LibreChatTurnDeferredException catch (error) {
-      if (started || attempt >= _libreChatStartAttempts) rethrow;
-      final wait = error.retryAfter ?? Duration(seconds: 2 * attempt);
-      await sleep(
-        wait > const Duration(seconds: 30) ? const Duration(seconds: 30) : wait,
-      );
-    }
+/// [LibreChatTurnClient] of [run]: never another account's, whoever signed in.
+FutureOr<LibreChatStreamClient?> _libreChatClientOf(
+  Ref ref,
+  LibreChatRun run,
+  LibreChatStreamClient last, {
+  required bool expired,
+}) {
+  final container = ref.container;
+  bool left() {
+    final registry = container.read(libreChatRegistryProvider).value;
+    return registry != null && registry.activeId != run.accountId;
   }
+
+  LibreChatStreamClient? client() {
+    final now = container.read(libreChatStreamClientProvider);
+    return expired && identical(now, last) ? null : now;
+  }
+
+  if (left()) return null;
+  if (client() case final now?) return now;
+  final next = Completer<LibreChatStreamClient?>();
+  void look() {
+    if (next.isCompleted) return;
+    final gone = left();
+    final now = gone ? null : client();
+    if (gone || now != null) next.complete(now);
+  }
+
+  final watches = [
+    container.listen(libreChatRegistryProvider, (_, _) => look()),
+    container.listen(libreChatStreamClientProvider, (_, _) => look()),
+  ];
+  return Future.any([next.future, run.done.then((_) => null)]).whenComplete(() {
+    for (final watch in watches) {
+      watch.close();
+    }
+  });
 }
 
 /// Runs one LibreChat turn into the chat: a new turn from [request], or,
@@ -415,7 +438,7 @@ Stream<LibreChatTurnUpdate> _startLibreChatTurn(
 /// so the composer is free for the next message. Throws when the turn ended
 /// before the server took it (refused, or stopped while starting): the
 /// message was never sent, and its draft stays.
-Future<void> _runLibreChatTurn(
+Future<bool> _runLibreChatTurn(
   LibreChatRunRegistry registry, {
   required LibreChatStreamClient streams,
   required _LibreChatConversationOwner owner,
@@ -458,8 +481,16 @@ Future<void> _runLibreChatTurn(
     cancelToken: run._requests,
     lifecycle: runRef.read(appLifecycleProvider),
     network: runRef.read(connectivityPortProvider),
+    client: (last, {required expired}) =>
+        _libreChatClientOf(runRef, run, last, expired: expired),
   );
   run._endWait = runner.endWait;
+  // Not `ref.listen`: that pauses with a page.
+  final clients = runRef.container.listen(
+    libreChatStreamClientProvider,
+    (_, _) => runner.endWait(),
+  );
+  unawaited(run.done.then((_) => clients.close()));
   registry._add(run);
   owner.draftMessageId ??= () => run.userMessageId;
   // The account the turn runs for: a chat the server names is listed in its
@@ -470,14 +501,15 @@ Future<void> _runLibreChatTurn(
       ?.database;
   final startConversationId = owner.conversationId;
   if (startConversationId != null) registry._bind(run, startConversationId);
-  final held = _ChatGenerationHold(runRef);
-  run._releaseGeneration = held.release;
+  final held = ChatGenerationHold(runRef);
+  run._generation = held;
   final projector = StructuredOutputStreamingProjector();
   var content = assistant.content;
   var materialized = !following;
   String? pendingTitle;
   String? latestTitle;
   // A followed generation is already the server's.
+  var taken = following;
   final admitted = Completer<void>();
   if (following) admitted.complete();
   void refuseAdmission(Object error, [StackTrace? stackTrace]) {
@@ -506,6 +538,7 @@ Future<void> _runLibreChatTurn(
     final current = runRef.read(chatMessagesProvider);
     final runUser = run.user;
     final shown = current.any((m) => m.id == run.assistantMessageId);
+    notifier().answersAskedHere.follow(run.assistantMessageId);
     notifier().addMessages([
       if (runUser != null && !current.any((m) => m.id == runUser.id)) runUser,
       if (!shown) run.assistant!,
@@ -647,10 +680,35 @@ Future<void> _runLibreChatTurn(
   // say anything and an open question, which has its own card, do not), and
   // the parts are the whole answer from then on.
   List<Map<String, dynamic>>? lastParts;
-  List<StructuredOutputBlock> blocksOf(List<Map<String, dynamic>> parts) =>
-      parseOpenWebUIStructuredOutput(
-        LibreChatMessageMapper.outputItems(parts, inProgress: true),
+  // What its tools found, which the words cite.
+  var attachments = const <Map<String, dynamic>>[];
+  // The sources of the saved copy it is picked up from: LibreChat says what its
+  // tools found only once.
+  var savedSources = const <ChatSourceReference>[];
+  LibreChatCitations citationsOf(List<Map<String, dynamic>> attachments) =>
+      LibreChatCitations.fromAttachments(
+        attachments,
+        known: [for (final source in savedSources) source.id ?? ''],
       );
+  List<ChatSourceReference> sourcesOf(LibreChatCitations citations) => [
+    ...savedSources,
+    ...parseOpenWebUISourceList(citations.sources),
+  ];
+  // Its files, too.
+  var savedFiles = const <Map<String, dynamic>>[];
+  String signInWords(String server) =>
+      runRef.read(coreStringsProvider).libreChatToolSignIn(server);
+  List<StructuredOutputBlock> blocksOf(
+    List<Map<String, dynamic>> parts, [
+    LibreChatCitations? citations,
+  ]) => parseOpenWebUIStructuredOutput(
+    LibreChatMessageMapper.outputItems(
+      parts,
+      inProgress: true,
+      citations: citations,
+      signInWords: signInWords,
+    ),
+  );
   bool holdsAnswer(List<StructuredOutputBlock> blocks) => blocks.any(
     (block) =>
         block is! StructuredOutputReasoningBlock ||
@@ -682,6 +740,7 @@ Future<void> _runLibreChatTurn(
       );
     }
     if (!ownerActive()) return;
+    if (following) notifier().answersAskedHere.follow(serverId);
     final existing = runRef
         .read(chatMessagesProvider)
         .where((message) => message.id == serverId)
@@ -697,6 +756,8 @@ Future<void> _runLibreChatTurn(
     // with its saved text, reasoning and tools until the run has some, and
     // the placeholder goes.
     final live = run.assistant!;
+    savedSources = existing.sources;
+    savedFiles = existing.files ?? const [];
     final answered = holdsAnswer(blocksOf(lastParts ?? const []));
     if (!answered) lastParts = null;
     // A pause told first (a resumed run replays it before its progress) is
@@ -720,12 +781,20 @@ Future<void> _runLibreChatTurn(
       ..updateMessageById(serverId, (_) => run.assistant!);
   }
 
+  // A sign-in a tool waits for runs out: it is said no longer.
+  Timer? signInEnds;
   void progress(LibreChatTurnProgress update) {
+    signInEnds?.cancel();
+    final ends = libreChatSignInEnds(update.parts);
+    signInEnds = ends == null
+        ? null
+        : Timer(ends.difference(clock.now()), () => progress(update));
     confirmAssistant(update.responseMessageId);
     materialize();
     if (update.parts.isEmpty) return;
     // Read once: this runs for every word of the reply.
-    final blocks = blocksOf(update.parts);
+    final citations = citationsOf(update.attachments);
+    final blocks = blocksOf(update.parts, citations);
     // Parts with nothing to show replace nothing, neither a saved reply nor
     // what was streamed before a reconnect.
     if (!holdsAnswer(blocks) && showsAnswer()) return;
@@ -734,6 +803,27 @@ Future<void> _runLibreChatTurn(
       updateAssistant((message) => message.copyWith(output: null));
     }
     lastParts = update.parts;
+    attachments = update.attachments;
+    final server = libreChatSignInWait(update.parts);
+    final wait = server == null ? null : signInWords(server);
+    if (run.assistant!.metadata?[kLibreChatSignInWaitKey] != wait) {
+      updateAssistant((message) => _withSignInWait(message, wait));
+    }
+    final sources = sourcesOf(citations);
+    if (!const ListEquality<String?>().equals(
+      [for (final source in sources) source.id],
+      [for (final source in run.assistant!.sources) source.id],
+    )) {
+      updateAssistant((message) => message.copyWith(sources: sources));
+    }
+    final files = LibreChatMessageMapper.filesMade(
+      savedFiles,
+      attachments: update.attachments,
+      parts: update.parts,
+    );
+    if (!const DeepCollectionEquality().equals(files, run.assistant!.files)) {
+      updateAssistant((message) => message.copyWith(files: files));
+    }
     final projection = projector.project(blocks);
     switch (projection) {
       case StructuredOutputStreamingAppend(content: final fragment):
@@ -757,22 +847,52 @@ Future<void> _runLibreChatTurn(
 
   final source = _libreChatSource(runRef);
   var settled = false;
-  void settle({ChatMessageError? error, bool announce = true}) {
+  void settle({
+    ChatMessageError? error,
+    bool announce = true,
+    bool unfinished = false,
+  }) {
     if (settled) return;
     settled = true;
+    signInEnds?.cancel();
     final parts = lastParts;
+    final citations = citationsOf(attachments);
     final endedItems = parts == null
         ? null
-        : LibreChatMessageMapper.outputItems(parts);
+        : LibreChatMessageMapper.outputItems(parts, citations: citations);
+    final sources = parts == null ? null : sourcesOf(citations);
+    final files = LibreChatMessageMapper.filesMade(
+      savedFiles,
+      attachments: attachments,
+      parts: parts ?? const [],
+    );
     if (endedItems != null) {
       projector.project(parseOpenWebUIStructuredOutput(endedItems));
     }
     final last = projector.finish();
     if (parts != null) content = last?.content ?? '';
-    // A question it still waited on ends with it.
-    run.assistant = _withoutPendingAction(run.assistant!).copyWith(
+    // The half it was picked up from was marked so; its end says what holds.
+    ChatMessage over(ChatMessage message) {
+      // A question it still waited on ends with it.
+      final last = _withSignInWait(_withoutPendingAction(message), null);
+      if (!unfinished &&
+          last.metadata?.containsKey(kLibreChatUnfinishedReplyKey) != true) {
+        return last;
+      }
+      return last.copyWith(
+        metadata: <String, dynamic>{
+          for (final entry in (last.metadata ?? const {}).entries)
+            if (entry.key != kLibreChatUnfinishedReplyKey) entry.key: entry.value,
+          if (unfinished) kLibreChatUnfinishedReplyKey: true,
+        },
+      );
+    }
+
+    run.assistant = over(run.assistant!).copyWith(
       content: parts == null ? run.assistant!.content : content,
       output: endedItems ?? run.assistant!.output,
+      sources: sources ?? run.assistant!.sources,
+      files: files ?? run.assistant!.files,
       isStreaming: false,
       error: error ?? run.assistant!.error,
     );
@@ -783,8 +903,10 @@ Future<void> _runLibreChatTurn(
       }
       visible.updateMessageById(
         run.assistantMessageId,
-        (message) => _withoutPendingAction(message).copyWith(
+        (message) => over(message).copyWith(
           output: endedItems ?? message.output,
+          sources: sources ?? message.sources,
+          files: files ?? message.files,
           error: error ?? message.error,
         ),
       );
@@ -817,7 +939,14 @@ Future<void> _runLibreChatTurn(
     // use is another account's.
     if (conversationId != null &&
         runRef.read(activeLibreChatAccountProvider)?.id == run.accountId) {
-      unawaited(_pullLibreChatConversation(runRef, conversationId));
+      unawaited(
+        _keepLibreChatConversation(
+          runRef.read(libreChatSyncEngineProvider),
+          conversationId,
+          sleep,
+          taken: taken,
+        ),
+      );
     }
     if (error != null) {
       refuseAdmission(
@@ -838,13 +967,14 @@ Future<void> _runLibreChatTurn(
           resume: true,
           status: followStatus,
         )
-      : _startLibreChatTurn(runner, request, sleep);
+      : _startLibreChatTurn(run, runner, request, sleep);
   run._subscription = updates.listen(
     (update) {
       switch (update) {
         case LibreChatTurnStarted(:final generation):
           run.generationCreatedAt = generation.createdAt;
           bindConversation(generation.conversationId);
+          taken = true;
           if (!admitted.isCompleted) admitted.complete();
           if (run._stopRequested) unawaited(registry.stop(run));
         case LibreChatTurnCreated(:final userMessage):
@@ -856,8 +986,7 @@ Future<void> _runLibreChatTurn(
           materialize();
           // A pause streamed after Stop is not the user's to answer.
           if (run._stopRequested) break;
-          run.pendingAction = action;
-          registry._publishAwaiting();
+          registry._waitsOn(run, action);
           updateAssistant(
             (message) => message.copyWith(
               metadata: <String, dynamic>{
@@ -870,8 +999,7 @@ Future<void> _runLibreChatTurn(
           // Answered elsewhere while the stream was away: its card goes,
           // and the reply carries on.
           if (run.pendingAction == null) break;
-          run.pendingAction = null;
-          registry._publishAwaiting();
+          registry._waitsOn(run, null);
           if (run.assistant != null) updateAssistant(_withoutPendingAction);
         case LibreChatTurnReach(:final reached):
           held.reached = reached;
@@ -880,6 +1008,10 @@ Future<void> _runLibreChatTurn(
           applyTitle(title);
         case LibreChatTurnFinished(:final frame, :final lostTrack):
           run._overThere = true;
+          if ((owner.conversationId, run.generationCreatedAt)
+              case (final chat?, final began?) when frame != null && !lostTrack) {
+            runRef.read(_libreChatEndedRepliesProvider)[chat] = began;
+          }
           final responseId = frame?.responseMessage?['messageId'];
           confirmAssistant(responseId is String ? responseId : null);
           final title = frame?.title;
@@ -893,7 +1025,20 @@ Future<void> _runLibreChatTurn(
                 if (part is Map) Map<String, dynamic>.from(part),
             ];
           }
-          settle(error: _libreChatFrameError(frame, source), announce: !lostTrack);
+          final found = frame?.responseMessage?['attachments'];
+          if (found is List) {
+            attachments = [
+              for (final attachment in found)
+                if (attachment is Map) Map<String, dynamic>.from(attachment),
+            ];
+          }
+          settle(
+            error: _libreChatFrameError(frame, source),
+            announce: !lostTrack,
+            unfinished:
+                frame != null &&
+                (frame.aborted || frame.responseMessage?['unfinished'] == true),
+          );
         case LibreChatTurnFailed(:final refusal):
           if (refusal == null) run._overThere = true;
           materialize();
@@ -908,26 +1053,31 @@ Future<void> _runLibreChatTurn(
         stackTrace: stackTrace,
       );
       materialize();
+      // Stopped, it is over, whatever became of its request.
+      if (run._stopRequested) return settle(announce: false);
       refuseAdmission(error, stackTrace);
       settle(error: chatMessageErrorFor(error, source));
     },
     onDone: () {
-      // A runner ends with Finished or Failed; anything else ended it early.
-      if (!settled) settle();
+      // A runner ends with Finished or Failed, or as its account was left.
+      if (!settled) settle(announce: false);
     },
     cancelOnError: true,
   );
   // Closing the registry ends its runs without settling them.
   unawaited(
     run.done.then(
-      (_) => refuseAdmission(
-        const LibreChatApiException(
-          message: 'The LibreChat server did not take the message.',
-        ),
-      ),
+      (_) => run._stopRequested && !admitted.isCompleted
+          ? admitted.complete()
+          : refuseAdmission(
+              const LibreChatApiException(
+                message: 'The LibreChat server did not take the message.',
+              ),
+            ),
     ),
   );
   await admitted.future;
+  return taken;
 }
 
 ChatMessage _withoutPending(ChatMessage message) {
@@ -969,25 +1119,6 @@ Future<void> _listLibreChatChat(
   } catch (error, stackTrace) {
     DebugLogger.error(
       'list-new-chat-failed',
-      scope: 'librechat/turn',
-      error: error,
-      stackTrace: stackTrace,
-    );
-  }
-}
-
-/// Fetches [conversationId] into the LibreChat database, after a turn ended.
-Future<void> _pullLibreChatConversation(
-  dynamic ref,
-  String conversationId,
-) async {
-  try {
-    final engine =
-        ref.read(libreChatSyncEngineProvider) as LibreChatSyncEngine?;
-    await engine?.pullChat(conversationId);
-  } catch (error, stackTrace) {
-    DebugLogger.error(
-      'pull-after-turn-failed',
       scope: 'librechat/turn',
       error: error,
       stackTrace: stackTrace,
@@ -1045,6 +1176,123 @@ List<ChatMessage> _restoreLiveLibreChatRunState(
   return List<ChatMessage>.unmodifiable(next);
 }
 
+/// When the reply of each chat began that last ended here, by the server's clock: it
+/// can say for a moment after the end that it writes that one.
+final _libreChatEndedRepliesProvider = Provider<Map<String, int>>((ref) {
+  ref.watch(activeLibreChatAccountProvider.select((account) => account?.id));
+  return {};
+});
+
+/// The message each chat ended in as it was read again for its half answer. A reply
+/// that was stopped stays marked as half there: one more read brings nothing.
+final _libreChatReadAgainProvider = Provider<Map<String, String>>((ref) {
+  ref.watch(activeLibreChatAccountProvider.select((account) => account?.id));
+  return {};
+});
+
+/// What the server says of the reply it writes in [chat] now, or null with
+/// whether [chat] was read again: a reply that ended after [chat] was read is
+/// only half there.
+Future<(Map<String, dynamic>? status, bool readAgain)> _lookAtLibreChatReply(
+  dynamic ref,
+  LibreChatStreamClient streams,
+  String chatId,
+  FutureOr<Conversation> chat,
+) async {
+  final sleep =
+      ref.read(libreChatTurnSleepProvider) as Future<void> Function(Duration);
+  // Of the account [streams] is of: another can be in charge once it answers,
+  // and its server is told nothing of this chat.
+  final engine = ref.read(libreChatSyncEngineProvider) as LibreChatSyncEngine?;
+  final ended = ref.read(_libreChatEndedRepliesProvider) as Map<String, int>;
+  final read = ref.read(_libreChatReadAgainProvider) as Map<String, String>;
+  for (var tries = 1; ; tries++) {
+    try {
+      final status = await streams.status(chatId);
+      if (status['active'] == true &&
+          (status['createdAt'] == null ||
+              status['createdAt'] != ended[chatId])) {
+        return (status, false);
+      }
+      break;
+    } on LibreChatApiException catch (error) {
+      // It is saving the end of a reply just now.
+      if (error.statusCode != 503 || tries == 3) return (null, false);
+    } catch (_) {
+      return (null, false);
+    }
+    await sleep(const Duration(seconds: 1));
+  }
+  final tail = (await chat).messages.lastOrNull;
+  final half =
+      tail != null &&
+      (tail.role == 'user' ||
+          tail.metadata?[kLibreChatUnfinishedReplyKey] == true);
+  if (!half || read[chatId] == tail.id) return (null, false);
+  if (await _pullLibreChatConversation(engine, chatId) == true) {
+    read[chatId] = tail.id;
+  }
+  return (null, true);
+}
+
+/// What [lookAtLibreChatReply] found.
+enum LibreChatReplyLook { writing, readAgain, nothing }
+
+/// Whether the server is writing a reply in [chat], for a host that opens a page
+/// for a chat only while something runs in it. A chat whose reply has ended
+/// since it was read is read again. The server is asked while [chat] is still
+/// being read.
+Future<LibreChatReplyLook> lookAtLibreChatReply(
+  ProviderContainer container,
+  String chatId,
+  Future<Conversation> chat,
+) async {
+  final streams = container.read(libreChatStreamClientProvider);
+  if (streams == null) return LibreChatReplyLook.nothing;
+  final (status, again) = await _lookAtLibreChatReply(
+    container,
+    streams,
+    chatId,
+    chat,
+  );
+  if (status != null) return LibreChatReplyLook.writing;
+  return again ? LibreChatReplyLook.readAgain : LibreChatReplyLook.nothing;
+}
+
+/// Follows the reply the server is writing in [chat], open in [page], and
+/// completes once it is over, or none was found.
+Future<void> followLibreChatReplyIn(
+  ProviderContainer page,
+  Conversation chat,
+) async {
+  await _followLibreChatGenerationOnOpen(page, chat);
+  await page
+      .read(libreChatRunRegistryProvider)
+      .forConversation(chat.id)
+      ?.done;
+}
+
+/// Looks at the open chat, whose messages are [shown], as opening it does, each time
+/// the chat list is about to be pulled: as the app comes to the front, say, or is
+/// online again. Another device can have had it answered since. A reply that ended
+/// meanwhile comes with the pull.
+void _followLibreChatRepliesElsewhere(
+  Ref ref,
+  List<ChatMessage> Function() shown,
+) {
+  ref.listen(libreChatListPullsBegunProvider, (_, _) {
+    final open = ref.read(activeConversationProvider);
+    if (open == null ||
+        !isLibreChatConversation(open) ||
+        isUnstoredChat(open)) {
+      return;
+    }
+    // What it was opened with can be older than the page.
+    final now = open.copyWith(messages: shown());
+    unawaited(_followLibreChatGenerationOnOpen(ref, now));
+  });
+}
+
 /// Follows a reply the server is still writing in [conversation], opened
 /// while no run of this session follows it (after a restart, or a reply
 /// started elsewhere).
@@ -1054,25 +1302,26 @@ Future<void> _followLibreChatGenerationOnOpen(
 ) async {
   final LibreChatRunRegistry registry;
   final LibreChatStreamClient? streams;
+  // The chat notifier calls this with its own ref, which cannot read the
+  // messages it holds; the registry's can.
+  final Ref runRef;
   try {
     registry = ref.read(libreChatRunRegistryProvider) as LibreChatRunRegistry;
-    streams = ref.read(libreChatStreamClientProvider) as LibreChatStreamClient?;
+    runRef = registry._ref;
+    streams = runRef.read(libreChatStreamClientProvider);
   } catch (_) {
     return;
   }
   if (streams == null || registry.forConversation(conversation.id) != null) {
     return;
   }
-  final Map<String, dynamic> status;
-  try {
-    status = await streams.status(conversation.id);
-  } catch (_) {
-    return;
-  }
-  if (status['active'] != true) return;
-  // The chat notifier calls this with its own ref, which cannot read the
-  // messages it holds; the registry's can.
-  final runRef = registry._ref;
+  final (status, _) = await _lookAtLibreChatReply(
+    runRef,
+    streams,
+    conversation.id,
+    conversation,
+  );
+  if (status == null || !runRef.mounted) return;
   final active = runRef.read(activeConversationProvider);
   if (active == null ||
       !isLibreChatConversation(active) ||
@@ -1196,10 +1445,9 @@ Future<void> _regenerateLibreChatMessage(
   );
   final notifier =
       ref.read(chatMessagesProvider.notifier) as ChatMessagesNotifier;
-  notifier.setMessages([
-    ...messages.sublist(0, replayedIndex + 1),
-    placeholder,
-  ]);
+  notifier
+    ..answersAskedHere.add(placeholder)
+    ..setMessages([...messages.sublist(0, replayedIndex + 1), placeholder]);
   final parent = replayed.metadata?['parentId'];
   final request = LibreChatTurnRequest(
     text: replayed.content,

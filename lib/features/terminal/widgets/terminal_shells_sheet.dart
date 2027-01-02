@@ -2,12 +2,15 @@ import 'dart:async';
 
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 import 'package:conduit_core/features/terminal/controllers/terminal_coordinator.dart';
+import 'package:conduit_core/features/terminal/providers/terminal_providers.dart';
 import 'package:conduit_core/features/terminal/services/terminal_shell_list.dart';
 import 'package:conduit_core/utils/debug_logger.dart';
 import 'package:conduit_core/utils/undisguised_name.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../l10n/app_localizations.dart';
+import '../../../shared/services/navigation_service.dart';
 import '../../../shared/theme/theme_extensions.dart';
 import '../../../shared/utils/locale_display_formatters.dart';
 import '../../../shared/utils/utf16_sanitizer.dart';
@@ -28,6 +31,7 @@ Future<void> showTerminalShellsSheet(
   if (page == null) return;
   await ThemedSheets.showSurface<void>(
     context: context,
+    routeSettings: const ClosesForChat(),
     useSafeArea: true,
     builder: (_) => TerminalShellsSheet(coordinator: coordinator, page: page),
   );
@@ -47,7 +51,8 @@ class TerminalShellsSheet extends StatefulWidget {
   State<TerminalShellsSheet> createState() => _TerminalShellsSheetState();
 }
 
-class _TerminalShellsSheetState extends State<TerminalShellsSheet> {
+class _TerminalShellsSheetState extends State<TerminalShellsSheet>
+    with HoldsOpen {
   List<TerminalListedShell>? _shells;
   bool _failed = false;
 
@@ -55,6 +60,13 @@ class _TerminalShellsSheetState extends State<TerminalShellsSheet> {
   String? _opening;
   bool _notOpened = false;
   bool _left = false;
+  late final StreamSubscription<void> _refused;
+
+  /// The shells being ended, which aren't shown: several can be at once.
+  final _ending = <String>{};
+
+  @override
+  bool get holdsOpen => _opening != null;
 
   bool get _current => widget.coordinator.shellsPage == widget.page;
 
@@ -62,12 +74,17 @@ class _TerminalShellsSheetState extends State<TerminalShellsSheet> {
   void initState() {
     super.initState();
     widget.coordinator.addListener(_pageMayHaveChanged);
+    // Also of one that was ended from a list closed since.
+    _refused = refusedShellEndings(
+      widget.page.service,
+    ).listen((_) => unawaited(_load()));
     unawaited(_load());
   }
 
   @override
   void dispose() {
     widget.coordinator.removeListener(_pageMayHaveChanged);
+    unawaited(_refused.cancel());
     super.dispose();
   }
 
@@ -137,30 +154,44 @@ class _TerminalShellsSheetState extends State<TerminalShellsSheet> {
     );
     if (!confirmed || !mounted) return;
     if (!_current) return _close();
+    final container = ProviderScope.containerOf(context, listen: false);
+    setState(() => _ending.add(id));
+    bool isCurrent() => identical(
+      container.read(terminalServiceProvider),
+      widget.page.service,
+    );
     try {
-      await widget.coordinator.endShell(widget.page, id);
+      await widget.coordinator.endShell(widget.page, id, isCurrent: isCurrent);
+      _shells = [...?_shells?.where((listed) => listed.shell.id != id)];
+      if (mounted) unawaited(_load());
     } on Object catch (error) {
       DebugLogger.warning(
         'a shell could not be ended',
         scope: 'terminal/shell',
         data: {'errorType': error.runtimeType.toString()},
       );
-      if (mounted && _current) {
+      // The row went at the press: that it is back is said wherever the person is
+      // by now, but not to another account.
+      final shown = mounted ? context : NavigationService.context;
+      if (shown != null && shown.mounted && isCurrent()) {
         AdaptiveSnackBar.show(
-          context,
+          shown,
           message: l10n.terminalEndShellFailed,
           type: AdaptiveSnackBarType.error,
         );
       }
     }
-    if (mounted) await _load();
+    _ending.remove(id);
+    if (mounted) setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final theme = context.conduitTheme;
-    final shells = _shells;
+    final shells = _shells
+        ?.where((listed) => !_ending.contains(listed.shell.id))
+        .toList();
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -197,7 +228,11 @@ class _TerminalShellsSheetState extends State<TerminalShellsSheet> {
           ),
         const SizedBox(height: Spacing.md),
         Text(
-          l10n.terminalShellsNote,
+          [
+            // The server can't tell whose the others are.
+            if (widget.page.server.isDirect) l10n.terminalShellsNoteDirect,
+            l10n.terminalShellsNote,
+          ].join(' '),
           style: AppTypography.bodySmallStyle.copyWith(
             color: theme.textSecondary,
           ),

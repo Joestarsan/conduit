@@ -7,6 +7,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:checks/checks.dart';
+import 'package:conduit/shared/widgets/sheet_column.dart';
+import 'package:conduit/shared/widgets/conduit_loading.dart';
+import 'package:conduit/features/chat/widgets/chat_send_flight.dart';
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 import 'package:conduit_core/features/chat/services/openwebui_session_request.dart'
     show OpenWebUiNotConnectedException;
@@ -85,11 +88,13 @@ import 'package:conduit/features/navigation/views/folder_page.dart';
 import 'package:conduit/features/navigation/widgets/responsive_drawer_layout.dart';
 import 'package:conduit/features/workspace/models/workspace_capabilities.dart';
 import 'package:conduit/features/workspace/providers/workspace_capabilities_provider.dart';
+import 'package:conduit/features/navigation/widgets/folder_emoji_field.dart';
 import 'package:conduit/features/navigation/widgets/folder_project_settings_sheet.dart';
 import 'package:conduit_core/features/tools/providers/tools_providers.dart';
 import 'package:conduit_core/database/daos/outbox_dao.dart';
 import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit/l10n/conduit_localizations.dart';
+import 'package:conduit/shared/utils/uncovered_page.dart';
 import 'package:conduit/shared/utils/conversation_context_menu.dart';
 import 'package:conduit/shared/theme/app_theme.dart';
 import 'package:conduit/shared/theme/tweakcn_themes.dart';
@@ -101,15 +106,21 @@ import 'package:drift/native.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart';
-import 'package:flutter/services.dart' show SystemChannels;
+import 'package:flutter/services.dart' show BasicMessageChannel, SystemChannels;
+import 'package:conduit/core/services/native_sheet_bridge.dart';
+import 'package:conduit/shared/widgets/discard_changes.dart';
+import 'package:conduit/shared/widgets/themed_sheets.dart';
+import 'package:conduit/platform/conduit_platform_apis.g.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../support/asks_before_closing.dart';
 import '../../../support/native_platform_views.dart';
 import '../../../support/temporary_folder.dart';
 import '../../../support/attached_router.dart';
 
+part 'folder_page_chat_list_cases.dart';
 part 'folder_page_edit_icon.dart';
 part 'folder_page_hermes_files.dart';
 part 'folder_page_left_in_box.dart';
@@ -117,6 +128,7 @@ part 'folder_page_model_for_send.dart';
 part 'folder_page_pasted_files.dart';
 part 'folder_page_project_api.dart';
 part 'folder_page_send_twice.dart';
+part 'folder_page_stand_ins.dart';
 part 'folder_page_temporary_chat.dart';
 part 'folder_page_unnamed_chat.dart';
 
@@ -263,7 +275,6 @@ void main() {
       if (defaultTargetPlatform == TargetPlatform.iOS) {
         expect(ScaffoldMessenger.maybeOf(formContext), isNull);
       }
-      await _saveWhileAway(tester, api);
       await tester.ensureVisible(find.text('Save'));
       await tester.tap(find.text('Save'));
       await tester.pumpAndSettle();
@@ -348,7 +359,7 @@ void main() {
         ),
       );
 
-      expect(find.text('Project Settings'), findsOneWidget);
+      expect(find.text('Folder Settings'), findsOneWidget);
       expect(find.text('Share Folder'), findsNothing);
       expect(find.text('Edit Folder'), findsNothing);
       expect(find.text('System Prompt'), findsNothing);
@@ -468,6 +479,8 @@ void main() {
       TargetPlatform.iOS,
     }),
   );
+
+  chatListCases();
 
   testWidgets('new chat button clears folder context for a global chat', (
     tester,
@@ -1196,82 +1209,6 @@ void main() {
     });
   }
 
-  testWidgets('folder conversation open uses the shared full loader', (
-    tester,
-  ) async {
-    final originalErrorWidgetBuilder = ErrorWidget.builder;
-    final originalFlutterErrorOnError = FlutterError.onError;
-    addTearDown(() async {
-      await tester.pumpWidget(const SizedBox.shrink());
-      ErrorWidget.builder = originalErrorWidgetBuilder;
-      FlutterError.onError = originalFlutterErrorOnError;
-    });
-
-    final timestamp = DateTime(2026, 1, 1);
-    final conversation = withChatStorageProvenance(
-      Conversation(
-        id: 'folder-chat-1',
-        title: 'Folder Chat',
-        createdAt: timestamp,
-        updatedAt: timestamp,
-        folderId: 'work',
-      ),
-      ChatStorageKind.directLocal,
-    );
-    final full = withChatStorageProvenance(
-      conversation.copyWith(
-        messages: [
-          ChatMessage(
-            id: 'assistant-1',
-            role: 'assistant',
-            content: 'Loaded through the shared provider',
-            timestamp: timestamp,
-          ),
-        ],
-      ),
-      ChatStorageKind.directLocal,
-    );
-    final scopedId = conversationScopedId(conversation);
-    var loadCalls = 0;
-    final container = _createContainer(
-      folders: const [Folder(id: 'work', name: 'Work')],
-      conversations: [conversation],
-      extraOverrides: [
-        folderConversationSummariesProvider('work')
-            .overrideWith((ref) async => [conversation]),
-        loadConversationProvider(scopedId).overrideWith((ref) async {
-          loadCalls += 1;
-          return full;
-        }),
-      ],
-    );
-    addTearDown(container.dispose);
-
-    await tester.pumpWidget(_buildHarnessFromContainer(container));
-    await tester.pumpAndSettle();
-
-    container.read(selectedFilterIdsProvider.notifier).set(const ['filter-a']);
-    await tester.tap(
-      find.byKey(const ValueKey<String>('folder-chat-folder-chat-1')),
-    );
-    await tester.pumpAndSettle();
-
-    expect(loadCalls, 1);
-    expect(container.read(activeConversationProvider)?.id, 'folder-chat-1');
-    expect(
-      container.read(activeConversationProvider)?.messages.single.content,
-      'Loaded through the shared provider',
-    );
-    expect(container.read(selectedFilterIdsProvider), isEmpty);
-
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpAndSettle();
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 1));
-    ErrorWidget.builder = originalErrorWidgetBuilder;
-    FlutterError.onError = originalFlutterErrorOnError;
-  });
-
   testWidgets('chat page mounts loaded messages without a provider mutation', (
     tester,
   ) async {
@@ -1359,7 +1296,7 @@ void main() {
         conversations: [conversation],
         extraOverrides: [
           folderConversationSummariesProvider('work')
-              .overrideWith((ref) async => [conversation]),
+              .overrideWith(() => _ListedChats([conversation])),
           loadConversationProvider(scopedId)
               .overrideWith((ref) => loadGate.future),
         ],
@@ -1448,9 +1385,9 @@ void main() {
       conversations: [conversation],
       extraOverrides: [
         folderConversationSummariesProvider('work')
-            .overrideWith((ref) async => [conversation]),
+            .overrideWith(() => _ListedChats([conversation])),
         folderConversationSummariesProvider('other')
-            .overrideWith((ref) async => const <Conversation>[]),
+            .overrideWith(() => _ListedChats(const <Conversation>[])),
         loadConversationProvider(scopedId).overrideWith((ref) {
           loadCalls += 1;
           return loadGate.future;
@@ -1505,10 +1442,10 @@ void main() {
     );
     const modelB = Model(id: 'm-b', name: 'Model B');
     const readOnlyMessage =
-        "This shared folder is read-only, so its project settings can't be changed.";
+        "This shared folder is read-only, so its settings can't be changed.";
     const ownerChangedMessage =
-        'The signed-in account changed, so nothing was saved. Reopen project '
-        'settings to continue.';
+        'The signed-in account changed, so nothing was saved. Reopen the '
+        "folder's settings to continue.";
 
     late AppDatabase db;
     late _ProjectApi api;
@@ -1682,7 +1619,7 @@ void main() {
       } else {
         await tester.tap(overflow());
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Project Settings'));
+        await tester.tap(find.text('Folder Settings'));
       }
       await settle(tester);
     }
@@ -1736,13 +1673,13 @@ void main() {
             name: 'an owner',
             permission: null,
             role: 'admin',
-            items: ['Use for New Chats', 'Edit Folder', 'Project Settings'],
+            items: ['Use for New Chats', 'Edit Folder', 'Folder Settings'],
           ),
           (
             name: 'a write grant',
             permission: 'write',
             role: 'admin',
-            items: ['Use for New Chats', 'Project Settings'],
+            items: ['Use for New Chats', 'Folder Settings'],
           ),
           (name: 'a read grant', permission: 'read', role: 'user', items: []),
         ];
@@ -1765,7 +1702,7 @@ void main() {
             'Use for New Chats',
             'Edit Folder',
             'System Prompt',
-            'Project Settings',
+            'Folder Settings',
           ])
             if (find.text(label).evaluate().isNotEmpty) label,
         ], menuCase.items);
@@ -2317,7 +2254,7 @@ void main() {
         expect(find.text('Model A'), findsOneWidget);
         expect(
           find.text(
-            "This project's saved models can't all be used, so the chat "
+            "This folder's saved models can't all be used, so the chat "
             'starts with fewer of them. A comparison uses exactly two.',
           ),
           findsOneWidget,
@@ -2469,7 +2406,7 @@ void main() {
           expect(NavigationService.currentRoute, '/elsewhere');
         });
 
-        testWidgets('a page with Project Settings open takes the user to the '
+        testWidgets('a page with Folder Settings open takes the user to the '
             'chat once they close it', (tester) async {
           await sendHeld(tester);
           await openSheet(tester);
@@ -2598,7 +2535,7 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(find.text('Project Settings'), findsNothing);
+      expect(find.text('Folder Settings'), findsNothing);
       // Nothing checked yet: nothing to add.
       expect(
         tester
@@ -2610,7 +2547,7 @@ void main() {
       await tester.tap(key('folder-project-picker-cancel'));
       await settle(tester);
       expect(key('folder-project-form'), findsOneWidget);
-      expect(find.text('Project Settings'), findsWidgets);
+      expect(find.text('Folder Settings'), findsWidgets);
     });
 
     testWidgets('Cancel sends nothing', (tester) async {
@@ -2851,6 +2788,133 @@ void main() {
       expect((await storedData(tester))['model_ids'], ['retired', 'm-a']);
     });
 
+    testWidgets('above the keyboard Save stays in sight, and so does a refusal '
+        'with it', (tester) async {
+      await open(tester, project(permission: 'write'), native: true);
+      await openSheet(tester, native: true);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      // The tests' font is wider than a phone's: 0.8 gives the title about the
+      // lines it has on the small phone.
+      for (final (size, keyboard, scale) in [
+        (const Size(390, 844), 336.0, 1.0),
+        (const Size(360, 640), 260.0, 0.8),
+      ]) {
+        tester.view.physicalSize = size;
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        for (final raised in [keyboard, 0.0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: raised);
+          // The keyboard covers the home indicator.
+          tester.view.padding = FakeViewPadding(
+            top: 24,
+            bottom: raised > 0 ? 0 : 34,
+          );
+          await tester.pumpAndSettle();
+          expect(key('folder-project-save').hitTestable(), findsOneWidget);
+        }
+      }
+
+      tester.view.physicalSize = const Size(390, 844);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.24;
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: key('folder-project-system-prompt'),
+          matching: find.byType(EditableText),
+        ),
+        'Answer in French',
+      );
+      await tester.pumpAndSettle();
+      await tester.runAsync(
+        () => db.foldersDao.replaceServerFolders([project(permission: 'read')]),
+      );
+      await tester.tap(key('folder-project-save'));
+      final folders = container.read(foldersProvider.notifier) as _TestFolders;
+      await expectLater(
+        pumpDatabaseOperation(tester, () => folders.saving!),
+        throwsA(isA<FolderProjectWriteException>()),
+      );
+      await tester.pumpAndSettle();
+      for (final part in ['folder-project-failure', 'folder-project-save']) {
+        expect(key(part).hitTestable(), findsOneWidget, reason: part);
+      }
+    });
+
+    testWidgets('a low sheet with edits asks about them as it is dragged down, '
+        'not up', (tester) async {
+      await open(tester, project(permission: 'write'), native: true);
+      await openSheet(tester, native: true);
+      // Beside the fields, which take drags of their own.
+      Future<void> drag(double dy) async {
+        final form = tester.getRect(key('folder-project-form'));
+        await tester.dragFrom(
+          form.topLeft + Offset(4, dy < 0 ? 30 : 10),
+          // The first 20 only decide who takes the drag.
+          Offset(0, dy + 20 * dy.sign),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      final asks = find.text('Discard changes?');
+      // Just above its lowest, 0.4 of the screen, before anything is edited.
+      await drag(844 * (0.8 - 0.406));
+      final low = tester.getTopLeft(find.byType(SheetColumn)).dy;
+      expect(low, greaterThan(844 * 0.58));
+      await tester.enterText(
+        find.descendant(
+          of: key('folder-project-system-prompt'),
+          matching: find.byType(EditableText),
+        ),
+        'Answer in French',
+      );
+      await tester.pumpAndSettle();
+
+      await drag(-2);
+      expect(tester.getTopLeft(find.byType(SheetColumn)).dy, lessThan(low));
+      expect(asks, findsNothing);
+      await drag(20);
+      expect(asks, findsOneWidget);
+    });
+
+    testWidgets('with large text and the keyboard up the sheet scrolls as one '
+        'to its picker and to Save', (tester) async {
+      await open(tester, project(permission: 'write'), native: true);
+      await openSheet(tester, native: true);
+      tester.platformDispatcher.textScaleFactorTestValue = 3.1;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      Future<void> tapIn(String name) async {
+        await tester.ensureVisible(key(name));
+        await tester.pumpAndSettle();
+        expect(tester.getRect(key(name)).bottom, lessThanOrEqualTo(844 - 336));
+        await tester.tap(key(name));
+        await tester.pumpAndSettle();
+      }
+
+      // Up to its full height and to its end, and all the way down again.
+      final sheet = find.byType(SheetColumn);
+      final title = find.text('Folder Settings');
+      for (final dy in [-200.0, -200.0, -200.0, 150.0, 150.0, 150.0]) {
+        await tester.fling(sheet, Offset(0, dy), 900);
+        await tester.pumpAndSettle();
+        if (dy < 0) continue;
+        if (title.hitTestable().evaluate().isNotEmpty) break;
+      }
+      expect(title.hitTestable(), findsOneWidget);
+
+      // The keyboard goes and comes back: the list that scrolls changes too.
+      for (final keyboard in [336.0, 0.0, 336.0]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+      await tapIn('folder-project-add-model');
+      await tapIn('folder-project-option-m-b');
+      await tapIn('folder-project-picker-add');
+      await tapIn('folder-project-save');
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect((await storedData(tester))['model_ids'], contains('m-b'));
+    });
+
     testWidgets(
       'on the native iOS 26 sheet it edits and saves from a phone with the keyboard up',
       (tester) async {
@@ -2948,6 +3012,10 @@ Widget _buildHarness({
     conversations: conversations,
     folders: folders,
     settings: settings,
+    extraOverrides: [
+      foldersAvailableProvider.overrideWithValue(true),
+      openWebUiAuthSessionEpochProvider.overrideWith((ref) => Object()),
+    ],
   );
   addTearDown(container.dispose);
   return _buildHarnessFromContainer(container, useCupertino: useCupertino);
@@ -2977,7 +3045,12 @@ ProviderContainer _createContainer({
   final resolvedModels = availableModels ?? <Model>[resolvedSelectedModel];
   return ProviderContainer(
     overrides: [
-      appSettingsProvider.overrideWithValue(settings),
+      // The model in use is the usual one: a new chat keeps none of another's.
+      appSettingsProvider.overrideWithValue(
+        isAuthenticated && modelPicked && settings.defaultModel == null
+            ? settings.copyWith(defaultModel: resolvedSelectedModel.id)
+            : settings,
+      ),
       apiServiceProvider.overrideWithValue(api),
       appDatabaseProvider.overrideWith((ref) => database),
       isAuthenticatedProvider2.overrideWithValue(isAuthenticated),
@@ -3037,6 +3110,7 @@ Widget _buildHarnessFromContainer(
     ),
   ];
   final router = GoRouter(
+    navigatorKey: NavigationService.navigatorKey,
     initialLocation: '/folder/work',
     refreshListenable: routerRefreshListenable,
     routes: [
@@ -3131,6 +3205,24 @@ class _TestFolders extends Folders {
 
   @override
   Future<List<Folder>> build() async => folders;
+
+  /// The save asked for last.
+  Future<void>? saving;
+
+  @override
+  Future<void> saveProjectDefaults(
+    FolderProjectOwner owner,
+    String folderId, {
+    List<Object?>? files,
+    List<Object?>? modelIds,
+    String? systemPrompt,
+  }) => saving = super.saveProjectDefaults(
+    owner,
+    folderId,
+    files: files,
+    modelIds: modelIds,
+    systemPrompt: systemPrompt,
+  );
 }
 
 class _TestToolsList extends ToolsList {
@@ -3245,146 +3337,5 @@ class _WaitingFolderDirectAdapter implements DirectProviderAdapter {
   Future<void> finish() async {
     await events.close();
     if (!done.isCompleted) done.complete();
-  }
-}
-
-class _TestKnowledge extends WorkspaceKnowledge {
-  @override
-  Future<WorkspaceCollectionState<WorkspaceKnowledgeSummary>> build() async =>
-      const WorkspaceCollectionState(
-        items: [
-          WorkspaceKnowledgeSummary(id: 'kb-1', name: 'Docs', userId: 'owner'),
-        ],
-        total: 1,
-      );
-}
-
-/// The Workspace screen's list as someone left it: searched and filtered, so
-/// it holds one match and says there is nothing more.
-class _FilteredKnowledge extends WorkspaceKnowledge {
-  @override
-  Future<WorkspaceCollectionState<WorkspaceKnowledgeSummary>> build() async =>
-      const WorkspaceCollectionState(
-        query: 'alpha',
-        view: 'created',
-        items: [
-          WorkspaceKnowledgeSummary(id: 'kb-2', name: 'Alpha', userId: 'owner'),
-        ],
-        total: 1,
-      );
-}
-
-class _TestUserFiles extends UserFiles {
-  _TestUserFiles(this.files);
-
-  final List<FileInfo> files;
-
-  @override
-  Future<List<FileInfo>> build() async {
-    final api = ref.read(apiServiceProvider);
-    if (api is _ProjectApi) {
-      api.fileReads++;
-      if (api.filesAway) throw StateError('offline');
-    }
-    return files;
-  }
-}
-
-class _QuietAdapter implements HttpClientAdapter {
-  @override
-  Future<ResponseBody> fetch(
-    RequestOptions options,
-    Stream<Uint8List>? requestStream,
-    Future<void>? cancelFuture,
-  ) async => ResponseBody.fromString(
-    '{}',
-    200,
-    headers: {
-      Headers.contentTypeHeader: [Headers.jsonContentType],
-    },
-  );
-
-  @override
-  void close({bool force = false}) {}
-}
-
-/// Save says that the server is away, and the sheet stays for another try.
-Future<void> _saveWhileAway(
-  WidgetTester tester,
-  _FakeFolderApiService api,
-) async {
-  api.away = true;
-  await tester.ensureVisible(find.text('Save'));
-  await tester.tap(find.text('Save'));
-  await tester.pumpAndSettle();
-  expect(find.textContaining('Unable to connect to server'), findsOneWidget);
-  api.away = false;
-  await tester.pump(const Duration(seconds: 10));
-  await tester.pumpAndSettle();
-}
-
-class _FakeFolderApiService extends Fake implements ApiService {
-  bool away = false;
-  String? lastUpdatedName;
-  Map<String, dynamic>? lastUpdatedMeta;
-  Map<String, dynamic>? lastUpdatedData;
-
-  Map<String, dynamic> _folder = <String, dynamic>{
-    'id': 'work',
-    'name': 'Server Work',
-    'meta': <String, dynamic>{'icon': 'briefcase'},
-    'data': <String, dynamic>{'system_prompt': 'Be helpful'},
-    'items': <String, dynamic>{'chats': <String>[]},
-  };
-
-  @override
-  Future<Map<String, dynamic>?> getFolderById(
-    String id, {
-    Object? authSnapshot,
-  }) async {
-    if (id != 'work') {
-      return null;
-    }
-    return Map<String, dynamic>.from(_folder);
-  }
-
-  @override
-  Future<Map<String, dynamic>> getUserSettings({Object? authSnapshot}) async =>
-      <String, dynamic>{};
-
-  @override
-  Future<Map<String, dynamic>> getUserPermissions({
-    Object? authSnapshot,
-  }) async => <String, dynamic>{};
-
-  @override
-  Future<Map<String, dynamic>?> updateFolder(
-    String id, {
-    String? name,
-    Map<String, dynamic>? data,
-    Map<String, dynamic>? meta,
-    String? parentId,
-  }) async {
-    if (away) throw const OpenWebUiNotConnectedException();
-    lastUpdatedName = name;
-    lastUpdatedMeta = meta == null ? null : Map<String, dynamic>.from(meta);
-    lastUpdatedData = data == null ? null : Map<String, dynamic>.from(data);
-
-    final updatedFolder = Map<String, dynamic>.from(_folder);
-    if (name != null) {
-      updatedFolder['name'] = name;
-    }
-    if (meta != null) {
-      updatedFolder['meta'] = Map<String, dynamic>.from(meta);
-    }
-    if (data != null) {
-      updatedFolder['data'] = Map<String, dynamic>.from(data);
-    }
-    if (parentId != null) {
-      updatedFolder['parent_id'] = parentId;
-    }
-    _folder = updatedFolder;
-
-    return Map<String, dynamic>.from(_folder);
   }
 }

@@ -96,7 +96,7 @@ class Models extends _$Models with HeldForAccount<List<Model>> {
     ref.onDispose(_repeats.cancel);
     // Reviewer mode returns mock models
     if (ref.watch(reviewerModeProvider)) {
-      return _demoModels;
+      return demoModels;
     }
 
     final hermesUsable = ref.watch(
@@ -542,12 +542,7 @@ class Models extends _$Models with HeldForAccount<List<Model>> {
           _awaitsHermesDesktopList(currentSelected)) {
         return models;
       }
-      final replacement = accountlessSelection(
-        models: models,
-        current: currentSelected,
-        preferredBackend: ref.read(preferredBackendProvider),
-        preferredModelId: _accountlessDefaultModelId(ref, currentSelected),
-      );
+      final replacement = _accountlessChoice(ref, models, currentSelected);
       if (identical(currentSelected, replacement)) return models;
 
       // Rebinding the same trusted model id after discovery should preserve a
@@ -721,6 +716,9 @@ class Models extends _$Models with HeldForAccount<List<Model>> {
     await _loads.settled();
   }
 
+  /// The list's reads, for somebody who waits for one of their own.
+  ListLoads get loads => _loads;
+
   /// Reads the list again behind the one shown, for somebody who looks at it:
   /// once it is a minute old where a picker opens, at once where they [asked]
   /// for it (Sync Now, pulling down). Joins only a read for this session that
@@ -835,7 +833,7 @@ class Models extends _$Models with HeldForAccount<List<Model>> {
 
   Future<void> _refresh(ListLoad load, _ListRead why) async {
     if (ref.read(reviewerModeProvider)) {
-      state = AsyncData<List<Model>>(_reconcileLocalSelection(_demoModels));
+      state = AsyncData<List<Model>>(_reconcileLocalSelection(demoModels));
       return;
     }
     _noteAsked();
@@ -1086,6 +1084,7 @@ class Models extends _$Models with HeldForAccount<List<Model>> {
       if (!load.isNewest || !openWebUiCacheOwnershipIsCurrent(ref, ownership)) {
         return null;
       }
+      load.gotFailure();
       if (_answered case final last?) {
         _answered = (
           owner: last.owner,
@@ -1215,6 +1214,10 @@ class SelectedModel extends _$SelectedModel {
       directModelDiscoveryProvider,
       (previous, next) => _schedulePrimaryAccountlessRestore(),
     );
+    ref.listen<_SetDefault?>(
+      _setDefaultProvider,
+      (previous, next) => _schedulePrimaryAccountlessRestore(),
+    );
     ref.listen<ApiService?>(apiServiceProvider, (previous, next) {
       if (next != null) _scheduleAuthenticatedDefaultRestore();
     });
@@ -1251,10 +1254,10 @@ class SelectedModel extends _$SelectedModel {
     // Sign-out cleanup invalidates user-scoped model state after auth settles.
     // A retained OpenWebUI server must not make that cleanup erase the primary
     // accountless transport that the router has already admitted to chat.
-    final preferredBackend = ref.read(preferredBackendProvider);
-    if (preferredBackend != PreferredBackend.hermes &&
-        preferredBackend != PreferredBackend.direct &&
-        preferredBackend != PreferredBackend.libreChat) {
+    final primary = ref.read(preferredBackendProvider);
+    if (primary != PreferredBackend.hermes &&
+        primary != PreferredBackend.direct &&
+        primary != PreferredBackend.libreChat) {
       return (shouldReconcile: false, model: null);
     }
 
@@ -1268,35 +1271,33 @@ class SelectedModel extends _$SelectedModel {
       return (shouldReconcile: false, model: null);
     }
 
+    if (_keepsLocalModelBesideLibreChat(ref, current)) {
+      return (shouldReconcile: true, model: current);
+    }
+    final preferredBackend =
+        _setDefault(
+          ref.container.read,
+          _accountlessDefaultModelId(ref, current),
+        )?.backend ??
+        primary;
     if (preferredBackend == PreferredBackend.libreChat) {
-      if (_keepsLocalModelBesideLibreChat(ref, current)) {
-        return (shouldReconcile: true, model: current);
-      }
       final catalog = ref.read(libreChatModelCatalogProvider);
       if (!catalog.hasValue) return (shouldReconcile: false, model: null);
       return (
         shouldReconcile: true,
-        model: accountlessSelection(
-          models: catalog.requireValue,
-          current: current,
-          preferredBackend: preferredBackend,
-          preferredModelId: _accountlessDefaultModelId(ref, current),
-        ),
+        model: _accountlessChoice(ref, catalog.requireValue, current),
       );
     }
 
     if (preferredBackend == PreferredBackend.hermes) {
-      final hermesConfig = ref.read(hermesConfigProvider);
-      if (!hermesConfig.isUsable) {
+      if (!ref.read(hermesConfigProvider).isUsable) {
         // A false value can be the initial secure-secret hydration state.
         // Models owns clearing a connection that is definitively unusable.
         return (shouldReconcile: false, model: null);
       }
       return (
         shouldReconcile: true,
-        model: current != null && isHermesModel(current)
-            ? current
-            : hermesSyntheticModel(name: hermesConfig.name),
+        model: hermesModelForNewChat(ref.container.read, current: current),
       );
     }
 
@@ -1310,15 +1311,7 @@ class SelectedModel extends _$SelectedModel {
         .toList(growable: false);
     return (
       shouldReconcile: true,
-      model: accountlessSelection(
-        models: trustedModels,
-        current: current,
-        preferredBackend: preferredBackend,
-        preferredModelId:
-            current != null && ref.read(isManualModelSelectionProvider)
-            ? null
-            : ref.read(appSettingsProvider).defaultModel,
-      ),
+      model: _accountlessChoice(ref, trustedModels, current),
     );
   }
 
@@ -1476,7 +1469,7 @@ class SelectedModel extends _$SelectedModel {
   void set(Model? model, {bool allowHidden = false}) {
     final next = model?.isHidden == true && !allowHidden ? null : model;
     // First: who hears of the selection asks what is picked.
-    ref.read(isManualModelSelectionProvider.notifier)._model = next;
+    ref.read(isManualModelSelectionProvider.notifier)._take(next);
     state = next;
   }
 

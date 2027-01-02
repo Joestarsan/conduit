@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 
 use crate::l10n::{ActiveL10n as _, L10n};
-use crate::shell::sheet::{SheetSpec, present_sheet};
+use crate::shell::sheet::SheetSpec;
 use crate::stores::Stores;
 use crate::stores::chat_list::ChatsDeleted;
 use crate::views::forms;
@@ -38,9 +38,18 @@ pub enum Bulk {
     Delete,
 }
 
-/// What the last action said.
+/// The part of the page an action's button is in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Part {
+    Sync,
+    Backup,
+    Manage,
+}
+
+/// What the last action said, shown under the `part` with its button.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
+    pub part: Part,
     pub ok: bool,
     pub text: String,
 }
@@ -142,7 +151,7 @@ impl DataControlsPane {
 
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let call = self.rpc(cx).call::<methods::DataSummary>(&NoParams);
-        self.load(call, window, cx);
+        self.load(call, false, window, cx);
         self.load_shared(cx);
     }
 
@@ -207,13 +216,13 @@ impl DataControlsPane {
             .chat_list
             .update(cx, |c, cx| c.unshare(&id, true, cx));
         cx.notify();
-        let toasts = self.stores.toasts.clone();
+        let asked = self.stores.accounts.read(cx).scope_key();
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.unsharing.remove(&id);
                 // A failure is the list store's to say.
-                if result.is_ok() {
+                if result.is_ok() && !s.stores.accounts.read(cx).is_another(&asked) {
                     if let Some((_, chats)) = &mut s.shared {
                         chats.retain(|c| c.chat_id != id);
                     }
@@ -222,7 +231,7 @@ impl DataControlsPane {
                     // (a link made elsewhere meanwhile too).
                     s.load_shared(cx);
                     let text = cx.l10n().shared_link_deleted();
-                    toasts.update(cx, |t, cx| t.show(NoticeLevel::Success, text, cx));
+                    (s.stores.toasts).update(cx, |t, cx| t.show(NoticeLevel::Success, text, cx));
                 }
                 cx.notify();
             });
@@ -302,11 +311,13 @@ impl DataControlsPane {
         )
     }
 
+    /// Reads the page's numbers, for Sync Now where that was `pressed`.
     fn load(
         &mut self,
         call: impl std::future::Future<Output = Result<ChatDataSummary, conduit_daemon::RpcError>>
         + Send
         + 'static,
+        pressed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -324,11 +335,14 @@ impl DataControlsPane {
                         Err(e) => {
                             log::warn!("data.summary: {e}");
                             s.load_failed = true;
-                            // Sync Now (or a refresh) failed with the page up.
-                            if s.summary.is_some() {
+                            // Read by itself, as after Export, it leaves what that said.
+                            if pressed && s.summary.is_some() {
                                 s.outcome = Some(Outcome {
+                                    part: Part::Sync,
                                     ok: false,
-                                    text: cx.l10n().desktop_action_failed(),
+                                    text: cx.l10n().named_action_failed(
+                                        &cx.l10n().chat_data_controls_sync_now(),
+                                    ),
                                 });
                             }
                         }
@@ -342,36 +356,45 @@ impl DataControlsPane {
 
     pub fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.busy = true;
+        self.outcome = None;
         cx.notify();
         let call = self.rpc(cx).call::<methods::DataSync>(&NoParams);
-        self.load(call, window, cx);
+        self.load(call, true, window, cx);
     }
 
-    /// A failure's sentence, in the phone's words.
-    pub fn failure_text(result: &DataActionResult, importing: bool, l10n: &L10n) -> String {
-        match result.failure.as_deref() {
-            None => String::new(),
-            Some("malformedExport") => l10n.chat_data_controls_export_failed(),
-            Some("cancelled") => l10n.chat_data_controls_export_stopped(),
+    /// A failure's sentence, in the phone's words; `otherwise` for one it has none for.
+    /// One that any action can get is said of `action`, as its row has it.
+    pub fn failure_text(
+        result: &DataActionResult,
+        importing: bool,
+        action: &str,
+        otherwise: String,
+        l10n: &L10n,
+    ) -> String {
+        let reason = match result.failure.as_deref() {
+            None => return String::new(),
+            Some("malformedExport") => return l10n.chat_data_controls_export_failed(),
+            Some("cancelled") => return l10n.chat_data_controls_export_stopped(),
             Some("unrecognizedChat") if result.index.is_some() => {
-                l10n.chat_data_controls_import_bad_entry(result.index.unwrap_or(0) + 1)
+                return l10n.chat_data_controls_import_bad_entry(result.index.unwrap_or(0) + 1);
             }
             Some("notJson" | "notAList" | "unrecognizedChat" | "invalidField") => {
-                l10n.chat_data_controls_import_invalid()
+                return l10n.chat_data_controls_import_invalid();
             }
-            Some("emptyImport") => l10n.chat_data_controls_import_empty(),
-            Some("fileTooLarge") => l10n.chat_data_controls_import_too_large(),
+            Some("emptyImport") => return l10n.chat_data_controls_import_empty(),
+            Some("fileTooLarge") => return l10n.chat_data_controls_import_too_large(),
             Some("forbidden") => l10n.chat_data_controls_forbidden(),
             Some("pendingWork") => l10n.chat_data_controls_work_changed_here(),
             Some("responseRunning") => l10n.chat_data_controls_response_running(),
             Some("localWorkChanged") => l10n.chat_data_controls_local_changed_here(),
             Some("serverRefused") => l10n.chat_data_controls_refused(),
-            Some("outcomeUnknown") if importing => l10n.chat_data_controls_import_unknown(),
+            Some("outcomeUnknown") if importing => return l10n.chat_data_controls_import_unknown(),
             Some("outcomeUnknown") => l10n.chat_data_controls_unknown(),
             Some("ownerChanged") => l10n.chat_data_controls_owner_changed(),
             Some("accountUnknown") => l10n.chat_data_controls_account_unknown(),
-            Some(_) => l10n.desktop_action_failed(),
-        }
+            Some(_) => return otherwise,
+        };
+        format!("{action}: {reason}")
     }
 
     fn finish(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) {
@@ -389,9 +412,9 @@ impl DataControlsPane {
             l10n.chat_data_controls_export_action(),
             l10n.cancel(),
         );
-        let ask = present_sheet(window, spec, cx);
+        let ask = crate::views::sheet::ask_for_account(&self.stores, window, spec, cx);
         let name = format!("chat-export-{}.json", chrono::Utc::now().timestamp_millis());
-        let confirmed_for = self.account(cx);
+        let confirmed_for = self.stores.accounts.read(cx).scope_key();
         cx.spawn_in(
             window,
             async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
@@ -406,7 +429,7 @@ impl DataControlsPane {
                     return;
                 };
                 let _ = this.update_in(cx, |s, window, cx| {
-                    if s.account(cx) == confirmed_for {
+                    if !s.stores.accounts.read(cx).is_another(&confirmed_for) {
                         s.export_to(path, window, cx);
                     }
                 });
@@ -433,22 +456,39 @@ impl DataControlsPane {
                     let l10n = cx.l10n().clone();
                     let outcome = match result {
                         Ok(r) if r.failure.is_none() && r.count == 0 => Outcome {
+                            part: Part::Backup,
                             ok: true,
                             text: l10n.chat_data_controls_export_empty(),
                         },
                         Ok(r) if r.failure.is_none() => Outcome {
+                            part: Part::Backup,
                             ok: true,
                             text: l10n.chat_data_controls_export_ready(r.count),
                         },
                         Ok(r) => Outcome {
+                            part: Part::Backup,
                             ok: false,
-                            text: Self::failure_text(&r, false, &l10n),
+                            text: Self::failure_text(
+                                &r,
+                                false,
+                                &l10n.chat_data_controls_export_library(),
+                                l10n.chat_data_controls_export_failed(),
+                                &l10n,
+                            ),
                         },
                         Err(e) => {
                             log::warn!("data.export: {e}");
+                            // Without an answer the file can be there all the same.
+                            let text = if crate::stores::rpc::outcome_unknown(&e) {
+                                let export = l10n.chat_data_controls_export_action();
+                                l10n.named_action_failed(&export)
+                            } else {
+                                l10n.chat_data_controls_export_failed()
+                            };
                             Outcome {
+                                part: Part::Backup,
                                 ok: false,
-                                text: l10n.desktop_action_failed(),
+                                text,
                             }
                         }
                     };
@@ -486,7 +526,7 @@ impl DataControlsPane {
         };
         let rpc = self.rpc(cx);
         let preview = rpc.call::<methods::DataPreviewImport>(&request);
-        let confirmed_for = self.account(cx);
+        let confirmed_for = self.stores.accounts.read(cx).scope_key();
         self.busy = true;
         self.outcome = None;
         cx.notify();
@@ -507,13 +547,22 @@ impl DataControlsPane {
                                 l10n.chat_data_controls_import_action(),
                                 l10n.cancel(),
                             );
-                            Some(present_sheet(window, spec, cx))
+                            Some(crate::views::sheet::ask_for_account(
+                                &s.stores, window, spec, cx,
+                            ))
                         }
                         Ok(p) => {
                             s.busy = false;
                             s.outcome = Some(Outcome {
+                                part: Part::Backup,
                                 ok: false,
-                                text: Self::failure_text(p, true, &l10n),
+                                text: Self::failure_text(
+                                    p,
+                                    true,
+                                    &l10n.chat_data_controls_import(),
+                                    l10n.named_action_failed(&l10n.chat_data_controls_import()),
+                                    &l10n,
+                                ),
                             });
                             cx.notify();
                             None
@@ -522,8 +571,9 @@ impl DataControlsPane {
                             log::warn!("data.previewImport: {e}");
                             s.busy = false;
                             s.outcome = Some(Outcome {
+                                part: Part::Backup,
                                 ok: false,
-                                text: l10n.desktop_action_failed(),
+                                text: l10n.named_action_failed(&l10n.chat_data_controls_import()),
                             });
                             cx.notify();
                             None
@@ -535,7 +585,7 @@ impl DataControlsPane {
                 // Another account by now: nothing goes into it.
                 let same = this
                     .update(cx, |s, cx| {
-                        let same = s.account(cx) == confirmed_for;
+                        let same = !s.stores.accounts.read(cx).is_another(&confirmed_for);
                         if !confirmed || !same {
                             s.busy = false;
                             cx.notify();
@@ -558,17 +608,29 @@ impl DataControlsPane {
                                     l10n.chat_data_controls_imported_sync_note()
                                 );
                             }
-                            Outcome { ok: true, text }
+                            Outcome {
+                                part: Part::Backup,
+                                ok: true,
+                                text,
+                            }
                         }
                         Ok(r) => Outcome {
+                            part: Part::Backup,
                             ok: false,
-                            text: Self::failure_text(&r, true, &l10n),
+                            text: Self::failure_text(
+                                &r,
+                                true,
+                                &l10n.chat_data_controls_import(),
+                                l10n.named_action_failed(&l10n.chat_data_controls_import()),
+                                &l10n,
+                            ),
                         },
                         Err(e) => {
                             log::warn!("data.import: {e}");
                             Outcome {
+                                part: Part::Backup,
                                 ok: false,
-                                text: l10n.desktop_action_failed(),
+                                text: l10n.named_action_failed(&l10n.chat_data_controls_import()),
                             }
                         }
                     };
@@ -632,9 +694,8 @@ impl DataControlsPane {
                 .destructive()
             }
         };
-        let ask = present_sheet(window, spec, cx);
+        let ask = crate::views::sheet::ask_for_account(&self.stores, window, spec, cx);
         let rpc = self.rpc(cx);
-        let confirmed_for = self.account(cx);
         let stores = self.stores.clone();
         let scope = stores.accounts.read(cx).scope_key();
         cx.spawn_in(
@@ -643,19 +704,12 @@ impl DataControlsPane {
                 if !ask.await {
                     return;
                 }
-                // Confirmed for one account, never run on another.
-                let same = this
-                    .update(cx, |s, cx| {
-                        let same = s.account(cx) == confirmed_for;
-                        if same {
-                            s.busy = true;
-                            s.outcome = None;
-                            cx.notify();
-                        }
-                        same
-                    })
-                    .unwrap_or(false);
-                if !same {
+                let begun = this.update(cx, |s, cx| {
+                    s.busy = true;
+                    s.outcome = None;
+                    cx.notify();
+                });
+                if begun.is_err() {
                     return;
                 }
                 let result = match action {
@@ -683,20 +737,30 @@ impl DataControlsPane {
                 }
                 let _ = this.update_in(cx, |s, window, cx| {
                     let l10n = cx.l10n().clone();
+                    let action = match action {
+                        Bulk::Archive => l10n.chat_data_controls_archive_all(),
+                        Bulk::Unarchive => l10n.chat_data_controls_unarchive_all(),
+                        Bulk::Unshare => l10n.chat_data_controls_unshare_all(),
+                        Bulk::Delete => l10n.chat_data_controls_delete_all(),
+                    };
+                    let failed = || l10n.named_action_failed(&action);
                     let outcome = match result {
                         Ok(r) if r.failure.is_none() => Outcome {
+                            part: Part::Manage,
                             ok: true,
                             text: l10n.desktop_chats_changed(r.count),
                         },
                         Ok(r) => Outcome {
+                            part: Part::Manage,
                             ok: false,
-                            text: Self::failure_text(&r, false, &l10n),
+                            text: Self::failure_text(&r, false, &action, failed(), &l10n),
                         },
                         Err(e) => {
                             log::warn!("data: {e}");
                             Outcome {
+                                part: Part::Manage,
                                 ok: false,
-                                text: l10n.desktop_action_failed(),
+                                text: failed(),
                             }
                         }
                     };
@@ -761,6 +825,13 @@ impl Render for DataControlsPane {
             return div().child(controls::lead(l10n.chat_data_controls_no_account(), cx));
         }
         let (account, server) = self.owner(cx);
+        // What an action said, brought into view under the part it is in.
+        let said = |part: Part, cx: &App| {
+            let said = self.outcome.as_ref().filter(|o| o.part == part)?;
+            let note = forms::form_note_answered(said.text.clone(), said.ok, 0, cx);
+            // In line with the sections' own notes.
+            Some(div().px(px(12.)).child(note).into_any_element())
+        };
         let mut sections: Vec<AnyElement> = vec![
             controls::lead(l10n.chat_data_controls_stored_on(&account, &server), cx)
                 .into_any_element(),
@@ -809,6 +880,7 @@ impl Render for DataControlsPane {
                 .into_any_element(),
             );
         }
+        sections.extend(said(Part::Sync, cx));
         let mut backup = vec![];
         if summary.can_export {
             backup.push(self.action_row(
@@ -848,6 +920,7 @@ impl Render for DataControlsPane {
                 .into_any_element(),
             );
         }
+        sections.extend(said(Part::Backup, cx));
         let mut manage = vec![
             self.action_row(
                 "data-archive-all",
@@ -896,13 +969,8 @@ impl Render for DataControlsPane {
             )
             .into_any_element(),
         );
-        if let Some(shared) = self.shared_section(cx) {
-            sections.push(shared);
-        }
-        if let Some(outcome) = &self.outcome {
-            sections
-                .push(forms::form_note(outcome.text.clone(), outcome.ok, cx).into_any_element());
-        }
+        sections.extend(said(Part::Manage, cx));
+        sections.extend(self.shared_section(cx));
         div().flex().flex_col().gap(px(22.)).children(sections)
     }
 }
@@ -920,6 +988,9 @@ fn data_icon(id: &str) -> Option<IconName> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+mod refused_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1258,6 +1329,57 @@ mod tests {
         assert_eq!(*gone.borrow(), ["c1"]);
     }
 
+    /// Only Sync Now that was pressed says that it failed: the read after another action
+    /// leaves what became of that.
+    #[gpui_kit::test]
+    fn a_read_after_an_action_leaves_what_it_said(cx: &mut TestAppContext) {
+        let daemon = FakeDaemon::new();
+        daemon.once::<methods::DataSummary>(Ok(summary()));
+        daemon.on::<methods::DataSummary>(|_| {
+            Err(conduit_daemon::protocol::error("rpc.timeout", "slow"))
+        });
+        daemon.on::<methods::DataSync>(|_| {
+            Err(conduit_daemon::protocol::error("server.error", "no"))
+        });
+        let scratch = crate::temp_dir_kept_for_test();
+        let stores = cx.update(|cx| {
+            crate::views::test_globals(cx);
+            Stores::for_test(daemon.rpc(), &scratch, cx)
+        });
+        let (view, vcx) =
+            cx.add_window_view(move |window, cx| DataControlsPane::new(stores, window, cx));
+        vcx.run_until_parked();
+        let said = |vcx: &mut gpui_kit::VisualTestContext| {
+            vcx.run_until_parked();
+            view.read_with(vcx, |p, _| p.outcome.as_ref().map(|o| o.text.clone()))
+        };
+        for (code, text) in [
+            (
+                "server.error",
+                "Nothing was saved. The export was interrupted or incomplete.",
+            ),
+            ("rpc.timeout", "“Export” didn't work. Try again."),
+        ] {
+            daemon.once::<methods::DataExport>(Err(conduit_daemon::protocol::error(code, "no")));
+            view.update_in(vcx, |p, window, cx| {
+                p.export_to("export.json".into(), window, cx)
+            });
+            assert_eq!(said(vcx).as_deref(), Some(text));
+        }
+        let outcome = Outcome {
+            part: Part::Backup,
+            ok: true,
+            text: "Exported.".into(),
+        };
+        view.update_in(vcx, |p, window, cx| p.finish(outcome, window, cx));
+        assert_eq!(said(vcx).as_deref(), Some("Exported."));
+        view.update_in(vcx, |p, window, cx| p.sync(window, cx));
+        assert_eq!(
+            said(vcx).as_deref(),
+            Some("“Sync Now” didn't work. Try again.")
+        );
+    }
+
     #[gpui_kit::test]
     fn delete_all_confirmed_for_one_account_never_runs_on_another(cx: &mut TestAppContext) {
         let daemon = FakeDaemon::new();
@@ -1305,5 +1427,47 @@ mod tests {
         view.update_in(vcx, |p, window, cx| p.bulk(Bulk::Delete, window, cx));
         vcx.run_until_parked();
         assert_eq!(daemon.calls::<methods::DataDeleteAll>().len(), 1);
+    }
+
+    /// The question before all chats are archived or deleted, or a file is read in,
+    /// is one account's, of LibreChat's too.
+    #[gpui_kit::test]
+    fn all_chats_are_asked_about_for_one_account(cx: &mut TestAppContext) {
+        use crate::stores::accounts::tests::{other, two};
+        use crate::views::sheet::bench::{bench, libre_chat, wrongly_asked};
+        let mut wrong = vec![];
+        for what in ["archive", "delete", "import"] {
+            for (first, next) in [
+                (two(), None),
+                (two(), Some(other())),
+                (libre_chat("l"), None),
+                (libre_chat("l"), Some(libre_chat("m"))),
+            ] {
+                let (daemon, stores, vcx) = bench(cx);
+                daemon.returns::<methods::DataSummary>(summary());
+                daemon.on::<methods::DataPreviewImport>(|_| {
+                    Ok(serde_json::json!({"count": 2, "messages": 5}))
+                });
+                stores.accounts.update(vcx, |a, cx| a.adopt(first, cx));
+                let s = stores.clone();
+                let pane =
+                    vcx.update(|window, cx| cx.new(|cx| DataControlsPane::new(s, window, cx)));
+                vcx.run_until_parked();
+                let sent = || {
+                    daemon.calls::<methods::DataArchiveAll>().len()
+                        + daemon.calls::<methods::DataDeleteAll>().len()
+                        + daemon.calls::<methods::DataImport>().len()
+                };
+                let found = wrongly_asked(&stores, next, sent, vcx, |vcx| {
+                    pane.update_in(vcx, |p, window, cx| match what {
+                        "archive" => p.bulk(Bulk::Archive, window, cx),
+                        "delete" => p.bulk(Bulk::Delete, window, cx),
+                        _ => p.import_from("/tmp/chats.json".into(), window, cx),
+                    })
+                });
+                wrong.extend(found.map(|w| format!("{what}, {w}")));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

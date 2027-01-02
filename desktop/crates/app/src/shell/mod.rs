@@ -23,6 +23,8 @@ pub mod deep_link;
 #[cfg(target_os = "macos")]
 pub mod grab;
 #[cfg(target_os = "macos")]
+pub mod hold_key;
+#[cfg(target_os = "macos")]
 pub mod hotkey;
 pub mod location;
 pub mod logger;
@@ -48,8 +50,11 @@ pub mod speech_engine;
 pub mod sso;
 pub mod system_look;
 #[cfg(target_os = "macos")]
+pub mod terminate;
+#[cfg(target_os = "macos")]
 pub mod tray;
 #[cfg(target_os = "macos")]
 pub mod updater;
+pub mod web_gate;
 pub mod web_media;
 pub mod widget;

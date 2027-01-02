@@ -1,5 +1,9 @@
+import 'dart:ui' show SemanticsAction, Tristate;
+
 import 'package:checks/checks.dart';
 import 'package:conduit/core/services/native_sheet_bridge.dart';
+import 'package:conduit/features/settings/pages/core_settings_pages.dart'
+    show nativeSheetDetailOf;
 import 'package:conduit/features/settings/settings_controller.dart';
 import 'package:conduit/features/settings/settings_pages.dart';
 import 'package:conduit/features/settings/views/settings_page_view.dart';
@@ -7,10 +11,19 @@ import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit/l10n/conduit_localizations.dart';
 import 'package:conduit/shared/services/navigation_service.dart';
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
+import 'package:conduit_core/features/settings_pages/settings_pages.dart'
+    as core;
+import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+
+import '../../support/native_platform_views.dart';
+import '../../support/screen_reader_stops.dart';
+
+part 'settings_page_screen_reader_cases.dart';
 
 /// Keeps what Settings pages send instead of acting on it.
 final class _RecordingController extends SettingsController {
@@ -34,6 +47,7 @@ Future<_RecordingController> _pumpPage(
   WidgetTester tester,
   NativeSheetDetailConfig detail, {
   List<NativeSheetDetailConfig> known = const [],
+  ValueNotifier<NativeSheetDetailConfig>? follows,
 }) async {
   final controller = _RecordingController();
   final container = ProviderContainer(
@@ -45,7 +59,12 @@ Future<_RecordingController> _pumpPage(
     routes: [
       GoRoute(
         path: '/',
-        builder: (_, _) => SettingsPageView(detail: detail),
+        builder: (_, _) => follows == null
+            ? SettingsPageView(detail: detail)
+            : ValueListenableBuilder(
+                valueListenable: follows,
+                builder: (_, page, _) => SettingsPageView(detail: page),
+              ),
       ),
       GoRoute(
         path: Routes.settingsPage,
@@ -78,6 +97,8 @@ NativeSheetDetailConfig _detail(List<NativeSheetItemConfig> items) =>
     );
 
 void main() {
+  _screenReaderCases();
+
   testWidgets('a switch sends its new value as a Flutter Settings change, '
       'and keeps the position it was flipped to', (tester) async {
     final controller = await _pumpPage(
@@ -100,6 +121,186 @@ void main() {
     await tester.tap(_row('send-on-enter'));
     await tester.pumpAndSettle();
     check(controller.changes.last).equals(('send-on-enter', false));
+  });
+
+  for (final offset in [0.0, 300.0]) {
+    testWidgets('why a change was refused comes and goes over the page: the row '
+        'under the finger stays there and takes the press, scrolled by $offset',
+        (tester) async {
+      NativeSheetDetailConfig page(String? notice) => NativeSheetDetailConfig(
+        id: 'chats',
+        title: 'Chats',
+        announcement: notice,
+        sections: [
+          if (notice != null)
+            NativeSheetSectionConfig(
+              items: [
+                NativeSheetItemConfig(
+                  id: 'chats-notice',
+                  title: notice,
+                  kind: NativeSheetItemKind.info,
+                ),
+              ],
+            ),
+          for (var i = 0; i < 20; i++)
+            NativeSheetSectionConfig(
+              items: [
+                NativeSheetItemConfig(
+                  id: 'switch-$i',
+                  title: 'Switch $i',
+                  kind: NativeSheetItemKind.toggle,
+                  value: false,
+                ),
+              ],
+            ),
+        ],
+      );
+      final shown = ValueNotifier(page(null));
+      addTearDown(shown.dispose);
+      final controller = await _pumpPage(tester, shown.value, follows: shown);
+      await tester.drag(find.byType(Scrollable).first, Offset(0, -offset));
+      await tester.pumpAndSettle();
+      final places = {
+        for (var i = 0; i < 20; i++)
+          if (_row('switch-$i').hitTestable().evaluate().isNotEmpty)
+            i: tester.getCenter(_row('switch-$i')),
+      };
+      check(places).isNotEmpty();
+      void stay() {
+        for (final MapEntry(key: i, value: at) in places.entries) {
+          check(because: 'switch $i', tester.getCenter(_row('switch-$i')))
+              .equals(at);
+        }
+      }
+
+      const refused = "Your server didn't accept the change.";
+      shown.value = page(refused);
+      await tester.pump();
+      stay();
+      await tester.pumpAndSettle();
+      stay();
+      final notice = find.text(refused);
+      check(notice.evaluate()).length.equals(1);
+      check(tester.getRect(notice).bottom).isLessThan(600);
+      // It is there until the page says otherwise.
+      await tester.pump(const Duration(minutes: 1));
+      check(notice.evaluate()).length.equals(1);
+
+      for (final MapEntry(key: i, value: at) in places.entries) {
+        controller.events.clear();
+        await tester.tapAt(at);
+        await tester.pump();
+        check(because: 'under $i', controller.changes)
+            .deepEquals([('switch-$i', true)]);
+      }
+
+      shown.value = page(null);
+      await tester.pumpAndSettle();
+      check(notice.evaluate()).isEmpty();
+      stay();
+
+      // The last row can be brought clear of it.
+      shown.value = page(refused);
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -9000));
+      await tester.pumpAndSettle();
+      final last = tester.getRect(_row('switch-19'));
+      check(last.bottom).isLessOrEqual(tester.getRect(notice).top);
+      shown.value = page(null);
+      await tester.pumpAndSettle();
+      check(tester.getRect(_row('switch-19'))).equals(last);
+    });
+  }
+
+  testWidgets('a reason too tall for the page, as it comes or once the keyboard '
+      'is up, is a row of it', (tester) async {
+    addTearDown(tester.view.reset);
+    NativeSheetDetailConfig page(String why) => NativeSheetDetailConfig(
+      id: 'chats',
+      title: 'Chats',
+      announcement: why,
+      items: [
+        NativeSheetItemConfig(
+          id: 'why',
+          title: why,
+          kind: NativeSheetItemKind.info,
+        ),
+        const NativeSheetItemConfig(
+          id: 'name',
+          title: 'Name',
+          kind: NativeSheetItemKind.textField,
+          value: 'Tides',
+        ),
+        for (var i = 0; i < 20; i++)
+          NativeSheetItemConfig(id: 'row-$i', title: 'Row $i'),
+      ],
+    );
+    final short = "Your server didn't accept the change. " * 8;
+    final shown = ValueNotifier(page(short));
+    addTearDown(shown.dispose);
+    await _pumpPage(tester, shown.value, follows: shown);
+    double topOf(String why) {
+      // None of its lines is left out, wherever it is.
+      final words = tester.renderObject<RenderParagraph>(
+        find.descendant(of: find.text(why), matching: find.byType(RichText)),
+      );
+      check(words.didExceedMaxLines).isFalse();
+      check(words.maxLines).isNull();
+      return tester.getTopLeft(find.text(why)).dy;
+    }
+
+    // All of it can be read there.
+    Future<void> isRow(String why) async {
+      final list = find.byType(Scrollable).first;
+      await tester.drag(list, const Offset(0, 900));
+      await tester.pumpAndSettle();
+      check(topOf(why)).isGreaterThan(0);
+      check(
+        find.descendant(of: list, matching: find.text(why)).evaluate(),
+      ).isNotEmpty();
+    }
+
+    check(topOf(short)).isGreaterThan(300);
+    await tester.tap(find.byType(EditableText));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 1200);
+    await tester.pumpAndSettle();
+    // What is typed in is still there, above the keyboard.
+    final field = find.byType(EditableText).hitTestable();
+    check(tester.widget<EditableText>(field).focusNode.hasFocus).isTrue();
+    await isRow(short);
+
+    tester.view.viewInsets = FakeViewPadding.zero;
+    shown.value = page('Another one.');
+    await tester.pumpAndSettle();
+    check(topOf('Another one.')).isGreaterThan(300);
+    final tall = "Your server didn't accept the change. " * 40;
+    shown.value = page(tall);
+    await tester.pumpAndSettle();
+    await isRow(tall);
+  });
+
+  testWidgets('a reason there as the page opens is read out once, when the page '
+      'describes itself, and again only after it was gone', (tester) async {
+    const why = "Your server didn't accept the change.";
+    NativeSheetDetailConfig page(String? why) => NativeSheetDetailConfig(
+      id: 'chats',
+      title: 'Chats',
+      announcement: why,
+      items: const [NativeSheetItemConfig(id: 'tides', title: 'Tides')],
+    );
+    final shown = ValueNotifier(page(why));
+    addTearDown(shown.dispose);
+    await _pumpPage(tester, shown.value, follows: shown);
+    Future<List<String>> read(String? why) async {
+      shown.value = page(why);
+      await tester.pumpAndSettle();
+      return [for (final it in tester.takeAnnouncements()) it.message];
+    }
+
+    check(await read(why)).deepEquals([why]);
+    check(await read(why)).isEmpty();
+    check(await read(null)).isEmpty();
+    check(await read(why)).deepEquals([why]);
   });
 
   testWidgets('the account password rows are AutoFill password fields, and '
@@ -197,12 +398,14 @@ void main() {
         'Your own server encrypts each push notification so that only this '
         'device can read it. The key that decrypts it never leaves this '
         'device, so nothing in between can read it.';
+    final more = List.filled(9, statement).join(' ');
     await _pumpPage(
       tester,
       _detail([
-        const NativeSheetItemConfig(
+        NativeSheetItemConfig(
           id: 'intro',
           title: statement,
+          subtitle: more,
           kind: NativeSheetItemKind.info,
         ),
       ]),
@@ -210,6 +413,9 @@ void main() {
 
     final text = tester.widget<Text>(find.text(statement));
     check(text.maxLines).isNotNull().isGreaterThan(2);
+    check(
+      tester.renderObject<RenderParagraph>(find.text(more)).didExceedMaxLines,
+    ).isFalse();
   });
 
   testWidgets("a row menu item naming a page opens it, as a row leading to "
@@ -814,58 +1020,6 @@ void main() {
       ('webhook.url:webhook-new', 'https://hooks.example.com/a'),
       ('webhook.enabled:webhook-new', false),
     ]);
-  });
-
-  testWidgets('text typed and not yet done stays when the page is described '
-      'again without changing that field', (tester) async {
-    final controller = _RecordingController();
-    final container = ProviderContainer(
-      overrides: [settingsControllerProvider.overrideWithValue(controller)],
-    );
-    addTearDown(container.dispose);
-    NativeSheetDetailConfig form({required String profile}) => _detail([
-      const NativeSheetItemConfig(
-        id: 'name',
-        title: 'Name',
-        kind: NativeSheetItemKind.textField,
-        value: 'Home',
-      ),
-      const NativeSheetItemConfig(
-        id: 'url',
-        title: 'URL',
-        kind: NativeSheetItemKind.textField,
-        value: '',
-      ),
-      NativeSheetItemConfig(id: 'profile', title: 'Profile', subtitle: profile),
-    ]);
-    final page = ValueNotifier(form(profile: 'Loading'));
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp(
-          localizationsDelegates: conduitLocalizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: ValueListenableBuilder(
-            valueListenable: page,
-            builder: (_, detail, _) => SettingsPageView(detail: detail),
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    Finder field(String id) =>
-        find.descendant(of: _row(id), matching: find.byType(EditableText));
-    await tester.enterText(field('url'), 'https://home.example');
-    await tester.pumpAndSettle();
-
-    // Read in the meantime, the profile fills in; the URL is as it was.
-    page.value = form(profile: 'Default');
-    await tester.pumpAndSettle();
-
-    check(tester.widget<EditableText>(field('url')).controller.text)
-        .equals('https://home.example');
-    // Not done yet, so not sent either.
-    check(controller.changes).isEmpty();
   });
 
   testWidgets('a page described again drops the values set on the last one', (

@@ -6,6 +6,8 @@ import 'package:conduit_core/models/chat_message.dart';
 import 'package:conduit_core/database/mappers/chat_blob_mapper.dart';
 import 'package:conduit_core/features/librechat/models/librechat_message.dart';
 import 'package:conduit_core/features/librechat/models/librechat_model.dart';
+import 'package:conduit_core/features/librechat/models/librechat_transport.dart';
+import 'package:conduit_core/features/librechat/services/librechat_sign_in_wait.dart';
 
 /// The key LibreChat's own record sits under, in a stored message payload
 /// and in a stored chat blob.
@@ -124,11 +126,16 @@ abstract final class LibreChatMessageMapper {
           : null,
       'childrenIds': childrenIds,
       'role': isUser ? 'user' : 'assistant',
-      'content': plainText(message, citations: citations),
+      // A failed reply's text is its error, which has its own place.
+      'content': error != null && !isUser && parts.isEmpty
+          ? ''
+          : plainText(message, citations: citations),
       'timestamp': _epochSeconds(message.createdAt) ?? 0,
       if (!isUser) 'model': message.model ?? message.endpoint ?? 'librechat',
       if (!isUser && message.sender != null) 'modelName': message.sender,
       if (!isUser) 'done': true,
+      if (!isUser && message.isUnfinished)
+        'metadata': const {kLibreChatUnfinishedReplyKey: true},
     };
     final files = _files(message);
     if (files.isNotEmpty) payload['files'] = files;
@@ -168,11 +175,13 @@ abstract final class LibreChatMessageMapper {
 
   /// Open WebUI output items for a reply's [parts]. [inProgress] marks the
   /// last reasoning, and every tool call still without a result, as still
-  /// running; in a reply that has ended, such a call stopped unfinished.
+  /// running; in a reply that has ended, such a call stopped unfinished. One that waits
+  /// for a sign-in is headed by [signInWords] while it runs ([libreChatSignInServer]).
   static List<Map<String, dynamic>> outputItems(
     List<Map<String, dynamic>> parts, {
     bool inProgress = false,
     LibreChatCitations? citations,
+    String Function(String server)? signInWords,
   }) {
     final cite = citations ?? LibreChatCitations.none();
     final items = <Map<String, dynamic>>[];
@@ -182,7 +191,11 @@ abstract final class LibreChatMessageMapper {
       final isLast = index == parts.length - 1;
       switch (part['type']) {
         case 'text':
-          final text = cite.rewrite(partText(part['text']));
+          var written = partText(part['text']);
+          if (inProgress && isLast) {
+            written = LibreChatCitations.withoutOpenAnchor(written);
+          }
+          final text = cite.rewrite(written);
           if (text.trim().isEmpty) continue;
           items.add({
             'type': 'message',
@@ -218,7 +231,14 @@ abstract final class LibreChatMessageMapper {
             // each call keeps its own result.
             var id = _callId(map);
             if (!usedIds.add(id)) usedIds.add(id = '$id#$index');
-            items.addAll(_toolCallItems(map, id: id, running: inProgress));
+            items.addAll(
+              _toolCallItems(
+                map,
+                id: id,
+                running: inProgress,
+                signInWords: signInWords,
+              ),
+            );
           }
       }
     }
@@ -244,6 +264,7 @@ abstract final class LibreChatMessageMapper {
     Map<String, dynamic> call, {
     required String id,
     required bool running,
+    String Function(String server)? signInWords,
   }) {
     final unfinished = running ? 'in_progress' : 'incomplete';
     final type = call['type'];
@@ -298,6 +319,9 @@ abstract final class LibreChatMessageMapper {
       ];
     }
     final awaitingApproval = !done && call['approval'] is Map;
+    final signIn = running && !awaitingApproval
+        ? libreChatSignInServer(call)
+        : null;
     return [
       {
         'type': 'function_call',
@@ -313,6 +337,8 @@ abstract final class LibreChatMessageMapper {
             : awaitingApproval
             ? 'pending'
             : unfinished,
+        if (signIn != null && signInWords != null)
+          'display_labels': {'running': signInWords(signIn)},
       },
       if (done)
         {
@@ -392,8 +418,38 @@ abstract final class LibreChatMessageMapper {
   /// the session (LibreChat serves `/images/` by cookie). A file named only
   /// by its `file_id` (an Assistants thread's upload) keeps that id and no
   /// URL, so it is remembered until something can load it.
-  static List<Map<String, dynamic>> _files(LibreChatMessage message) {
-    final files = <Map<String, dynamic>>[];
+  static List<Map<String, dynamic>> _files(LibreChatMessage message) =>
+      _described(
+        files: message.files,
+        attachments: message.attachments,
+        parts: message.content,
+      );
+
+  /// The same of a reply that is being written: those it had [saved], and then what
+  /// its tools made since, [attachments], and the pictures in its [parts]. Null for
+  /// none.
+  static List<Map<String, dynamic>>? filesMade(
+    List<Map<String, dynamic>> saved, {
+    required List<Map<String, dynamic>> attachments,
+    required List<Map<String, dynamic>> parts,
+  }) {
+    String nameOf(Map<String, dynamic> file) =>
+        '${file['libreChatFileId'] ?? file['url']}';
+    final had = {for (final file in saved) nameOf(file)};
+    final files = [
+      ...saved,
+      for (final file in _described(attachments: attachments, parts: parts))
+        if (!had.contains(nameOf(file))) file,
+    ];
+    return files.isEmpty ? null : files;
+  }
+
+  static List<Map<String, dynamic>> _described({
+    List<Map<String, dynamic>> files = const <Map<String, dynamic>>[],
+    required List<Map<String, dynamic>> attachments,
+    required List<Map<String, dynamic>> parts,
+  }) {
+    final described = <Map<String, dynamic>>[];
     void add(Map<String, dynamic> file) {
       final path = file['filepath'] ?? file['url'];
       final hasPath = path is String && path.isNotEmpty;
@@ -404,7 +460,7 @@ abstract final class LibreChatMessageMapper {
           (type is String && type.startsWith('image/')) ||
           file['width'] is num ||
           file['height'] is num;
-      files.add({
+      described.add({
         'type': isImage ? 'image' : 'file',
         'url': ?(hasPath ? path : null),
         'name': ?file['filename'],
@@ -414,13 +470,13 @@ abstract final class LibreChatMessageMapper {
       });
     }
 
-    message.files.forEach(add);
-    for (final attachment in message.attachments) {
+    files.forEach(add);
+    for (final attachment in attachments) {
       final type = attachment['type'];
       if (type == 'web_search' || type == 'file_search') continue;
       add(attachment);
     }
-    for (final part in message.content) {
+    for (final part in parts) {
       if (part['type'] == 'image_file' && part['image_file'] is Map) {
         add(Map<String, dynamic>.from(part['image_file'] as Map));
       } else if (part['type'] == 'image_url') {
@@ -431,7 +487,7 @@ abstract final class LibreChatMessageMapper {
         }
       }
     }
-    return files;
+    return described;
   }
 
   static Object? _tryDecode(Object? value) {
@@ -455,15 +511,23 @@ abstract final class LibreChatMessageMapper {
 /// (or the same escape written out literally), grouped and highlighted by
 /// further markers. See LibreChat's `client/src/utils/citations.ts`.
 final class LibreChatCitations {
-  LibreChatCitations._(this._byTurn);
+  LibreChatCitations._(this._byTurn, [List<String> known = const []]) {
+    for (final (index, id) in known.indexed) {
+      _numbers[id] = index + 1;
+    }
+    _known = known.length;
+  }
 
   /// Citations of a reply without search results: markers are removed.
-  LibreChatCitations.none() : _byTurn = const {};
+  LibreChatCitations.none() : this._(const {});
 
-  /// Reads the turns of the web and file search [attachments].
+  /// Reads the turns of the web and file search [attachments]. The sources a
+  /// saved copy of the reply cites, by the ids it gave them ([known]), keep their
+  /// numbers, though the attachments they came from are not told again.
   factory LibreChatCitations.fromAttachments(
-    List<Map<String, dynamic>> attachments,
-  ) {
+    List<Map<String, dynamic>> attachments, {
+    List<String> known = const [],
+  }) {
     final byTurn = <int, Map<String, dynamic>>{};
     var fileTurn = 0;
     for (final attachment in attachments) {
@@ -492,14 +556,15 @@ final class LibreChatCitations {
         };
       }
     }
-    return LibreChatCitations._(byTurn);
+    return LibreChatCitations._(byTurn, known);
   }
 
   final Map<int, Map<String, dynamic>> _byTurn;
   final List<Map<String, dynamic>> _sources = <Map<String, dynamic>>[];
   final Map<String, int> _numbers = <String, int>{};
+  late final int _known;
 
-  /// The sources cited so far by [rewrite], in citation order.
+  /// The sources cited so far by [rewrite], in citation order, after the known.
   List<Map<String, dynamic>> get sources => List.unmodifiable(_sources);
 
   static final RegExp _anchor = RegExp(
@@ -519,6 +584,12 @@ final class LibreChatCitations {
     'video': 'videos',
   };
 
+  static final RegExp _openAnchor = RegExp(r'(?:(?:\\ue202|\ue202)\w*|\\(?:u(?:e(?:20?)?)?)?)$');
+
+  /// [text] without an anchor at its very end, which may still be written.
+  static String withoutOpenAnchor(String text) =>
+      text.replaceFirst(_openAnchor, '');
+
   /// [text] with every citation anchor that names a known source turned
   /// into `[n]`, and every other citation marker removed.
   String rewrite(String text) {
@@ -531,27 +602,27 @@ final class LibreChatCitations {
       final index = int.parse(match.group(3)!);
       // LibreChat reads `ref` and `file` from one list, so a `ref` in a
       // turn without web references can only mean one of its files.
-      if (kind == 'references' && _byTurn[turn]?['references'] is! List) {
+      if (kind == 'references' &&
+          _byTurn[turn]?[kind] is! List &&
+          !_numbers.containsKey('$turn/$kind/$index')) {
         kind = _fileSources;
       }
+      final key = '$turn/$kind/$index';
+      if (_numbers[key] case final known?) return ' [$known]';
       final list = _byTurn[turn]?[kind];
       if (list is! List || index >= list.length || list[index] is! Map) {
         return '';
       }
-      final key = '$turn/$kind/$index';
-      final number = _numbers[key] ??= () {
-        final source = list[index] as Map;
-        final link = source['link'] ?? source['imageUrl'] ?? '';
-        _sources.add({
-          'id': key,
-          'title': source['title'] ?? source['attribution'] ?? link,
-          'url': link,
-          if (source['snippet'] is String) 'snippet': source['snippet'],
-          'type': kind == _fileSources ? 'file' : 'web',
-        });
-        return _sources.length;
-      }();
-      return ' [$number]';
+      final source = list[index] as Map;
+      final link = source['link'] ?? source['imageUrl'] ?? '';
+      _sources.add({
+        'id': key,
+        'title': source['title'] ?? source['attribution'] ?? link,
+        'url': link,
+        if (source['snippet'] is String) 'snippet': source['snippet'],
+        'type': kind == _fileSources ? 'file' : 'web',
+      });
+      return ' [${_numbers[key] = _known + _sources.length}]';
     });
     return replaced.replaceAll(_markers, '');
   }

@@ -1,5 +1,6 @@
-import 'dart:ui' show PlatformDispatcher, Offset, Rect;
+import 'dart:async';
 
+import 'package:conduit/features/settings/pages/workspace_editor_switch.dart';
 import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
 import 'package:conduit_core/features/workspace/models/workspace_capabilities.dart';
@@ -27,7 +28,9 @@ import '../settings_controller.dart';
 import '../settings_page_module.dart';
 import '../settings_pages.dart';
 import 'workspace_access_settings_pages.dart';
+import 'workspace_item_delete.dart';
 import 'workspace_page_ids.dart';
+import 'workspace_share_origin.dart';
 import 'workspace_settings_pages.dart'
     show workspaceExportControllerProvider, workspaceSectionCapabilities;
 
@@ -87,6 +90,7 @@ final class WorkspaceToolEditor {
 
   bool dirty = false;
   bool busy = false;
+  final active = WorkspaceEditorSwitch();
   String? notice;
   bool noticeIsError = true;
   bool shownEdited = false;
@@ -241,14 +245,15 @@ NativeSheetDetailConfig buildWorkspaceToolPage(
   final version = manifest['version']?.toString();
   final requiredVersion = manifest['required_open_webui_version']?.toString();
   final funding = manifest['funding_url']?.toString();
+  final turning = editor.active.isTurning;
   return NativeSheetDetailConfig(
     id: pageId,
     title: title,
-    confirmActionId: readOnly ? null : _toolRow('save', key),
+    confirmActionId: readOnly || turning ? null : _toolRow('save', key),
     confirmActionLabel: editor.isCreate ? l10n.workspaceCreate : l10n.save,
     discardPrompt: readOnly ? null : nativeDiscardPrompt(l10n),
     edited: editor.dirty,
-    busy: editor.busy,
+    busy: editor.busy && !turning,
     announcement: editor.notice,
     sections: [
       if (editor.notice != null)
@@ -321,12 +326,14 @@ NativeSheetDetailConfig buildWorkspaceToolPage(
         items: [
           NativeSheetItemConfig(
             id: '$workspaceToolCodePagePrefix$key',
+            disabled: editor.busy,
             title: l10n.workspaceToolContent,
             sfSymbol: 'chevron.left.forwardslash.chevron.right',
           ),
           if (editor.isCreate && isAdmin)
             NativeSheetItemConfig(
               id: '$workspaceToolUrlPagePrefix$key',
+              disabled: editor.busy,
               title: l10n.workspaceToolImportUrl,
               sfSymbol: 'link',
             ),
@@ -382,6 +389,7 @@ NativeSheetDetailConfig buildWorkspaceToolPage(
         items: [
           NativeSheetItemConfig(
             id: workspaceAccessPageId(WorkspaceSection.tools, key),
+            disabled: editor.busy,
             title: l10n.workspaceToolManageAccess,
             subtitle: workspaceAccessSummary(l10n, editor.grants),
             sfSymbol: 'person.2',
@@ -389,6 +397,7 @@ NativeSheetDetailConfig buildWorkspaceToolPage(
           if (canWrite)
             NativeSheetItemConfig(
               id: '$workspaceToolValvesPagePrefix$key',
+              disabled: editor.busy,
               title: l10n.workspaceToolValves,
               sfSymbol: 'slider.horizontal.3',
             ),
@@ -408,14 +417,12 @@ NativeSheetDetailConfig buildWorkspaceToolPage(
                 disabled: editor.busy,
               ),
             if (canWrite && summary.isActive != null)
-              NativeSheetItemConfig(
-                id: _toolRow('active', key),
-                title: summary.isActive!
-                    ? l10n.workspaceToolDeactivate
-                    : l10n.workspaceToolActivate,
-                sfSymbol: summary.isActive! ? 'pause.circle' : 'play.circle',
-                showsDisclosure: false,
-                disabled: editor.busy,
+              editor.active.row(
+                _toolRow('active', key),
+                said: summary.isActive!,
+                activate: l10n.workspaceToolActivate,
+                deactivate: l10n.workspaceToolDeactivate,
+                busy: editor.busy,
               ),
             if (canExport)
               NativeSheetItemConfig(
@@ -1015,37 +1022,31 @@ class WorkspaceToolSettingsPages extends SettingsPageModule {
       return true;
     }
     if (!editor.ready) return true;
+    // Each text is drawn: several handed over at once wait their turn, and the
+    // page drawn for one still says of the others what it said before.
     switch (field) {
       case 'name' when value is String && !editor.readOnly && !editor.busy:
-        final wasDirty = editor.dirty;
         editor
           ..name = value
           ..dirty = true;
         // A new tool's id follows its name until it is typed.
         if (editor.isCreate && !editor.idTyped) {
           editor.id = WorkspaceToolContent.nameToId(value);
-          await _applyEditor(l10n, editor, withPages: false);
-        } else if (!wasDirty) {
-          await _applyEditor(l10n, editor, withPages: false);
         }
+        await _applyEditor(l10n, editor, withPages: false);
       case 'id' when value is String && editor.isCreate && !editor.busy:
-        final wasError = editor.idError;
-        final wasDirty = editor.dirty;
         editor
           ..id = value
           ..idTyped = true
           ..idError = false
           ..dirty = true;
-        if (wasError || !wasDirty) {
-          await _applyEditor(l10n, editor, withPages: false);
-        }
+        await _applyEditor(l10n, editor, withPages: false);
       case 'description'
           when value is String && !editor.readOnly && !editor.busy:
-        final wasDirty = editor.dirty;
         editor
           ..description = value
           ..dirty = true;
-        if (!wasDirty) await _applyEditor(l10n, editor, withPages: false);
+        await _applyEditor(l10n, editor, withPages: false);
       case 'content' when value is String && !editor.readOnly && !editor.busy:
         if (value == editor.content) return true;
         editor
@@ -1059,7 +1060,8 @@ class WorkspaceToolSettingsPages extends SettingsPageModule {
       case 'clone':
         await _clone(l10n, editor);
       case 'active':
-        await _toggleActive(l10n, editor);
+        // Not awaited: Settings hands over the next press once this is done.
+        unawaited(_toggleActive(l10n, editor));
       case 'export':
         await _exportOne(l10n, editor);
       case 'delete':
@@ -1344,35 +1346,28 @@ class WorkspaceToolSettingsPages extends SettingsPageModule {
   ) async {
     final summary = editor.summary;
     if (summary == null || editor.readOnly || summary.isActive == null) return;
+    Future<void> draw() => _applyEditor(l10n, editor, withPages: false);
+    final mine = _current(editor);
+    final again = editor.active.pressedAgain(_notifier, summary.id, mine, draw);
+    if (again || editor.busy) return;
     // Switching reads the tool again, which would drop what was changed.
     if (editor.dirty) {
       _say(editor, l10n.workspaceToolToggleSaveFirst);
       await _applyEditor(l10n, editor, withPages: false);
       return;
     }
-    WorkspaceToolSummary? toggled;
+    editor.active.begin(!summary.isActive!);
     final ok = await _operate(
       l10n,
       editor,
-      () async => toggled = await _notifier.toggle(summary.id),
+      () => editor.active.ask(
+        _notifier,
+        summary.id,
+        // The answer leaves out the source and what the account may do.
+        (toggled) => editor.summary = summary.turned(toggled.isActive ?? true),
+      ),
     );
     if (!ok) return;
-    // The toggle answers less than the whole tool (no source, no write
-    // access): only whether it is on is taken from it.
-    editor.summary = WorkspaceToolSummary(
-      id: summary.id,
-      name: summary.name,
-      userId: summary.userId,
-      content: summary.content,
-      specs: summary.specs,
-      meta: summary.meta,
-      accessGrants: summary.accessGrants,
-      writeAccess: summary.writeAccess,
-      isActive: toggled?.isActive ?? !summary.isActive!,
-      owner: summary.owner,
-      createdAt: summary.createdAt,
-      updatedAt: summary.updatedAt,
-    );
     _say(editor, l10n.workspaceToolSaved, error: false);
     await _applyEditor(l10n, editor, withPages: false);
   }
@@ -1383,23 +1378,22 @@ class WorkspaceToolSettingsPages extends SettingsPageModule {
   ) async {
     final summary = editor.summary;
     if (summary == null || editor.readOnly) return;
-    final ok = await _operate(l10n, editor, () => _notifier.delete(summary.id));
-    if (!ok) return;
+    if (editor.busy) return;
+    if (!_current(editor)) {
+      return _sessionEnded(l10n, editor, notSaved: true);
+    }
+    final session = editor.session!;
+    final deletion = _notifier.delete(summary.id);
     _editors.remove(editor.key);
     _access.forget(editor.key);
-    await _surface.closeDetail('$workspaceToolPagePrefix${editor.key}');
-  }
-
-  /// Where the share sheet opens from: the middle of the screen, as iPad
-  /// asks for an origin.
-  Rect? _shareOrigin() {
-    final view = PlatformDispatcher.instance.views.firstOrNull;
-    if (view == null) return null;
-    final size = view.physicalSize / view.devicePixelRatio;
-    return Rect.fromCenter(
-      center: size.center(Offset.zero),
-      width: 1,
-      height: 1,
+    await closeDeletedItem(
+      _surface,
+      l10n,
+      pageId: '$workspaceToolPagePrefix${editor.key}',
+      name: summary.name,
+      id: summary.id,
+      deletion: deletion,
+      stillIn: () => session.isCurrent(_ref),
     );
   }
 
@@ -1427,7 +1421,7 @@ class WorkspaceToolSettingsPages extends SettingsPageModule {
           .shareJson(
             filename: 'tool-${summary.id}',
             data: [data],
-            sharePositionOrigin: _shareOrigin(),
+            sharePositionOrigin: workspaceShareOrigin(),
           );
     } catch (error, stackTrace) {
       DebugLogger.error(

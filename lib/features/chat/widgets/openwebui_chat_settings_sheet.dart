@@ -16,12 +16,15 @@ import '../../../core/services/haptic_service.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../shared/theme/theme_extensions.dart';
 import '../../../shared/utils/ui_utils.dart';
+import '../../../shared/widgets/closes_for_chat.dart';
 import '../../../shared/widgets/conduit_components.dart';
 import '../../../shared/widgets/discard_changes.dart';
 import '../../../shared/widgets/modal_safe_area.dart';
 import '../../../shared/widgets/platform_ui/platform_ui.dart';
 import '../../../shared/widgets/sheet_handle.dart';
+import '../../../shared/widgets/sheet_column.dart';
 import '../../../shared/widgets/themed_sheets.dart';
+import '../../../shared/utils/setting_saved.dart';
 
 /// Opens what the chat overflow's "Chat settings" entry stands for: the editor
 /// when it is available, otherwise the read-only summary of what applies.
@@ -35,11 +38,13 @@ Future<void> showOpenWebUiChatSettings(BuildContext context, WidgetRef ref) {
     case OpenWebUiChatSettingsMenuEntry.editor:
       return ThemedSheets.showCustom<void>(
         context: context,
+        routeSettings: const ClosesForChat(),
         builder: (_) => const OpenWebUiChatSettingsSheet(),
       );
     case OpenWebUiChatSettingsMenuEntry.applied:
       return ThemedSheets.showCustom<void>(
         context: context,
+        routeSettings: const ClosesForChat(),
         builder: (_) => const _AppliedThenEditor(),
       );
   }
@@ -86,7 +91,8 @@ class OpenWebUiChatSettingsSheet extends ConsumerStatefulWidget {
 }
 
 class _OpenWebUiChatSettingsSheetState
-    extends ConsumerState<OpenWebUiChatSettingsSheet> {
+    extends ConsumerState<OpenWebUiChatSettingsSheet>
+    with HoldsOpen {
   // Captured once: a save targets the chat the sheet was opened for, however
   // the user navigates meanwhile. Core re-checks the account before writing.
   late final Conversation? _conversation;
@@ -103,7 +109,13 @@ class _OpenWebUiChatSettingsSheetState
   bool _confirmingClose = false;
   String? _failure;
 
+  /// How high the sheet was last, as a share of its room.
+  double? _extent;
+
   static const double _initialSheetSize = 0.8;
+
+  @override
+  bool get holdsOpen => _form.isDirty || _saving;
 
   @override
   void initState() {
@@ -177,7 +189,11 @@ class _OpenWebUiChatSettingsSheetState
   }
 
   bool _onSheetExtent(DraggableScrollableNotification notification) {
+    final lowered =
+        notification.extent < (_extent ?? notification.initialExtent);
+    _extent = notification.extent;
     if (_form.isDirty &&
+        lowered &&
         notification.extent <= notification.minExtent + 0.001) {
       _close();
     }
@@ -312,6 +328,7 @@ class _OpenWebUiChatSettingsSheetState
             Positioned.fill(
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
+                excludeFromSemantics: true,
                 onTap: () => Navigator.of(context).maybePop(),
                 child: const SizedBox.shrink(),
               ),
@@ -332,7 +349,11 @@ class _OpenWebUiChatSettingsSheetState
                 child: DraggableScrollableSheet(
                   controller: _sheetController,
                   expand: false,
-                  initialChildSize: _initialSheetSize,
+                  initialChildSize: sheetOpenSize(
+                    context,
+                    _initialSheetSize,
+                    full: 0.95,
+                  ),
                   minChildSize: 0.4,
                   maxChildSize: 0.95,
                   shouldCloseOnMinExtent: !holding,
@@ -348,9 +369,9 @@ class _OpenWebUiChatSettingsSheetState
                       ),
                       child: Material(
                         type: MaterialType.transparency,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
+                        child: SheetColumn.draggable(
+                          controller: scrollController,
+                          header: [
                             const SheetHandle(),
                             Row(
                               children: [
@@ -381,55 +402,55 @@ class _OpenWebUiChatSettingsSheetState
                               ),
                             ),
                             const SizedBox(height: Spacing.md),
-                            Expanded(
-                              child: ListView(
-                                controller: scrollController,
-                                padding: EdgeInsets.zero,
-                                children: [
-                                  _buildSystemPrompt(l10n, theme, access),
-                                  const SizedBox(height: Spacing.lg),
-                                  _buildParameters(l10n, theme, access),
-                                  if (unknownKeys) ...[
-                                    const SizedBox(height: Spacing.md),
-                                    Text(
-                                      l10n.chatSettingsOtherKept,
-                                      style: theme.bodySmall?.copyWith(
-                                        color: theme.textSecondary,
-                                      ),
+                          ],
+                          body: (controller) => ListView(
+                            controller: controller,
+                            shrinkWrap: true,
+                            padding: EdgeInsets.zero,
+                            children: [
+                              _buildSystemPrompt(l10n, theme, access),
+                              const SizedBox(height: Spacing.lg),
+                              _buildParameters(l10n, theme, access),
+                              if (unknownKeys) ...[
+                                const SizedBox(height: Spacing.md),
+                                Text(
+                                  l10n.chatSettingsOtherKept,
+                                  style: theme.bodySmall?.copyWith(
+                                    color: theme.textSecondary,
+                                  ),
+                                ),
+                              ],
+                              if (editsAnything) ...[
+                                const SizedBox(height: Spacing.md),
+                                Align(
+                                  alignment: AlignmentDirectional.centerStart,
+                                  child: ConduitButton(
+                                    key: const ValueKey(
+                                      'chat-settings-reset-all',
                                     ),
-                                  ],
-                                  if (editsAnything) ...[
-                                    const SizedBox(height: Spacing.md),
-                                    Align(
-                                      alignment:
-                                          AlignmentDirectional.centerStart,
-                                      child: ConduitButton(
-                                        key: const ValueKey(
-                                          'chat-settings-reset-all',
-                                        ),
-                                        text: l10n.chatSettingsResetAll,
-                                        isSecondary: true,
-                                        isCompact: true,
-                                        onPressed: _saving
-                                            ? null
-                                            : () => _edit(() {
-                                                _form.inheritAll(
-                                                  system: access
-                                                      .canEditSystemPrompt,
-                                                  parameters:
-                                                      access.canEditParameters,
-                                                );
-                                                for (final entry
-                                                    in _controllers.entries) {
-                                                  entry.value.text = '';
-                                                }
-                                              }),
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
+                                    text: l10n.chatSettingsResetAll,
+                                    isSecondary: true,
+                                    isCompact: true,
+                                    onPressed: _saving
+                                        ? null
+                                        : () => _edit(() {
+                                            _form.inheritAll(
+                                              system:
+                                                  access.canEditSystemPrompt,
+                                              parameters:
+                                                  access.canEditParameters,
+                                            );
+                                            for (final entry
+                                                in _controllers.entries) {
+                                              entry.value.text = '';
+                                            }
+                                          }),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          footer: [
                             if (_failure != null) ...[
                               const SizedBox(height: Spacing.sm),
                               Text(
@@ -815,13 +836,15 @@ class OpenWebUiChatSettingsAppliedSheet extends ConsumerWidget {
         Positioned.fill(
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
+            // The route's own scrim says what closes the sheet.
+            excludeFromSemantics: true,
             onTap: () => Navigator.of(context).maybePop(),
             child: const SizedBox.shrink(),
           ),
         ),
         DraggableScrollableSheet(
           expand: false,
-          initialChildSize: 0.5,
+          initialChildSize: sheetOpenSize(context, 0.5, full: 0.8),
           minChildSize: 0.3,
           maxChildSize: 0.8,
           builder: (context, scrollController) => Container(
@@ -890,10 +913,13 @@ class OpenWebUiChatSettingsAppliedSheet extends ConsumerWidget {
                       text: l10n.chatSettingsTurnOnAdvanced,
                       isFullWidth: true,
                       onPressed: () async {
-                        await ref
-                            .read(appSettingsProvider.notifier)
-                            .setAdvancedFeaturesEnabled(true);
-                        if (!context.mounted) return;
+                        final saved = await settingSaved(
+                          context,
+                          ref
+                              .read(appSettingsProvider.notifier)
+                              .setAdvancedFeaturesEnabled(true),
+                        );
+                        if (!saved || !context.mounted) return;
                         final turnedOn = onAdvancedTurnedOn;
                         if (turnedOn != null) {
                           turnedOn();

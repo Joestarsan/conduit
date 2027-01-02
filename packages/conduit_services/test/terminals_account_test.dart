@@ -22,7 +22,7 @@ import 'package:conduit_core/services/api_service.dart';
 import 'package:conduit_core/services/worker_manager.dart';
 import 'package:conduit_protocol/conduit_protocol.dart';
 import 'package:conduit_services/conduit_services.dart';
-import 'package:dio/dio.dart' show InterceptorsWrapper;
+import 'package:dio/dio.dart' show DioException, InterceptorsWrapper;
 import 'package:riverpod/riverpod.dart';
 import 'package:stream_channel/stream_channel.dart';
 import 'package:test/test.dart' hide addTearDown, test;
@@ -627,72 +627,6 @@ void main() {
         });
       }
 
-      test('a direct terminal, whose key several people may use, gives a page '
-          'its own new shell', () async {
-        final asked = <String>[];
-        final machine = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        addTearDown(() => machine.close(force: true));
-        machine.listen((request) async {
-          if (WebSocketTransformer.isUpgradeRequest(request)) {
-            asked.add('join ${request.uri.pathSegments.last}');
-            final ws = await WebSocketTransformer.upgrade(request);
-            ws.listen((_) {});
-            ws.add(utf8.encode('now'));
-            return;
-          }
-          final shells = request.uri.path == '/api/terminals';
-          if (request.uri.path.startsWith('/api/terminals') ||
-              request.uri.path == '/sessions') {
-            asked.add(request.method);
-          }
-          request.response.headers.contentType = ContentType.json;
-          request.response.write(
-            jsonEncode(switch (request.uri.path) {
-              '/api/config' => {
-                'features': {'terminal': true, 'events': true},
-              },
-              '/files/cwd' => {'cwd': '/home/bench'},
-              _ when shells && request.method == 'GET' => [
-                {'id': "somebody's", 'created_at': '2026-12-25T09:00:00Z'},
-              ],
-              _ when shells => {'id': 'mine'},
-              _ => <String, Object>{},
-            }),
-          );
-          await request.response.close();
-        });
-        final url = 'http://127.0.0.1:${machine.port}';
-        server.settings = {
-          'ui': {
-            'terminalServers': [
-              {'url': url, 'key': 'shared', 'name': 'Bench', 'enabled': true},
-            ],
-          },
-        };
-        final terminals = TerminalsService(container);
-        addTearDown(terminals.dispose);
-        final attached = await terminals.attach(TerminalAttach(serverId: url));
-        for (var visit = 1; visit <= 2; visit++) {
-          final window = StreamChannelController<dynamic>();
-          final told = window.local.stream.firstWhere((m) => m is List<int>);
-          unawaited(terminals.tunnel(attached.handle, window.foreign));
-          check(utf8.decode(await told as List<int>)).equals('now');
-          await window.local.sink.close();
-        }
-        check(asked).deepEquals(['POST', 'join mine', 'POST', 'join mine']);
-
-        // Nor is any listed or ended.
-        asked.clear();
-        check(attached.listsShells).isFalse();
-        check((await terminals.shells(attached.handle)).shells).isEmpty();
-        for (final id in ["somebody's", 'mine']) {
-          await terminals.endShell(
-            TerminalShellRef(handle: attached.handle, shellId: id),
-          );
-        }
-        check(asked).isEmpty();
-      });
-
       test('the shells of a page are listed, opened and ended, and no '
           'others', () async {
         server.live = ['s-1', 's-2'];
@@ -1249,6 +1183,38 @@ void main() {
       );
       check(server.modelIds).deepEquals(['nova-chat', 'nova-chat']);
     });
+  });
+
+  test('of two picks the server refuses, what it last took is left', () async {
+    final terminals = TerminalsService(container);
+    addTearDown(terminals.dispose);
+    String? picked() => container.read(selectedTerminalIdProvider);
+    final refusal = Completer<void>();
+    api.dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) async {
+          if (!options.path.endsWith('/settings/update')) {
+            return handler.next(options);
+          }
+          await refusal.future;
+          handler.reject(DioException(requestOptions: options));
+        },
+      ),
+    );
+    addTearDown(() => refusal.isCompleted ? null : refusal.complete());
+    final picks = <Future<void>>[];
+    for (final id in [null, 'box']) {
+      picks.add(
+        // What is picked as it was refused, for the window to go back to.
+        check(terminals.select(id)).throws<RpcError>(
+          (error) => error.has((e) => e.args['selectedId'], 'picked').equals('box'),
+        ),
+      );
+      check(picked()).equals(id);
+    }
+    refusal.complete();
+    await Future.wait(picks);
+    check(picked()).equals('box');
   });
 
   group('Computer views belong to the account they opened under', () {

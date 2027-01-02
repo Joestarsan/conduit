@@ -106,9 +106,13 @@ class SettingsRow extends StatelessWidget {
     this.onAction,
     this.inactive = false,
     this.selected = false,
+    this.isWhole = false,
   });
 
   final NativeSheetItemConfig item;
+
+  /// Whether a statement is said to its end, however long it is.
+  final bool isWhole;
 
   /// Drawn in place of the row's own glyph, for a picture the definition
   /// cannot carry, such as the account card's photo.
@@ -140,22 +144,50 @@ class SettingsRow extends StatelessWidget {
     final row = _selectedMark(context, _buildRow(context));
     if (!item.disabled && !inactive) return row;
     // Read-only code still scrolls, and its text can be selected and copied:
-    // its field is not editable, as on the native sheet.
+    // its field is not editable, as on the native sheet, and says so.
     if (item.kind == NativeSheetItemKind.code && !inactive) {
-      return Semantics(
-        enabled: false,
-        child: Opacity(opacity: 0.4, child: row),
-      );
+      return Opacity(opacity: _disabledOpacity, child: row);
     }
     // Waiting on another row's action, or on the page's Done, the row takes
     // no taps; one disabled outright is dimmed and read out as unavailable.
-    return Semantics(
-      enabled: !item.disabled,
-      child: IgnorePointer(
-        child: item.disabled ? Opacity(opacity: 0.4, child: row) : row,
+    if (!item.disabled) return IgnorePointer(child: row);
+    // IgnorePointer leaves a keyboard its way in.
+    final still = IgnorePointer(child: ExcludeFocus(child: row));
+    return switch (item.kind) {
+      // One element, as its field would say that it can be typed in.
+      NativeSheetItemKind.textField ||
+      NativeSheetItemKind.secureTextField ||
+      NativeSheetItemKind.multilineTextField ||
+      NativeSheetItemKind.code => Semantics(
+        container: true,
+        enabled: false,
+        textField: true,
+        label: item.title,
+        value: item.kind == NativeSheetItemKind.secureTextField
+            ? null
+            : textValue,
+        hint: item.subtitle,
+        excludeSemantics: true,
+        child: Opacity(opacity: _disabledOpacity, child: still),
       ),
-    );
+      NativeSheetItemKind.readOnlyText => Semantics(
+        container: true,
+        enabled: false,
+        child: Opacity(opacity: _disabledOpacity, child: still),
+      ),
+      // The first two say it themselves. No page disables a comparison.
+      NativeSheetItemKind.slider ||
+      NativeSheetItemKind.appearanceTiles ||
+      NativeSheetItemKind.diffLine => Opacity(
+        opacity: _disabledOpacity,
+        child: still,
+      ),
+      // It dims itself, and says that it is unavailable.
+      _ => still,
+    };
   }
+
+  static const double _disabledOpacity = 0.4;
 
   Widget _selectedMark(BuildContext context, Widget row) {
     if (!selected) return row;
@@ -259,6 +291,8 @@ class SettingsRow extends StatelessWidget {
     ].join('\n');
     return UtilityRow(
       key: ValueKey<String>('settings-row-${item.id}'),
+      enabled: !item.disabled,
+      disabledOpacity: _disabledOpacity,
       leading: SettingsRowGlyph(item: item),
       title: item.title,
       subtitle: subtitle.isEmpty ? null : subtitle,
@@ -340,6 +374,8 @@ class SettingsRow extends StatelessWidget {
     ]);
     return UtilityRow(
       key: ValueKey<String>('settings-row-${item.id}'),
+      enabled: !item.disabled,
+      disabledOpacity: _disabledOpacity,
       leading: leading ?? SettingsRowGlyph(item: item),
       title: item.title,
       subtitle: item.subtitle,
@@ -360,12 +396,14 @@ class SettingsRow extends StatelessWidget {
     final theme = context.conduitTheme;
     return UtilityRow(
       key: ValueKey<String>('settings-row-${item.id}'),
+      enabled: !item.disabled,
+      disabledOpacity: _disabledOpacity,
       leading: SettingsRowGlyph(item: item),
       title: item.title,
       // A statement, said whole, as the native sheet says it.
-      titleMaxLines: 12,
+      titleMaxLines: isWhole ? null : 12,
       subtitle: item.subtitle,
-      subtitleMaxLines: 12,
+      subtitleMaxLines: null,
       destructive: item.destructive,
       hapticType: null,
       // The choice in use, as iOS marks it: a row with nothing to do.
@@ -398,6 +436,8 @@ class SettingsRow extends StatelessWidget {
     void flip(bool next) => onChanged(item, next);
     return UtilityRow(
       key: ValueKey<String>('settings-row-${item.id}'),
+      enabled: !item.disabled,
+      disabledOpacity: _disabledOpacity,
       leading: SettingsRowGlyph(item: item),
       title: item.title,
       subtitle: item.subtitle,
@@ -428,6 +468,8 @@ class SettingsRow extends StatelessWidget {
     ].join('\n');
     return UtilityRow(
       key: ValueKey<String>('settings-row-${item.id}'),
+      enabled: !item.disabled,
+      disabledOpacity: _disabledOpacity,
       leading: SettingsRowGlyph(item: item),
       title: item.title,
       subtitle: subtitle.isEmpty ? null : subtitle,
@@ -525,6 +567,20 @@ class SettingsRow extends StatelessWidget {
   }
 }
 
+/// What a row says of its field: an element of its own after it, or it would be
+/// read before the field's name.
+class _ControlNote extends StatelessWidget {
+  const _ControlNote(this.child);
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    container: true,
+    child: child,
+  );
+}
+
 class _SettingsSliderRow extends StatefulWidget {
   const _SettingsSliderRow({
     required this.item,
@@ -570,7 +626,10 @@ class _SettingsSliderRowState extends State<_SettingsSliderRow> {
     final theme = context.conduitTheme;
     final value = _dragging ?? _committed;
     final divisions = widget.item.divisions;
-    return Padding(
+    // The system's own slider says how far along it is, in percent, and has
+    // no place for the value as written or for a hint.
+    final native = PlatformUiCapabilities.usesNativeIOS26;
+    final row = Padding(
       key: ValueKey<String>('settings-row-${widget.item.id}'),
       padding: const EdgeInsets.fromLTRB(
         Spacing.md,
@@ -581,47 +640,71 @@ class _SettingsSliderRowState extends State<_SettingsSliderRow> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  widget.item.title,
-                  style: AppTypography.bodyLargeStyle.copyWith(
-                    color: theme.textPrimary,
+          // The slider says it.
+          ExcludeSemantics(
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    widget.item.title,
+                    style: AppTypography.bodyLargeStyle.copyWith(
+                      color: theme.textPrimary,
+                    ),
                   ),
                 ),
-              ),
-              Text(
-                _label(value),
-                style: AppTypography.bodyMediumStyle.copyWith(
+                Text(
+                  _label(value),
+                  style: AppTypography.bodyMediumStyle.copyWith(
+                    color: theme.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (widget.item.subtitle != null)
+            ExcludeSemantics(
+              excluding: !native,
+              child: Text(
+                widget.item.subtitle!,
+                style: AppTypography.bodySmallStyle.copyWith(
                   color: theme.textSecondary,
                 ),
               ),
-            ],
-          ),
-          if (widget.item.subtitle != null)
-            Text(
-              widget.item.subtitle!,
-              style: AppTypography.bodySmallStyle.copyWith(
-                color: theme.textSecondary,
+            ),
+          MergeSemantics(
+            child: Semantics(
+              hint: widget.item.subtitle,
+              child: AdaptiveSlider(
+                value: value,
+                min: _min,
+                max: _max,
+                divisions: divisions != null && divisions > 0 ? divisions : null,
+                semanticLabel: native
+                    ? '${widget.item.title}, ${_label(value)}'
+                    : widget.item.title,
+                semanticValue: native ? null : _label(value),
+                onChanged: (next) => setState(() => _dragging = next),
+                onChangeEnd: (next) {
+                  final snapped = _snapped(next);
+                  setState(() => _dragging = null);
+                  widget.onChanged(widget.item, snapped);
+                },
               ),
             ),
-          AdaptiveSlider(
-            value: value,
-            min: _min,
-            max: _max,
-            divisions: divisions != null && divisions > 0 ? divisions : null,
-            semanticLabel: widget.item.title,
-            semanticValue: _label(value),
-            onChanged: (next) => setState(() => _dragging = next),
-            onChangeEnd: (next) {
-              final snapped = _snapped(next);
-              setState(() => _dragging = null);
-              widget.onChanged(widget.item, snapped);
-            },
           ),
         ],
       ),
+    );
+    if (!widget.item.disabled) return row;
+    return Semantics(
+      container: true,
+      enabled: false,
+      slider: true,
+      label: widget.item.title,
+      value: _label(value),
+      hint: widget.item.subtitle,
+      excludeSemantics: true,
+      child: row,
     );
   }
 }
@@ -668,6 +751,31 @@ class _SettingsTextRowState extends State<_SettingsTextRow> {
     super.dispose();
   }
 
+  /// Whether the field says the row's title as its name. One with a button in it
+  /// can't be one element, and keeps the title before it.
+  bool get _namesField =>
+      widget.item.title.isNotEmpty &&
+      widget.item.kind != NativeSheetItemKind.secureTextField &&
+      PlatformUiCapabilities.namesTextFields;
+
+  Widget _named(Widget field) {
+    if (!_namesField) return field;
+    final title = widget.item.title;
+    return MergeSemantics(
+      child: ListenableBuilder(
+        listenable: _controller,
+        builder: (_, field) => Semantics(
+          // An empty one shows its title as the hint, which is read, too.
+          label: _controller.text.isEmpty && widget.item.placeholder == null
+              ? null
+              : title,
+          child: field,
+        ),
+        child: field,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
@@ -699,99 +807,107 @@ class _SettingsTextRowState extends State<_SettingsTextRow> {
           if (item.title.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(bottom: Spacing.xs),
-              child: Text(
-                item.title,
-                style: AppTypography.bodySmallStyle.copyWith(
-                  color: theme.textSecondary,
+              // The field says it, where Android lets one have a name.
+              child: ExcludeSemantics(
+                excluding: _namesField,
+                child: Text(
+                  item.title,
+                  style: AppTypography.bodySmallStyle.copyWith(
+                    color: theme.textSecondary,
+                  ),
                 ),
               ),
             ),
-          AdaptiveTextField(
-            controller: _controller,
-            placeholder: item.placeholder ?? item.title,
-            obscureText: secure && _obscured,
-            // Code is typed as is.
-            autocorrect: !code && !secure && keyboard == null,
-            enableSuggestions: !code && !secure && keyboard == null,
-            // Quotes and dashes stay as typed in code, as on the native sheet.
-            smartDashesType: code ? SmartDashesType.disabled : null,
-            smartQuotesType: code ? SmartQuotesType.disabled : null,
-            // The account's own password is AutoFill's to fill and save;
-            // any other secret (a key, a token) is kept out of it, and an
-            // ordinary field is left for the platform to judge.
-            autofillHints: switch (item.passwordRole) {
-              NativeSheetPasswordRole.current => const [AutofillHints.password],
-              NativeSheetPasswordRole.newPassword => const [
-                AutofillHints.newPassword,
-              ],
-              null when secure => null,
-              null => const <String>[],
-            },
-            readOnly: code && item.disabled,
-            style: code
-                ? CodeSyntaxTheme.monospace(
-                    AppTypography.bodyMediumStyle.copyWith(
-                      fontSize: CodeSyntaxTheme.fontSize,
-                      height:
-                          CodeSyntaxTheme.lineHeight / CodeSyntaxTheme.fontSize,
-                      color: theme.textPrimary,
-                    ),
-                    Theme.of(context).platform,
-                  )
-                : null,
-            minLines: code
-                ? codeLines
-                : multiline
-                ? 3
-                : 1,
-            maxLines: code
-                ? null
-                : multiline
-                ? 12
-                : 1,
-            keyboardType: multiline
-                ? TextInputType.multiline
-                : switch (keyboard) {
-                    NativeSheetKeyboard.url => TextInputType.url,
-                    NativeSheetKeyboard.email => TextInputType.emailAddress,
-                    NativeSheetKeyboard.number => TextInputType.number,
-                    NativeSheetKeyboard.decimal =>
-                      const TextInputType.numberWithOptions(
-                        signed: true,
-                        decimal: true,
+          _named(
+            AdaptiveTextField(
+              controller: _controller,
+              placeholder: item.placeholder ?? item.title,
+              obscureText: secure && _obscured,
+              // Code is typed as is.
+              autocorrect: !code && !secure && keyboard == null,
+              enableSuggestions: !code && !secure && keyboard == null,
+              // Quotes and dashes stay as typed in code, as on the native sheet.
+              smartDashesType: code ? SmartDashesType.disabled : null,
+              smartQuotesType: code ? SmartQuotesType.disabled : null,
+              // The account's own password is AutoFill's to fill and save;
+              // any other secret (a key, a token) is kept out of it, and an
+              // ordinary field is left for the platform to judge.
+              autofillHints: switch (item.passwordRole) {
+                NativeSheetPasswordRole.current => const [AutofillHints.password],
+                NativeSheetPasswordRole.newPassword => const [
+                  AutofillHints.newPassword,
+                ],
+                null when secure => null,
+                null => const <String>[],
+              },
+              readOnly: code && item.disabled,
+              style: code
+                  ? CodeSyntaxTheme.monospace(
+                      AppTypography.bodyMediumStyle.copyWith(
+                        fontSize: CodeSyntaxTheme.fontSize,
+                        height:
+                            CodeSyntaxTheme.lineHeight / CodeSyntaxTheme.fontSize,
+                        color: theme.textPrimary,
                       ),
-                    NativeSheetKeyboard.emoji || null => null,
-                  },
-            textInputAction: multiline
-                ? TextInputAction.newline
-                : TextInputAction.done,
-            suffixIcon: secure
-                ? Semantics(
-                    button: true,
-                    label: _obscured ? l10n.showPassword : l10n.hidePassword,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => setState(() => _obscured = !_obscured),
-                      child: Icon(
-                        _obscured
-                            ? Icons.visibility_outlined
-                            : Icons.visibility_off,
-                        color: theme.iconSecondary,
-                        size: IconSize.medium,
+                      Theme.of(context).platform,
+                    )
+                  : null,
+              minLines: code
+                  ? codeLines
+                  : multiline
+                  ? 3
+                  : 1,
+              maxLines: code
+                  ? null
+                  : multiline
+                  ? 12
+                  : 1,
+              keyboardType: multiline
+                  ? TextInputType.multiline
+                  : switch (keyboard) {
+                      NativeSheetKeyboard.url => TextInputType.url,
+                      NativeSheetKeyboard.email => TextInputType.emailAddress,
+                      NativeSheetKeyboard.number => TextInputType.number,
+                      NativeSheetKeyboard.decimal =>
+                        const TextInputType.numberWithOptions(
+                          signed: true,
+                          decimal: true,
+                        ),
+                      NativeSheetKeyboard.emoji || null => null,
+                    },
+              textInputAction: multiline
+                  ? TextInputAction.newline
+                  : TextInputAction.done,
+              suffixIcon: secure
+                  ? Semantics(
+                      button: true,
+                      label: _obscured ? l10n.showPassword : l10n.hidePassword,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => setState(() => _obscured = !_obscured),
+                        child: Icon(
+                          _obscured
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off,
+                          color: theme.iconSecondary,
+                          size: IconSize.medium,
+                        ),
                       ),
-                    ),
-                  )
-                : null,
-            onChanged: widget.onChanged,
-            onSubmitted: multiline ? null : (_) => widget.onSubmitted?.call(),
+                    )
+                  : null,
+              onChanged: widget.onChanged,
+              onSubmitted: multiline ? null : (_) => widget.onSubmitted?.call(),
+            ),
           ),
           if (item.subtitle != null && item.subtitle!.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: Spacing.xs),
-              child: Text(
-                item.subtitle!,
-                style: AppTypography.bodySmallStyle.copyWith(
-                  color: theme.textSecondary,
+            _ControlNote(
+              Padding(
+                padding: const EdgeInsets.only(top: Spacing.xs),
+                child: Text(
+                  item.subtitle!,
+                  style: AppTypography.bodySmallStyle.copyWith(
+                    color: theme.textSecondary,
+                  ),
                 ),
               ),
             ),
@@ -833,6 +949,7 @@ class _SettingsAppearanceTiles extends StatelessWidget {
               // the tile, whose own semantics it leaves out.
               child: Semantics(
                 button: true,
+                enabled: item.disabled ? false : null,
                 selected: option.id == selectedId,
                 label: option.label,
                 excludeSemantics: true,

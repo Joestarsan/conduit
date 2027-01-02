@@ -360,6 +360,40 @@ void main() {
       check(api.calls).deepEquals(['raw:c1']);
     });
 
+    test("the server's copy is exported without the loop an earlier version "
+        'saved', () async {
+      Map<String, dynamic> message(String id, String? parent, int at) => {
+        'id': id,
+        'parentId': parent,
+        'childrenIds': <String>[],
+        'role': id.startsWith('q') ? 'user' : 'assistant',
+        'content': 'Text of $id',
+        'timestamp': at,
+      };
+      await seed('c1', _branchedBlob());
+      api.raw['c1'] = _serverEnvelope('c1', {
+        'title': 'Server',
+        'history': {
+          'messages': {
+            'q1': message('q1', null, 1),
+            'a1': message('a1', 'q1', 2),
+            'q2': message('q2', 'b2', 3),
+            'b2': message('b2', 'q2', 4),
+          },
+          'currentId': 'b2',
+        },
+      });
+
+      final transcript = await service().exportChatTranscript('c1');
+      check(transcript).contains('Text of a1');
+      final export = await service().exportChat('c1');
+      check(export.fromServer).isTrue();
+      check(
+        (((export.envelope['chat'] as Map)['history'] as Map)['messages']
+            as Map)['q2'] as Map,
+      )['parentId'].equals('a1');
+    });
+
     test(
       'falls back to the complete stored copy when the server read fails',
       () async {
@@ -377,6 +411,26 @@ void main() {
             .unorderedEquals(['u1', 'a1', 'a2', 'u2', 'a3', 'e1', 'b1']);
       },
     );
+
+    test('a transcript leaves out the source of a drawing, a backup keeps '
+        'it', () async {
+      final blob = _branchedBlob();
+      final answer =
+          ((blob['history'] as Map)['messages'] as Map)['a3'] as Map;
+      answer['content'] =
+          'Before.\n\n@@@VIZ-START\n<script>go("<think>")</script>\n@@@VIZ-END'
+          '\n\nAfter.';
+      await seed('c1', _branchedBlob());
+      api.raw['c1'] = _serverEnvelope('c1', blob);
+
+      for (final thinking in [true, false]) {
+        check(
+          await service().exportChatTranscript('c1', thinking: thinking),
+        ).contains('\nBefore.\n\nAfter.\n');
+      }
+      final export = await service().exportChat('c1');
+      check(jsonEncode(export.envelope)).contains('@@@VIZ-START');
+    });
 
     test('a chat that was never sent exports from the device', () async {
       await seedLocalOnly('local:abc');
@@ -492,6 +546,44 @@ void main() {
       check(await service().exportChatTranscript('c1', thinking: false))
           .equals(whole.replaceFirst('$thinking\n\n', ''));
     });
+  });
+
+  test('an imported chat put back here is known to differ from the server', () async {
+    Map<String, dynamic> message(String id, String? parent, int at) => {
+      'id': id,
+      'parentId': parent,
+      'childrenIds': <String>[],
+      'role': id.startsWith('q') ? 'user' : 'assistant',
+      'content': 'Text of $id',
+      'timestamp': at,
+    };
+    final blob = {
+      'title': 'Kept',
+      'history': {
+        'messages': {
+          'q1': message('q1', null, 1),
+          'a1': message('a1', 'q1', 2),
+          'q2': message('q2', 'b2', 3),
+          'b2': message('b2', 'q2', 4),
+        },
+        'currentId': 'b2',
+      },
+    };
+    api.onImport = (_) async => [_serverEnvelope('new-1', blob)];
+    await service().importChats(
+      prepareChatImport(
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode([
+              {'chat': blob},
+            ]),
+          ),
+        ),
+      ),
+    );
+    check((await db.messagesDao.getMessage('new-1', 'q2'))!.parentId)
+        .equals('a1');
+    check(await db.messagesDao.serverHasLoop('new-1')).isTrue();
   });
 
   group('importChats', () {

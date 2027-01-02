@@ -7,6 +7,8 @@ import 'package:conduit_core/error/api_error.dart';
 import 'package:conduit_core/features/tailscale/models/tailscale_models.dart'
     show ServerTailscaleRouting;
 import 'package:conduit_core/features/tailscale/services/tailscale_host_key.dart';
+import 'package:conduit_core/features/tailscale/services/tailscale_node_watch.dart'
+    show nothingListens;
 
 /// Why a request that must go through inbuilt Tailscale was not sent.
 enum TailscaleRefusalReason {
@@ -28,6 +30,11 @@ enum TailscaleRefusalReason {
 
   /// The node is connected, and the tailnet has no route to the address.
   noRoute,
+
+  /// The device at the address turned this one away: the tailnet's access rules
+  /// don't let it in there, or that device lets nobody in. The request got as
+  /// far as the node, and nothing of it reached the server.
+  notAllowed,
 
   /// A list of saved servers that may hold one set to Always could not be
   /// read, so an address no list names may be that server's (#1864).
@@ -57,10 +64,13 @@ final class TailscaleRouteRefused implements IOException {
   final ServerTailscaleRouting? routing;
 
   /// Whether a screen says why, in place of "couldn't connect": its server
-  /// is set to Always, or the saved servers could not be read.
+  /// is set to Always, its device turned this one away, or the saved servers
+  /// could not be read.
   bool get saysWhy =>
       !pending &&
-      (always || reason == TailscaleRefusalReason.savedServersUnread);
+      (always ||
+          reason == TailscaleRefusalReason.notAllowed ||
+          reason == TailscaleRefusalReason.savedServersUnread);
 
   // No address: this is logged.
   @override
@@ -165,6 +175,34 @@ TailscaleRouteRefused? tailscaleRefusalIn(Object? error) {
   return null;
 }
 
+/// What kept a request from its server, for a log: a kind of failure, never an
+/// address. Null where [error] tells none.
+String? connectionFailureKind(Object? error) {
+  if (tailscaleRefusalIn(error) case final refusal?) {
+    return 'tailscale-${refusal.reason.name}';
+  }
+  Object? current = error;
+  for (var depth = 0; depth < 6 && current != null; depth++) {
+    switch (current) {
+      case SocketException():
+        return nothingListens(current) ? 'refused' : 'socket';
+      case TimeoutException():
+        return 'timeout';
+      case DioException(error: null, :final type):
+        return type.name;
+      case DioException(:final error):
+        current = error;
+      case ApiError(:final originalError):
+        current = originalError;
+      case KeepsCause(:final cause):
+        current = cause;
+      default:
+        return null;
+    }
+  }
+  return null;
+}
+
 /// The refusal [error] carries when a screen says why
 /// ([TailscaleRouteRefused.saysWhy]) instead of "couldn't connect": its
 /// server is set to Always use Tailscale, or the saved servers could not be
@@ -176,7 +214,8 @@ TailscaleRouteRefused? alwaysRefusalIn(Object? error) =>
     };
 
 /// [notConnected], [notInBuild] for a build without the Tailscale library,
-/// [noRoute] for an address the tailnet does not reach, or [listUnread] when
+/// [noRoute] for an address the tailnet does not reach, [notAllowed] for one
+/// whose device turned this one away, or [listUnread] when
 /// the saved servers could not be read, when [error] carries a refusal that
 /// says why ([alwaysRefusalIn]): how a check picks its words. Null for
 /// anything else.
@@ -185,11 +224,13 @@ T? whenAlwaysRefused<T>(
   required T notConnected,
   required T notInBuild,
   required T noRoute,
+  required T notAllowed,
   required T listUnread,
 }) => switch (alwaysRefusalIn(error)?.reason) {
   null => null,
   TailscaleRefusalReason.notInBuild => notInBuild,
   TailscaleRefusalReason.noRoute => noRoute,
+  TailscaleRefusalReason.notAllowed => notAllowed,
   TailscaleRefusalReason.savedServersUnread => listUnread,
   _ => notConnected,
 };

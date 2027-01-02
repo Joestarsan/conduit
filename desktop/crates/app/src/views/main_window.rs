@@ -37,8 +37,8 @@ use conduit_components::views::shell::MainWindowFrame;
 use conduit_protocol::BulkChatAction;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, Global, Role, SharedString,
-    Subscription, Window, div, px,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, Global, KeyDownEvent, KeyUpEvent,
+    Role, SharedString, Subscription, Window, div, px,
 };
 
 use crate::actions::{
@@ -49,6 +49,7 @@ use crate::actions::{
     RenameChat, SaveTemporaryChat, ShareChat, ShowBranches, StopGenerating, TogglePinChat,
     ToolSettings, VoiceCall,
 };
+use crate::hold;
 use crate::l10n::ActiveL10n as _;
 use crate::stores::Stores;
 use crate::stores::connection::Status;
@@ -58,7 +59,7 @@ use crate::stores::session::Route;
 use crate::stores::settings::SettingsStore;
 use crate::views::approvals::ApprovalsView;
 use crate::views::chat::export::ExportKind;
-use crate::views::chat_pane::ChatPane;
+use crate::views::chat_pane::{ChatPane, card_room};
 use crate::views::hermes_sessions::{self, HermesCommand, HermesMenu};
 use crate::views::palette::PaletteView;
 use crate::views::panes::AreaPane;
@@ -67,13 +68,15 @@ use crate::views::sidebar::{
     ActOnSelected, ChatCommand, ChatMenu, FolderMenu, MoveSelected, SidebarView,
 };
 use crate::views::sidebar_model::{History, TopRow};
-use crate::views::status::{
-    offline_banner, reconnect_banner, server_version_banner, status_screen,
-};
+use crate::views::status::status_screen;
 use crate::views::toasts::{toast_dock, toast_overlay};
 
+mod banners;
+mod keyboard;
 pub mod material_hold;
+mod new_chat;
 mod side_pane_beside;
+mod stops_listening;
 
 #[cfg(target_os = "macos")]
 use material_hold::{MaterialHold, MaterialStep};
@@ -162,6 +165,8 @@ pub struct MainWindow {
     pub stores: Stores,
     settings: Entity<SettingsStore>,
     layout: Entity<LayoutStore>,
+    /// The area's page that has room at its end for a banner ([`EndRoom`]).
+    end_room: Option<AreaItem>,
     pub chat_pane: Entity<ChatPane>,
     /// What an item of another area opens in.
     pub area_pane: Entity<AreaPane>,
@@ -197,8 +202,12 @@ impl MainWindow {
     /// made again when the pane draws).
     pub fn leaving_screen(&mut self, cx: &mut Context<Self>) {
         self.chat_pane.update(cx, |p, cx| p.window_closing(cx));
+        self.window_gone(cx);
         if let Some(channel) = self.area_pane.read(cx).channel.clone() {
-            channel.update(cx, |c, cx| c.leave_front(cx));
+            channel.update(cx, |c, cx| {
+                c.leave_front(cx);
+                c.words.update(cx, |w, cx| w.keep_all(cx));
+            });
         }
         self.release_side_pane(cx);
     }
@@ -226,6 +235,7 @@ impl MainWindow {
         // chosen: it follows the choosing, not every redraw of the list.
         let mut choosing = false;
         let subscriptions = vec![
+            keyboard::settles_when_lost(window, cx),
             cx.observe(&sidebar, move |_, sidebar, cx| {
                 let now = sidebar.read(cx).has_selection();
                 if now != choosing {
@@ -241,6 +251,8 @@ impl MainWindow {
             cx.observe(&proxy, |_, _, cx| cx.notify()),
             cx.observe(&stores.palette, |_, _, cx| cx.notify()),
             cx.observe(&stores.navigation, |_, _, cx| cx.notify()),
+            cx.observe(&stores.calendar, |_, _, cx| cx.notify()),
+            cx.subscribe(&stores.navigation, Self::hermes_chat_left),
             cx.observe(&settings, |_, _, cx| cx.notify()),
             cx.observe(&layout, |this, _, cx| {
                 this.follow_hermes(cx);
@@ -259,6 +271,7 @@ impl MainWindow {
             // Keyboard Navigation may have been switched in System Settings.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
+                    this.stores.connection.update(cx, |c, cx| c.look_again(cx));
                     crate::sync_keyboard_access(cx);
                     this.shows_hermes = false;
                     this.follow_hermes(cx);
@@ -285,6 +298,7 @@ impl MainWindow {
         ];
         let focus = cx.focus_handle();
         chat_pane.update(cx, |p, _| p.set_home(focus.clone()));
+        window.set_undrawn_focus_home(Some(focus.clone()));
         let main_menu = ChromeStyle::native().map(|style| {
             let items: conduit_components::chrome::MenuItems =
                 std::rc::Rc::new(move |window, cx| {
@@ -348,6 +362,7 @@ impl MainWindow {
             stores,
             settings,
             layout,
+            end_room: None,
             chat_pane,
             area_pane,
             sidebar,
@@ -371,7 +386,7 @@ impl MainWindow {
 
     /// The route, as the window shows it.
     pub fn route(&self, cx: &App) -> Route {
-        self.stores.session.read(cx).route(cx)
+        self.stores.session.read(cx).shown_route(cx)
     }
 
     /// Esc closes the open chat's Live Updates popover, wherever the
@@ -504,40 +519,15 @@ impl MainWindow {
             .update(cx, |p, cx| p.focus_composer(window, cx));
     }
 
-    /// A pinned model in the sidebar: a new chat, with that model picked
-    /// once the composer shows the new chat.
-    pub fn new_chat_with_model(
-        &mut self,
-        model_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.shows_main(cx) {
-            return;
-        }
-        self.new_chat(false, window, cx);
-        let store = self.chat_pane.read(cx).composer.read(cx).composer.clone();
-        let id = model_id.to_string();
-        // The pin is the model the message goes to: a one-message `@` model
-        // and a comparison chosen before go.
-        cx.defer(move |cx| {
-            store.update(cx, |c, cx| {
-                c.set_mention(None, cx);
-                c.clear_compare(cx);
-                c.select_model(&id, cx)
-            })
-        });
-    }
-
     /// The open chat's id, when the Chat menu can act on it (not another
-    /// user's).
+    /// user's, nor the demo's).
     fn menu_chat(&self, cx: &App) -> Option<String> {
         let id = self.stores.navigation.read(cx).selected_chat()?;
         self.stores
             .chat_list
             .read(cx)
             .find(id)
-            .filter(|c| !c.read_only)
+            .filter(|c| !c.read_only && !self.sidebar.read(cx).in_demo(cx))
             .map(|c| c.id.clone())
     }
 
@@ -759,6 +749,7 @@ impl MainWindow {
     fn main_frame(
         &mut self,
         reveal: f32,
+        over_page: Option<gpui_kit::Div>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -788,9 +779,11 @@ impl MainWindow {
                 .child(
                     div()
                         .debug_selector(|| "area-page".into())
+                        .relative()
                         .flex_1()
                         .min_h_0()
-                        .child(self.area_pane.clone()),
+                        .child(self.area_pane.clone())
+                        .children(over_page),
                 )
                 .children(toasts.map(|d| {
                     d.flex_none().px(px(16.)).when_some(console, |d, bottom| {
@@ -915,10 +908,16 @@ impl Render for MainWindow {
             self.sidebar.read(cx).clear_edges(window);
         }
 
+        let mut banners = self.banners(&status, blocked, shows_main, window, cx);
         let (page, content): (Page, AnyElement) = if shows_main {
             (
                 Page::Main,
-                self.main_frame(if shows_sidebar { reveal } else { 0. }, window, cx),
+                self.main_frame(
+                    if shows_sidebar { reveal } else { 0. },
+                    banners.over_page.take(),
+                    window,
+                    cx,
+                ),
             )
         } else {
             self.release_side_pane(cx);
@@ -960,58 +959,26 @@ impl Render for MainWindow {
         // where it is. Focus is the window's own: it activates nothing.
         let shown = (page, self.stores.navigation.read(cx).selection().clone());
         if self.page.as_ref().is_none_or(|p| *p != shown) {
-            let root = self.focus.clone();
-            let chat =
-                (shown.0 == Page::Main && shown.1.is_chat()).then(|| self.chat_pane.downgrade());
-            window.on_next_frame(move |window, cx| {
-                if root.contains_focused(window, cx) && !root.is_focused(window) {
-                    return;
-                }
-                match chat
-                    .and_then(|pane| pane.upgrade())
-                    .filter(|pane| pane.read(cx).composer_drawn(cx))
-                {
-                    Some(pane) => pane.update(cx, |p, cx| p.focus_composer(window, cx)),
-                    None => window.focus(&root, cx),
-                }
-            });
+            self.keyboard_settles_next_frame(&shown.0, &shown.1, window, cx);
         }
         self.page = Some(shown);
-        let banner = match status {
-            Status::Reconnecting { .. } if !blocked => Some(reconnect_banner(
-                cx.l10n().desktop_core_reconnecting().into(),
-                cx,
-            )),
-            Status::Connecting | Status::CoreStarting if !blocked => Some(reconnect_banner(
-                cx.l10n().desktop_core_connecting().into(),
-                cx,
-            )),
-            // Opened from what the daemon stored, with the server out of
-            // reach: say so, as the phone does, until it answers again.
-            _ if shows_main && self.stores.session.read(cx).server_unreachable(cx) => {
-                Some(offline_banner(cx.l10n().desktop_offline().into(), cx))
-            }
-            // A server newer than this app knows; after an update, What's
-            // New. Each until it is put away.
-            _ if shows_main => proxy_sign_in_again::banner(&self.proxy, cx)
-                .or_else(|| server_version_banner(&self.stores.session, cx))
-                .or_else(|| crate::views::release_notes::banner(window, cx)),
-            _ => None,
-        };
         // On the main frame the chat pane docks the card above its composer;
         // over another area's pane it floats, as it does off the main frame.
         let floats = floats_approvals(shows_main, self.shows_chat(cx));
         let approvals =
             (!blocked && floats && self.approvals.read(cx).has_request(cx)).then(|| {
+                let room = Some(card_room::floating(window, cx));
+                self.approvals.update(cx, |a, _| a.room = room);
                 div()
                     .absolute()
-                    .bottom(px(20.))
+                    .bottom(px(card_room::FLOATS_AT))
                     .left_0()
                     .right_0()
                     .flex()
                     .flex_col()
                     .items_center()
                     .px(px(20.))
+                    .children(banners.over_card)
                     .children(
                         shows_main
                             .then(|| toast_dock(&self.stores.toasts, 0., window, cx))
@@ -1028,7 +995,8 @@ impl Render for MainWindow {
         };
         // Centred in the content pane, beside the sidebar (as far as it
         // has slid in).
-        let banner = banner.map(|b| b.when(shows_sidebar, |d| d.pl(px(sidebar_width * reveal))));
+        let banner = (banners.over_window)
+            .map(|b| b.when(shows_sidebar, |d| d.pl(px(sidebar_width * reveal))));
         // A window with nothing focused sends actions to its root only, past
         // these handlers (and the menus would read as unavailable): keep
         // focus somewhere.
@@ -1082,10 +1050,11 @@ impl Render for MainWindow {
         let pane = self.chat_pane.read(cx);
         let asks_conduit = shows_main && pane.can_ask_conduit(cx);
         let reads_aloud = shows_main && pane.can_read_aloud(cx);
+        let saves_chat = shows_main && pane.can_save_temporary(cx);
         let calls =
             self.stores.call.read(cx).is_active() || (shows_main && pane.call_startable(cx));
         let chat_settings = shows_main && pane.can_open_chat_settings(cx);
-        let tool_settings = shows_main && !pane.settings_offer.tool_targets.is_empty();
+        let tool_settings = shows_main && pane.can_open_tool_settings(cx);
         let (settings, speech) = (self.settings.clone(), self.stores.speech.clone());
 
         // A click on no control focuses the window itself (closing the model
@@ -1096,7 +1065,27 @@ impl Render for MainWindow {
             .aria_label(SharedString::from(cx.l10n().app_title()))
             .key_context("ConduitMainWindow")
             .track_focus(&self.focus)
+            .map(hold::hears_release)
+            // What Space repeats after it held a call goes nowhere, as into the message
+            // box, which has the keyboard once the call is over.
+            .capture_key_down(|e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "space" && hold::takes_space(e.is_held, cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            })
+            // A call held to talk.
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                let space = e.keystroke.key == "space" && !e.keystroke.modifiers.modified();
+                if space && !e.is_held && this.space_talks(window, cx) {
+                    hold::press_space(&this.stores.call, window, cx);
+                }
+            }))
+            .on_key_up(cx.listener(|_, e: &KeyUpEvent, _, cx| {
+                hold::key_up(&e.keystroke.key, cx);
+            }))
             .on_action(cx.listener(|this, _: &StopGenerating, _, cx| this.close_live_on_esc(cx)))
+            .map(crate::views::chat_pane::window_commands)
             .on_action(cx.listener(|this, _: &AllowRequest, _, cx| {
                 this.answer_request(true, cx);
             }))
@@ -1161,12 +1150,10 @@ impl Render for MainWindow {
                         .as_ref()
                         .and_then(|l| l.connections.iter().find(|c| c.id == id))
                         .map(|c| c.name.clone());
-                    crate::stores::hermes_admin::activate(&this.stores, &id, cx);
-                    if let Some(name) = name {
-                        let text = cx.l10n().desktop_hermes_using_connection(&name);
-                        this.stores.toasts.update(cx, |t, cx| {
-                            t.show(conduit_protocol::NoticeLevel::Success, text, cx)
-                        });
+                    use crate::stores::hermes_admin;
+                    match name {
+                        Some(name) => hermes_admin::use_connection(&this.stores, &id, &name, cx),
+                        None => hermes_admin::activate(&this.stores, &id, cx),
                     }
                 }),
             )
@@ -1257,6 +1244,8 @@ impl Render for MainWindow {
                 |this, a: &crate::views::channels::MessageMenu, window, cx| {
                     if let Some(pane) = this.area_pane.read(cx).channel.clone() {
                         pane.update(cx, |p, cx| p.run_message(a, window, cx));
+                    } else if let Some(room) = this.area_pane.read(cx).room.clone() {
+                        room.update(cx, |p, cx| p.run_message(a, cx));
                     }
                 },
             ))
@@ -1478,7 +1467,7 @@ impl Render for MainWindow {
                 },
             )
             // Save Chat: a temporary chat with messages is open.
-            .when(self.chat_pane.read(cx).can_save_temporary(cx), |d| {
+            .when(saves_chat, |d| {
                 d.on_action(cx.listener(|this, _: &SaveTemporaryChat, window, cx| {
                     this.chat_pane
                         .update(cx, |p, cx| p.save_temporary(window, cx));
@@ -1514,7 +1503,15 @@ impl Render for MainWindow {
                         .update(cx, |p, cx| p.open_tool_settings(window, cx));
                 }))
             })
+            // A note being enhanced, before a chat's answer.
+            .on_action(cx.listener(|this, _: &StopGenerating, _, cx| {
+                let note = this.area_pane.read(cx).notes.read(cx).note_pane().cloned();
+                if !note.is_some_and(|note| note.update(cx, |n, cx| n.stop_enhancing(cx))) {
+                    this.chat_pane.update(cx, |p, cx| p.stop(cx));
+                }
+            }))
             .map(|d| crate::menus::app_commands(d, &settings, &speech, cx))
+            .map(|d| self.takes_side_pane(d, cx))
             .relative()
             .size_full()
             // Inline web views drawn this frame (embeds in the transcript)
@@ -1645,6 +1642,7 @@ mod approvals_tests {
 #[cfg(test)]
 pub(crate) mod chat_menu_tests {
     mod main_name;
+    mod on_screen;
 
     use chrono::Local;
     use gpui_kit::{Action, Entity, TestAppContext, VisualTestContext};
@@ -1960,6 +1958,7 @@ pub(crate) mod chat_menu_tests {
                 kind: "system".into(),
                 requires_saved_chat: false,
                 device: false,
+                page_only: false,
             }]);
             cx.notify();
         });
@@ -2539,22 +2538,6 @@ pub(crate) mod chat_menu_tests {
             let input = m.chat_pane.read(cx).composer.read(cx).input.clone();
             gpui_kit::Focusable::focus_handle(input.read(cx), cx).is_focused(window)
         })
-    }
-
-    #[gpui_kit::test]
-    fn the_chats_are_listed_again_as_the_window_comes_back(cx: &mut TestAppContext) {
-        use conduit_protocol::methods::ChatsList;
-        let daemon = chats();
-        let (_, _, vcx) = bench(&daemon, cx);
-        vcx.update(|window, _| window.activate_window());
-        vcx.run_until_parked();
-        let before = daemon.calls::<ChatsList>().len();
-        vcx.deactivate_window();
-        vcx.run_until_parked();
-        assert_eq!(daemon.calls::<ChatsList>().len(), before);
-        vcx.update(|window, _| window.activate_window());
-        vcx.run_until_parked();
-        assert_eq!(daemon.calls::<ChatsList>().len(), before + 1);
     }
 
     pub(crate) fn bench<'a>(
@@ -3277,7 +3260,7 @@ pub(crate) mod chat_menu_tests {
     }
 
     /// The window draws what changed, then the frame after it.
-    fn redraw(vcx: &mut VisualTestContext) {
+    pub(crate) fn redraw(vcx: &mut VisualTestContext) {
         vcx.update(|window, cx| window.draw(cx).clear(cx));
         vcx.run_until_parked();
         vcx.update(|window, cx| window.simulate_next_frame(cx));
@@ -3963,7 +3946,19 @@ mod area_toasts_tests;
 mod banner_tests;
 
 #[cfg(test)]
+mod calendar_stale_tests;
+
+#[cfg(test)]
+mod docked_notice_tests;
+
+#[cfg(test)]
+mod end_room_tests;
+
+#[cfg(test)]
 mod held_question_tests;
+
+#[cfg(test)]
+mod offline_where_tests;
 
 #[cfg(test)]
 mod quit_tests;
@@ -3982,3 +3977,10 @@ mod hermes_look_tests;
 
 #[cfg(test)]
 mod hermes_menu_tests;
+#[cfg(test)]
+mod keyboard_lost_tests;
+
+#[cfg(test)]
+mod comes_back_tests;
+#[cfg(test)]
+pub(crate) mod note_stop_tests;

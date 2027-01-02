@@ -33,6 +33,7 @@ import 'package:conduit_core/providers/primary_account_switcher.dart';
 import '../providers/apple_pcc_providers.dart';
 import '../services/apple_pcc_adapter.dart';
 import '../widgets/apple_unavailable_text.dart';
+import '../../../shared/utils/setting_saved.dart';
 
 const String openWebUiDirectConnectionSourceQueryValue = 'openwebui';
 
@@ -188,30 +189,40 @@ class _DirectConnectionsPageState extends ConsumerState<DirectConnectionsPage>
           if (!context.mounted) return;
           ref.invalidate(applePccStatusProvider);
           if (!shown) {
-            UiUtils.showMessage(context, l10n.applePccUnavailable);
+            UiUtils.showMessage(
+              context,
+              l10n.applePccUnavailable,
+              isError: true,
+            );
           }
         },
         modelsWithoutContextLimit: modelsWithoutContextLimit,
         contextLengthOverrides: contextLengthOverrides,
         onContextLengthChanged: (modelId, contextLength) => unawaited(
-          ref
-              .read(directContextLengthOverridesProvider.notifier)
-              .set(modelId, contextLength),
+          settingSaved(
+            context,
+            ref
+                .read(directContextLengthOverridesProvider.notifier)
+                .set(modelId, contextLength),
+          ),
         ),
         openWebUiConnections: openWebUiConnections,
         showOpenWebUi: showOpenWebUi,
         showHistorySync: ref.watch(directChatsReachOpenWebUiProvider),
         syncWithOpenWebUi:
             historyPolicy == DirectHistoryPolicy.syncWithOpenWebUI,
-        onSyncChanged: (sync) {
-          ref
-              .read(directHistoryPolicyProvider.notifier)
-              .setPolicy(
-                sync
-                    ? DirectHistoryPolicy.syncWithOpenWebUI
-                    : DirectHistoryPolicy.localOnly,
-              );
-        },
+        onSyncChanged: (sync) => unawaited(
+          settingSaved(
+            context,
+            ref
+                .read(directHistoryPolicyProvider.notifier)
+                .setPolicy(
+                  sync
+                      ? DirectHistoryPolicy.syncWithOpenWebUI
+                      : DirectHistoryPolicy.localOnly,
+                ),
+          ),
+        ),
         onAdd: () => _openEditor(context, 'new'),
         onAddOpenWebUi: () => _openEditor(context, 'new', isOpenWebUi: true),
         onEdit: (id) => _openEditor(context, id),
@@ -350,21 +361,6 @@ class DirectConnectionsContent extends StatelessWidget {
           ),
         const SizedBox(height: Spacing.xl),
       ],
-      if (modelsWithoutContextLimit.isNotEmpty &&
-          onContextLengthChanged != null) ...[
-        if (modelsWithoutContextLimit.length >
-            kDirectContextCompactionInlineLimit)
-          _DirectContextCompactionSummary(
-            modelCount: modelsWithoutContextLimit.length,
-          )
-        else
-          _DirectContextCompactionSection(
-            models: modelsWithoutContextLimit,
-            contextLengthOverrides: contextLengthOverrides,
-            onChanged: onContextLengthChanged!,
-          ),
-        const SizedBox(height: Spacing.xl),
-      ],
       if (showHistorySync) ...[
         InsetGroupedList(
           useNativeSurface: PlatformInfo.isIOS,
@@ -394,15 +390,6 @@ class DirectConnectionsContent extends StatelessWidget {
         ),
         const SizedBox(height: Spacing.lg),
       ],
-      if (showOpenWebUi) ...[
-        _OpenWebUiDirectConnectionSection(
-          connections: openWebUiConnections,
-          onAdd: onAddOpenWebUi ?? onAdd,
-          onEdit: onEditOpenWebUi ?? onEdit,
-          onRetry: onRetryOpenWebUi,
-        ),
-        const SizedBox(height: Spacing.xl),
-      ],
       _DirectConnectionSection(
         title: showOpenWebUi
             ? l10n.deviceDirectConnectionsSectionTitle
@@ -422,6 +409,32 @@ class DirectConnectionsContent extends StatelessWidget {
         onEdit: onEditMcp,
         onRetry: onRetryMcp,
       ),
+      // Of models that a connection may still have to name.
+      if (modelsWithoutContextLimit.isNotEmpty &&
+          onContextLengthChanged != null) ...[
+        const SizedBox(height: Spacing.xl),
+        if (modelsWithoutContextLimit.length >
+            kDirectContextCompactionInlineLimit)
+          _DirectContextCompactionSummary(
+            modelCount: modelsWithoutContextLimit.length,
+          )
+        else
+          _DirectContextCompactionSection(
+            models: modelsWithoutContextLimit,
+            contextLengthOverrides: contextLengthOverrides,
+            onChanged: onContextLengthChanged!,
+          ),
+      ],
+      // Read from the server, so it comes late: last, where it moves nothing.
+      if (showOpenWebUi) ...[
+        const SizedBox(height: Spacing.xl),
+        _OpenWebUiDirectConnectionSection(
+          connections: openWebUiConnections,
+          onAdd: onAddOpenWebUi ?? onAdd,
+          onEdit: onEditOpenWebUi ?? onEdit,
+          onRetry: onRetryOpenWebUi,
+        ),
+      ],
     ];
 
     return _buildDirectConnectionsScaffold(
@@ -697,9 +710,12 @@ class DirectContextCompactionPage extends ConsumerWidget {
             directContextLengthOverridesProvider,
           ),
           onChanged: (modelId, contextLength) => unawaited(
-            ref
-                .read(directContextLengthOverridesProvider.notifier)
-                .set(modelId, contextLength),
+            settingSaved(
+              context,
+              ref
+                  .read(directContextLengthOverridesProvider.notifier)
+                  .set(modelId, contextLength),
+            ),
           ),
           showTitle: false,
         ),
@@ -976,7 +992,8 @@ class _DirectConnectionSectionHeader extends StatelessWidget {
                     label: l10n.addDirectConnection,
                     onPressed: onAdd,
                   )
-                else if (constraints.maxWidth < 330)
+                else if (constraints.maxWidth < 330 ||
+                    MediaQuery.textScalerOf(context).scale(1) > 1.3)
                   ConduitIconButton(
                     icon: Icons.add,
                     tooltip: l10n.addDirectConnection,

@@ -29,6 +29,9 @@ abstract final class ConduitEvents {
   /// The server refused a change of a chat. Payload [ChatChangeRefused].
   static const String chatsChangeRefused = 'chats.changeRefused';
 
+  /// The server refused a change of a folder. Payload [FolderChangeRefused].
+  static const String foldersChangeRefused = 'folders.changeRefused';
+
   /// The app's own interface opened another chat, or a new one ([OpenChat]);
   /// unscoped. Only a host inside the phone's app sends it. It ends the
   /// previous open chat's `turn.*` events from that host.
@@ -39,8 +42,8 @@ abstract final class ConduitEvents {
   /// [AccountsChanged].
   static const String accountsChanged = 'accounts.changed';
 
-  /// A saved server's name or addresses changed, or which address is in
-  /// use. Payload [ServersChanged].
+  /// A saved server's name or addresses changed, which address is in use, or
+  /// whether the core can reach it. Payload [ServersChanged].
   static const String serversChanged = 'servers.changed';
   static const String notesChanged = 'notes.changed';
   static const String channelsMessage = 'channels.message';
@@ -57,6 +60,13 @@ abstract final class ConduitEvents {
   /// Payload [ChannelAppReplyEvent], scoped to `channel:<id>`.
   static const String channelsAppReply = 'channels.appReply';
 
+  /// A message that is to be answered is gone (deleted, or not to be read any
+  /// more), or there again: one of `channels.answering`, at once where it is gone
+  /// already. Told before the answer to `channels.post`, too, where the message
+  /// went out as an ordinary one for that reason. Payload [ChannelAnswerChanged],
+  /// scoped to `channel:<id>`.
+  static const String channelsAnswerGone = 'channels.answerGone';
+
   /// Someone else posted in a channel that is not in front of the user.
   /// Payload [ChannelPosted], unscoped (for notifications).
   static const String channelsPosted = 'channels.posted';
@@ -71,8 +81,9 @@ abstract final class ConduitEvents {
   /// No payload; `settings.get` says what they are now.
   static const String settingsChanged = 'settings.changed';
 
-  /// The account's Interface settings changed from a window. No payload;
-  /// `settings.interface` says what they are now.
+  /// The account's Interface settings are others now, whether from a window or
+  /// found so on its server, or the server has said them for the first time since
+  /// the start. No payload; `settings.interface` says what they are now.
   static const String settingsInterfaceChanged = 'settings.interfaceChanged';
 
   /// The notification settings changed (`notifications.get` says how), from
@@ -247,6 +258,7 @@ abstract final class ConduitEvents {
     turnFinished,
     chatsChanged,
     chatsChangeRefused,
+    foldersChangeRefused,
     chatsOpenChanged,
     accountsChanged,
     serversChanged,
@@ -255,6 +267,7 @@ abstract final class ConduitEvents {
     channelsTyping,
     channelsChanged,
     channelsAppReply,
+    channelsAnswerGone,
     channelsPosted,
     syncStatus,
     socketHealth,

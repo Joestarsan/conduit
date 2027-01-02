@@ -6,9 +6,11 @@ import 'package:conduit_core/features/hermes/models/hermes_bot.dart';
 import 'package:conduit_core/features/hermes/models/hermes_room.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_failed_lists.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_list_rows.dart';
+import 'package:conduit_core/features/hermes/providers/hermes_lists_return.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_providers.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_read_state.dart'
     show hermesMarkAllReadProvider;
+import 'package:conduit_core/features/hermes/providers/hermes_room_names.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_room_providers.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_room_seen.dart';
 import 'package:conduit_core/features/hermes/services/hermes_desktop_api_service.dart'
@@ -55,15 +57,24 @@ class HermesRoomsSection extends ConsumerWidget {
     }
     final roomsAsync = ref.watch(hermesRoomsProvider);
     if (OnScreenScope.of(context)) ref.watch(hermesRoomsOnScreenProvider);
-    final rooms =
-        hermesStillRead(service, roomsAsync) ?? const <HermesRoom>[];
+    final names = ref.watch(hermesRoomNamesProvider);
+    final leaving = ref.watch(hermesRoomsLeavingProvider);
+    final rooms = [
+      for (final HermesRoom room
+          in hermesStillRead(service, roomsAsync) ?? const [])
+        if (!leaving.contains(room.id)) hermesRoomNamed(room, names),
+    ];
     final bots =
         hermesStillRead(service, ref.watch(hermesBotsProvider)) ??
         const <HermesBot>[];
     final canCreate =
         capabilities != null && hermesRoomsCanCreate(capabilities, bots);
+    final returning = ref.watch(hermesListsReturningProvider);
     final failed =
-        tellFailure && (capabilitiesAsync.hasError || roomsAsync.hasError);
+        tellFailure &&
+        (capabilitiesAsync.hasError &&
+                !returning.contains(hermesRoomCapabilitiesProvider) ||
+            roomsAsync.hasError && !returning.contains(hermesRoomsProvider));
     if (rooms.isEmpty && !canCreate && !failed) {
       return const SliverToBoxAdapter(child: SizedBox.shrink());
     }
@@ -92,7 +103,7 @@ class HermesRoomsSection extends ConsumerWidget {
                   ? roomsAsync.error
                   : capabilitiesAsync.error ?? roomsAsync.error,
               message: AppLocalizations.of(context)!.hermesRoomsLoadError,
-              onRetry: () => readFailedHermesListsAgain(
+              onRetry: () => askForFailedHermesLists(
                 ProviderScope.containerOf(context),
                 [hermesRoomCapabilitiesProvider, hermesRoomsProvider],
               ),

@@ -56,7 +56,7 @@ fn running(daemon: &FakeDaemon, cx: &mut TestAppContext) -> Entity<ChatStore> {
 #[gpui_kit::test]
 fn what_was_missed_is_read_again(cx: &mut TestAppContext) {
     type Row = (&'static str, fn(&FakeDaemon, &mut TestAppContext) -> bool);
-    let rows: [Row; 9] = [
+    let rows: [Row; 11] = [
         ("a continuation that added nothing", |daemon, cx| {
             now(
                 daemon,
@@ -176,6 +176,34 @@ fn what_was_missed_is_read_again(cx: &mut TestAppContext) {
                 store.read_with(cx, |s, _| offers_stop(s))
             },
         ),
+        (
+            "a question that failed while only the daemon's word stands",
+            |daemon, cx| {
+                now(daemon, answered("Done.", false), facts(false, false));
+                let (store, _) = open(daemon, "c1", cx);
+                hears(&store, Event::QueueChanged(facts(true, true)), cx);
+                daemon.on::<methods::QueueGet>(|_| {
+                    Err(conduit_daemon::protocol::error("rpc.timeout", "busy"))
+                });
+                store.update(cx, |s, cx| s.refresh_queue(cx));
+                cx.run_until_parked();
+                let kept = store.read_with(cx, |s, _| s.told_of() && s.stoppable());
+                hears(&store, Event::QueueChanged(facts(false, false)), cx);
+                kept && store.read_with(cx, |s, _| !s.stoppable())
+            },
+        ),
+        (
+            "a message written while only the daemon's word stands",
+            |daemon, cx| {
+                now(daemon, answered("Done.", false), facts(false, false));
+                let (store, _) = open(daemon, "c1", cx);
+                let before = store.read_with(cx, |s, _| s.queue_offered());
+                let mut told = facts(true, true);
+                told.offer = true;
+                hears(&store, Event::QueueChanged(told), cx);
+                !before && store.read_with(cx, |s, _| s.queue_offered())
+            },
+        ),
         ("the hand-over to the message that waits", |daemon, cx| {
             let store = running(daemon, cx);
             daemon.returns::<methods::ChatsGet>(queued_answer());
@@ -260,7 +288,8 @@ fn an_answer_heard_to_its_end_shows_one_steady_stop(cx: &mut TestAppContext) {
         messages
     };
     hears(&store, turn_started("a2", &[]), cx);
-    assert_eq!(*seen.borrow(), [true], "at once");
+    // Told again as the chat is read for its question, which changes nothing.
+    assert_eq!(seen.borrow().first(), Some(&true), "at once");
     now(&daemon, with_next("", true), facts(true, true));
     for n in 0..60 {
         let delta = Event::TurnDelta(TurnDelta {
@@ -501,6 +530,25 @@ fn a_missed_answers_words_are_its_stored_ones(cx: &mut TestAppContext) {
     });
 }
 
+/// Auto-Copy of an answer with a plugin's drawing leaves out its source.
+#[gpui_kit::test]
+fn a_finished_answers_words_are_without_a_drawings_source(cx: &mut TestAppContext) {
+    let daemon = FakeDaemon::new();
+    let store = running(&daemon, cx);
+    let drawn = "High water\n\n@@@VIZ-START\n<svg>\n@@@VIZ-END\n\nat six";
+    let mut messages = answered(drawn, false);
+    messages[1].blocks = vec![
+        text_block("High water"),
+        empty_block(MessageBlockKind::PluginDrawing),
+        text_block("at six"),
+    ];
+    now(&daemon, messages, facts(false, false));
+    gap(&store, cx);
+    store.read_with(cx, |s, _| {
+        assert_eq!(s.finished_words("a1", drawn), "High water\n\nat six");
+    });
+}
+
 /// A retry keeps its answer's id, and the failed attempt as a version under
 /// it: only the retry's own end is told.
 #[gpui_kit::test]
@@ -619,6 +667,100 @@ fn the_word_that_nothing_runs_reaches_the_views(cx: &mut TestAppContext) {
     held.release();
     cx.run_until_parked();
     assert!(!shown.get());
+}
+
+/// "Tide" `times` over under the id `a1`: the last is the answer, the others its
+/// versions. Or all of them are versions, of the answer `b1` that came after.
+fn tides(times: usize, replaced: bool) -> Vec<ChatMessageDto> {
+    let mut messages = answered("Tide", false);
+    if replaced {
+        messages[1] = message("b1", "assistant", "Ebb");
+    }
+    messages[1].versions = (usize::from(!replaced)..times)
+        .map(|_| {
+            let mut version = column_version("a1", 0, "m");
+            version.content = "Tide".into();
+            version
+        })
+        .collect();
+    messages
+}
+
+/// An answer in the words of the one before it is told, too, where its end was
+/// missed: once its own stored copy is here, not on the one before's. Asked for
+/// here or only heard of, and also where another answer has taken its place since.
+#[gpui_kit::test]
+fn a_missed_end_in_the_same_words_is_told(cx: &mut TestAppContext) {
+    // Of a turn only heard of, and once another answer is there, the window takes the
+    // first copy that comes.
+    let cases = [
+        (true, false, vec![(1, 0), (2, 1)]),
+        (true, true, vec![(1, 0)]),
+        (true, true, vec![(2, 1)]),
+        (false, false, vec![(1, 0)]),
+        (false, false, vec![(2, 1)]),
+        (false, true, vec![(1, 0)]),
+        (false, true, vec![(2, 1)]),
+    ];
+    for (asked, replaced, copies) in cases {
+        let daemon = FakeDaemon::new();
+        now(&daemon, tides(1, false), facts(false, false));
+        daemon.returns::<methods::TurnsRegenerate>(SendTurnAccepted {
+            chat_id: "c1".into(),
+            user_message_id: "u1".into(),
+            assistant_message_id: "a1".into(),
+        });
+        let (store, _) = open(&daemon, "c1", cx);
+        let finished = told_finished(&store, cx);
+        if asked {
+            store.update(cx, |s, cx| s.regenerate("a1", None, cx));
+        }
+        hears(&store, turn_started("a1", &[]), cx);
+        for (stored, told) in copies {
+            now(&daemon, tides(stored, replaced), facts(false, false));
+            gap(&store, cx);
+            let case = format!("asked {asked}, replaced {replaced}, {stored} stored");
+            assert_eq!(finished.borrow().len(), told, "{case}");
+        }
+        let end = ("a1".to_string(), "Tide".to_string());
+        assert!(finished.borrow().iter().all(|told| *told == end));
+    }
+}
+
+/// Asked for twice, the first in the old words and its end heard, but no copy of it
+/// stored yet: that copy is not the second's, whose end was missed.
+#[gpui_kit::test]
+fn the_copy_of_the_answer_before_tells_no_missed_end(cx: &mut TestAppContext) {
+    let daemon = FakeDaemon::new();
+    now(&daemon, tides(1, false), facts(false, false));
+    daemon.returns::<methods::TurnsRegenerate>(SendTurnAccepted {
+        chat_id: "c1".into(),
+        user_message_id: "u1".into(),
+        assistant_message_id: "a1".into(),
+    });
+    let (store, _) = open(&daemon, "c1", cx);
+    let finished = told_finished(&store, cx);
+    for ends in [true, false] {
+        store.update(cx, |s, cx| s.regenerate("a1", None, cx));
+        hears(&store, turn_started("a1", &[]), cx);
+        if ends {
+            let delta = TurnDelta {
+                chat_id: "c1".into(),
+                message_id: "a1".into(),
+                text: "Tide".into(),
+                append: None,
+                reasoning: None,
+            };
+            hears(&store, Event::TurnDelta(delta), cx);
+            hears(&store, completed_turn("a1"), cx);
+        }
+    }
+    assert_eq!(finished.borrow().len(), 1);
+    for (stored, told) in [(1, 1), (2, 1), (3, 2)] {
+        now(&daemon, tides(stored, false), facts(false, false));
+        gap(&store, cx);
+        assert_eq!(finished.borrow().len(), told, "{stored} stored");
+    }
 }
 
 /// An answer that waited in the outbox and fails before a word is told, its

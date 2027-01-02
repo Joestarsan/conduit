@@ -2,24 +2,35 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart' show CancelToken, DioException;
-import 'package:riverpod/misc.dart' show Override;
+import 'package:riverpod/misc.dart' show Override, ProviderListenable;
 import 'package:riverpod/riverpod.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'package:conduit_core/network/conduit_user_agent.dart';
 import 'package:conduit_core/network/no_redirect_web_socket.dart';
 
+import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart'
+    show isAuthenticatedProvider2;
 import 'package:conduit_core/features/hermes/providers/hermes_providers.dart'
     show hermesOnlyModeProvider;
+import 'package:conduit_core/models/conversation.dart';
 import 'package:conduit_core/models/folder.dart';
+import 'package:conduit_core/models/machine_id.dart'
+    show kChatMachineMetadataKey;
+import 'package:conduit_core/models/model.dart';
 import 'package:conduit_core/providers/app_providers.dart';
+import 'package:conduit_core/providers/chat_picks_session.dart';
 import 'package:conduit_core/features/tools/providers/tools_providers.dart';
 import 'package:conduit_core/services/server_tls_http_client_factory.dart';
 import 'package:conduit_core/utils/debug_logger.dart';
 import 'package:conduit_core/utils/list_loads.dart';
+import 'package:conduit_core/utils/server_version_compat.dart';
 
+import '../models/terminal_agent_model.dart' show terminalAgentTerminalId;
 import '../models/terminal_models.dart';
+import '../services/terminal_list_standing.dart';
 import '../services/terminal_service.dart';
+import 'chat_terminals.dart' show isOwnTerminalId;
 
 /// Opens a socket to a terminal at `uri`, an address `service` gave. For
 /// Open WebUI's own terminals the handshake goes as that service's other
@@ -57,6 +68,48 @@ class TerminalsChanged extends Notifier<int> {
   void changed() => state++;
 }
 
+/// Reads the account's terminals again while they can't be, whoever was told so: as
+/// any list that failed, after a while and once the server answers again
+/// (`UnansweredReads`). Another value each time they could be read again
+/// ([TerminalListStanding.cameBack]), whoever read them.
+///
+/// A list that failed as a whole is tried again by Riverpod, at the same pace: what
+/// that reads is as good here, and the server is asked once: a try that comes after it
+/// ends as it did, and one that comes before waits for it a little.
+final terminalListReadAgainProvider = FutureProvider<Object?>((ref) async {
+  final service = ref.watch(terminalServiceProvider);
+  if (service == null) return null;
+  final standing = TerminalListStanding.of(service);
+  ref.onDispose(standing.changes.listen((_) => ref.invalidateSelf()).cancel);
+  if (standing.failure case final failure?) {
+    // Read since the last try, or for the first time: that was this one.
+    if (!identical(standing.told, failure)) {
+      (standing.told = failure).rethrowIt();
+    }
+    if (!failure.half && standing.underWay == null) {
+      await Future<void>.delayed(_listTriesWithin);
+      if (!ref.mounted) return null;
+    }
+    try {
+      if (identical(standing.failure, failure)) {
+        await (standing.underWay ?? service.getAvailableServers());
+      }
+      standing.failure?.rethrowIt();
+    } finally {
+      standing.told = standing.failure;
+    }
+  }
+  return standing.cameBack;
+});
+
+/// How far apart two tries of the same pace can be that began with one failure.
+const _listTriesWithin = Duration(milliseconds: 250);
+
+/// Whose a list of terminals is: the session's, by its client, and the chat's it was
+/// read for. Riverpod keeps the last list while the next is read, and when that
+/// fails, whoever it was for.
+final _listOwners = Expando<(TerminalService, String)>('terminal-list-owner');
+
 /// The reads of [terminalAvailableServersProvider], one per build. Each chat
 /// session scope has its own ([chatSessionScopedTerminalOverrides]).
 final _terminalListLoadsProvider = Provider<ListLoads>((ref) => ListLoads());
@@ -79,12 +132,49 @@ Future<List<TerminalServerInfo>> _terminalAvailableServers(Ref ref) {
 
   // Only the newest build publishes: Riverpod drops an earlier one's result.
   final load = ref.read(_terminalListLoadsProvider).start();
-  return _probeTerminalServers(
+  return _followTerminalList(
     ref,
     service,
-    sessionScopeId,
-    load,
+    _probeTerminalServers(ref, service, sessionScopeId, load),
   ).whenComplete(load.finish);
+}
+
+/// [read], made once more where it has failed, or half of it, as soon as anyone
+/// could read the list. Not while a terminal runs, or is being connected to: its
+/// connection would go with the list.
+Future<List<TerminalServerInfo>> _followTerminalList(
+  Ref ref,
+  TerminalService service,
+  Future<List<TerminalServerInfo>> read,
+) async {
+  var failed = false;
+  final standing = TerminalListStanding.of(service);
+  void readAgain() {
+    if (!failed || standing.failure != null) return;
+    final terminal = ref.read(terminalConnectionStateProvider);
+    if (terminal.isConnected || terminal.isConnecting) return;
+    ref.invalidateSelf();
+  }
+
+  void hasFailed() {
+    failed = true;
+    if (!ref.mounted) return;
+    ref.listen(terminalConnectionStateProvider, (_, _) => readAgain());
+  }
+
+  ref.onDispose(standing.changes.listen((_) => readAgain()).cancel);
+  try {
+    final servers = await read;
+    if (servers is HalfReadTerminalServers) {
+      hasFailed();
+      // It is no failure to Riverpod, which would try it again.
+      if (ref.mounted) ref.listen(terminalListReadAgainProvider, (_, _) {});
+    }
+    return servers;
+  } catch (_) {
+    hasFailed();
+    rethrow;
+  }
 }
 
 Future<List<TerminalServerInfo>> _probeTerminalServers(
@@ -108,8 +198,9 @@ Future<List<TerminalServerInfo>> _probeTerminalServers(
       )
       .toList(growable: false);
   final servers = listed is HalfReadTerminalServers
-      ? HalfReadTerminalServers(offered, listed.failure)
+      ? HalfReadTerminalServers(offered, listed.failure, error: listed.error)
       : offered;
+  _listOwners[servers] = (service, sessionScopeId);
   // Nobody knows whether the other half has any.
   if (servers is HalfReadTerminalServers && servers.isEmpty) return servers;
   // A real probe succeeded for the current API/session: persist whether
@@ -305,9 +396,10 @@ final terminalSelectedServerProvider = FutureProvider<TerminalServerInfo?>(
 Future<TerminalServerInfo?> _terminalSelectedServer(Ref ref) async {
   final servers = await ref.watch(terminalAvailableServersProvider.future);
   final selectedTerminalId = ref.watch(selectedTerminalIdProvider);
-  final server = resolveSelectedTerminalServerForTest(
+  final server = pickedTerminalServer(
     servers,
     selectedTerminalId,
+    letGo: ref.watch(terminalPicksProvider),
   );
   if (server == null || !server.requiresModelContext) return server;
   // The chat's model's own machine: only this terminal follows a change of
@@ -330,6 +422,7 @@ List<Override> chatSessionScopedTerminalOverrides() => <Override>[
   terminalSessionScopeIdProvider.overrideWith(_terminalSessionScopeId),
   _terminalListLoadsProvider.overrideWith((ref) => ListLoads()),
   terminalAvailableServersProvider.overrideWith(_terminalAvailableServers),
+  chatOwnTerminalProvider.overrideWith(_chatOwnTerminal),
   terminalSelectedServerProvider.overrideWith(_terminalSelectedServer),
   // A file a chat's terminal tool asked to show belongs to that chat.
   terminalDisplayFileProvider.overrideWith(TerminalDisplayFileNotifier.new),
@@ -358,10 +451,6 @@ final class FolderMachine {
   /// Whether the server holds every chat in the folder to it. A machine made
   /// per chat or per model (a template's `scope`) is only suggested.
   final bool fixed;
-
-  /// If a required machine is missing, explain the restriction on every row.
-  bool explainsLockOn(TerminalServerInfo server) =>
-      fixed && (selectionId == null || selectionId == server.selectionId);
 
   @override
   bool operator ==(Object other) =>
@@ -400,6 +489,212 @@ FolderMachine? folderMachineFor(
     name: server?.displayName ?? machineId,
     fixed: !template || (server != null && scope != 'chat' && scope != 'model'),
   );
+}
+
+/// The one machine a chat's turns run on, so that no terminal can be chosen in it:
+/// its coding agent's own, or the one its folder fixes.
+final class ChatMachine {
+  const ChatMachine({
+    required this.selectionId,
+    required this.name,
+    required this.ofAgent,
+  });
+
+  /// The account's terminal for it. Null when the account cannot use it.
+  final String? selectionId;
+
+  /// The machine's listed name, else its id.
+  final String name;
+
+  /// Whether it is the agent's, which the chat's folder does not change.
+  final bool ofAgent;
+
+  /// Where the machine is missing, every row says why none can be chosen.
+  bool explainsLockOn(TerminalServerInfo server) =>
+      selectionId == null || selectionId == server.selectionId;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ChatMachine &&
+      other.selectionId == selectionId &&
+      other.name == name &&
+      other.ofAgent == ofAgent;
+
+  @override
+  int get hashCode => Object.hash(selectionId, name, ofAgent);
+}
+
+/// The machine a chat on [model] in a folder with [folder]'s is held to, judged
+/// against the account's [servers] (null while they are unknown); null where a
+/// terminal can be chosen.
+///
+/// In a new chat ([saved] is false) an agent that was picked holds it to nothing
+/// yet: another terminal chosen there has its own agents.
+ChatMachine? chatMachineFor({
+  required Model? model,
+  required bool saved,
+  required FolderMachine? folder,
+  required List<TerminalServerInfo>? servers,
+}) {
+  final fixed = folder?.fixed ?? false;
+  final agent = terminalAgentTerminalId(model);
+  if (agent != null && (saved || fixed)) {
+    if (servers is HalfReadTerminalServers) servers = null;
+    final server = servers
+        ?.where((s) => s.isSystem && s.selectionId == agent)
+        .firstOrNull;
+    return ChatMachine(
+      selectionId: servers == null ? agent : server?.selectionId,
+      name: server?.displayName ?? agent,
+      ofAgent: true,
+    );
+  }
+  if (folder == null || !fixed) return null;
+  return ChatMachine(
+    selectionId: folder.selectionId,
+    name: folder.name,
+    ofAgent: false,
+  );
+}
+
+/// [chatMachineFor] the open chat, or the new one.
+final chatMachineProvider = Provider<ChatMachine?>(
+  (ref) => chatMachineFor(
+    model: ref.watch(selectedModelProvider),
+    saved: isSavedTerminalChatScopeId(
+      ref.watch(terminalSessionScopeIdProvider),
+    ),
+    folder: ref.watch(chatFolderMachineProvider),
+    servers: ref.watch(terminalAvailableServersProvider).asData?.value,
+  ),
+);
+
+/// The terminals picked by hand in saved chats (null: none), by the chat's id, where a
+/// host shows several chats at once. Each is that chat's alone, until the account's
+/// session ends.
+final chatTerminalPicksProvider =
+    NotifierProvider<ChatTerminalPicks, Map<String, String?>>(
+      ChatTerminalPicks.new,
+    );
+
+class ChatTerminalPicks extends Notifier<Map<String, String?>> {
+  int _presses = 0;
+
+  /// The picks on their way in each chat, oldest first.
+  final _out = <String, Map<int, String?>>{};
+
+  /// The newest one that was taken in each.
+  var _taken = <String, ({int press, String? id})>{};
+
+  @override
+  Map<String, String?> build() {
+    ref.watch(openWebUiAuthSessionEpochProvider);
+    _out.clear();
+    _taken = {};
+    return const {};
+  }
+
+  /// At once: a message sent right after goes with it. What this returns is told
+  /// whether it was taken: a refused one gives way to the last that was, or still
+  /// can be.
+  void Function({required bool taken}) pick(String chatId, String? terminalId) {
+    final press = ++_presses;
+    (_out[chatId] ??= {})[press] = terminalId;
+    final session = _taken;
+    state = {...state, chatId: terminalId};
+    return ({required taken}) {
+      if (!ref.mounted || !identical(session, _taken)) return;
+      if (taken && press > (_taken[chatId]?.press ?? 0)) {
+        _taken[chatId] = (press: press, id: terminalId);
+      }
+      final out = _out[chatId]?..remove(press);
+      if (out != null && out.isEmpty) _out.remove(chatId);
+      final now = _taken[chatId];
+      final next = out?.entries.lastOrNull;
+      state = {
+        for (final MapEntry(:key, :value) in state.entries)
+          if (key != chatId) key: value,
+        if (next != null && next.key > (now?.press ?? 0))
+          chatId: next.value
+        else if (now != null)
+          chatId: now.id,
+      };
+    };
+  }
+}
+
+/// Whether the server keeps a terminal with each saved chat (Open WebUI 0.13.4 and
+/// later), so that one picked there is that chat's alone.
+final chatsHaveTheirOwnTerminalProvider = Provider<bool>((ref) {
+  if (!ref.watch(isAuthenticatedProvider2)) return false;
+  final api = ref.watch(apiServiceProvider);
+  // Also while it is read again.
+  final config = ref.watch(backendConfigProvider).value;
+  return api != null &&
+      config != null &&
+      config.serverId == api.serverConfig.id &&
+      ServerVersionCompat.knownAtLeast(
+            config.version,
+            ServerVersionCompat.chatTerminalVersion,
+          ) ==
+          true;
+});
+
+/// The terminal that [chat] itself was put on: the one of [picks] made in it, else the
+/// one its server keeps with it. Its `id` is null for none. Null where neither says
+/// anything.
+({String? id})? terminalSaidBy(Map<String, String?> picks, Conversation? chat) {
+  if (chat == null) return null;
+  if (picks.containsKey(chat.id)) return (id: picks[chat.id]);
+  return switch (chat.metadata[kChatMachineMetadataKey]) {
+    // One of the account's own: a server that keeps a chat's takes none of those.
+    final String own when own.isEmpty || isOwnTerminalId(own) => (id: null),
+    final String own => (id: own),
+    _ => null,
+  };
+}
+
+/// [terminalSaidBy] the open chat, as the web page opens it. Its `id` is null, too,
+/// where the account can't use that terminal, or nobody knows yet whether it can: no
+/// other takes its place.
+final chatOwnTerminalProvider = Provider<({String? id})?>(_chatOwnTerminal);
+
+({String? id})? _chatOwnTerminal(Ref ref) => chatOwnTerminal(ref.watch);
+
+/// [chatOwnTerminalProvider]'s answer as it is now.
+({String? id})? chatOwnTerminal(
+  T Function<T>(ProviderListenable<T> provider) read,
+) {
+  final picks = read(chatTerminalPicksProvider);
+  final (own, picked) = read(
+    activeConversationProvider.select(
+      (chat) => (terminalSaidBy(picks, chat), picks.containsKey(chat?.id)),
+    ),
+  );
+  final id = own?.id;
+  // No list is read for a chat without one.
+  if (id == null) return own;
+  final servers = read(terminalAvailableServersProvider).value;
+  final owner = (
+    read(terminalServiceProvider),
+    read(terminalSessionScopeIdProvider),
+  );
+  final isOurs = servers != null && _listOwners[servers] == owner;
+  return terminalAsListed(id, isOurs ? servers : null, picked: picked);
+}
+
+/// Terminal [id], which a chat is on, as [servers] have it: none where it is not among
+/// them. Null or half of them can't say that, and take nothing back that was [picked]
+/// here: that one was on a list. Of any other nobody knows yet whether the account can
+/// use it.
+({String? id}) terminalAsListed(
+  String id,
+  List<TerminalServerInfo>? servers, {
+  required bool picked,
+}) {
+  final listed = servers?.where((server) => server.isNamed(id)).firstOrNull;
+  final unread = servers == null || servers is HalfReadTerminalServers;
+  return (id: listed?.selectionId ?? (picked && unread ? id : null));
 }
 
 /// The machine the open chat's folder, or the folder a new chat is started
@@ -549,39 +844,153 @@ final terminalAutoConnectProvider = Provider<bool>((ref) => true);
 final terminalSelectionControllerProvider =
     Provider<TerminalSelectionController>(TerminalSelectionController.new);
 
+/// The terminal picks of the account in use, and whether none was picked while the
+/// account's settings, as they were read, can still name a direct one.
+final terminalPicksProvider = NotifierProvider<TerminalPicks, bool>(
+  TerminalPicks.new,
+);
+
+/// The terminal in force, of [servers]: [selectedId]'s, else the one the account's
+/// settings name, unless that is [letGo] of ([terminalPicksProvider]).
+TerminalServerInfo? pickedTerminalServer(
+  List<TerminalServerInfo> servers,
+  String? selectedId, {
+  required bool letGo,
+}) => selectedId == null && letGo
+    ? null
+    : resolveSelectedTerminalServerForTest(servers, selectedId);
+
+/// Picks a terminal: shown at once, then marked in the account's settings, where the
+/// web page reads the choice of a direct one.
+///
+/// While a pick is out, the last one counts. Once none is, it is what the server took
+/// last: a refused pick is taken back, and the terminals are read anew if any pick was
+/// taken since. All of it ends with the account, as [selectedTerminalIdProvider] does.
+class TerminalPicks extends Notifier<bool> {
+  var _picks = _AccountPicks();
+
+  @override
+  bool build() {
+    // At once as the account changes, not only as the picks are read again.
+    ref.onDispose(() => _picks = _AccountPicks());
+    return false;
+  }
+
+  /// The direct terminal, or none, that the server was last told to mark. Null where
+  /// it was told nothing: the settings say.
+  ({String? id})? get marked => _picks.marked;
+
+  /// Has [show] show [picked], or none, then saves what [find] has for it. Refused,
+  /// or not found, it shows what the server took last, and this throws: unless
+  /// something else was picked since, or another chat was opened, which has a
+  /// terminal of its own.
+  Future<void> pick(
+    String? picked, {
+    required void Function(String? selectionId) show,
+    required FutureOr<TerminalServerInfo?> Function() find,
+  }) async {
+    final picks = _picks;
+    final service = ref.read(terminalServiceProvider);
+    Object chat() => ref.read(chatPicksSessionProvider.notifier).conversation;
+    final conversation = chat();
+    if (picks.out == 0 || !identical(conversation, picks.conversation)) {
+      picks
+        ..conversation = conversation
+        ..taken = ref.read(selectedTerminalIdProvider)
+        ..standing = ref.read(terminalChoiceProvider).standing;
+    }
+    final before = picks.last;
+    final answered = Completer<void>();
+    picks
+      ..last = answered.future
+      ..out += 1;
+    state = picked == null;
+    show(picked);
+    bool current() => ref.mounted && identical(picks, _picks);
+    try {
+      await before;
+      final server = await find();
+      // Never saved for the next account.
+      if (!current()) return;
+      final direct = server != null && server.isDirect
+          ? server.selectionId
+          : null;
+      await service?.updateDirectTerminalSelection(direct);
+      picks
+        ..marked = (id: direct)
+        ..unread = true;
+      if (identical(conversation, picks.conversation)) {
+        picks
+          ..taken = picked
+          ..standing = null;
+      }
+    } catch (_) {
+      if (current() &&
+          picks.out == 1 &&
+          identical(conversation, chat()) &&
+          ref.read(selectedTerminalIdProvider) == picked) {
+        show(picks.taken);
+        if (picks.standing case final standing?) {
+          ref.read(terminalChoiceProvider).back(standing);
+        }
+      }
+      rethrow;
+    } finally {
+      picks.out -= 1;
+      answered.complete();
+      if (current() && picks.out == 0) {
+        if (picks.unread) {
+          picks.unread = false;
+          ref.invalidate(terminalAvailableServersProvider);
+        }
+        state = false;
+      }
+    }
+  }
+}
+
+/// The picks of one account.
+final class _AccountPicks {
+  /// How many the server has not answered yet: they are saved in order.
+  int out = 0;
+
+  /// Done once the last of them was answered.
+  Future<void> last = Future.value();
+
+  /// What was picked in [conversation] as the server last answered.
+  String? taken;
+  Object? conversation;
+
+  /// Whose [taken] was there before any pick; null where it is one.
+  TerminalStanding? standing;
+
+  ({String? id})? marked;
+
+  /// Whether one was taken since the terminals were read for it.
+  bool unread = false;
+}
+
 class TerminalSelectionController {
   TerminalSelectionController(this.ref);
 
   final Ref ref;
 
+  /// Picks [server], or none, as [TerminalPicks.pick] does.
   Future<void> select(TerminalServerInfo? server) async {
-    // The server refuses any other machine for a chat in this folder.
+    // The chat's turns run on no other.
     bool refused() {
-      final folder = ref.read(chatFolderMachineProvider);
-      return folder != null &&
-          folder.fixed &&
-          server?.selectionId != folder.selectionId;
+      final held = ref.read(chatMachineProvider);
+      return held != null && server?.selectionId != held.selectionId;
     }
 
     if (refused()) return;
-    final service = ref.read(terminalServiceProvider);
-    if (service != null) {
-      await service.updateDirectTerminalSelection(
-        server != null && server.isDirect ? server.selectionId : null,
-      );
-    }
-    // The folder's machine may have been read meanwhile.
-    if (refused()) return;
+    await ref
+        .read(terminalPicksProvider.notifier)
+        .pick(server?.selectionId, show: _show, find: () => server);
+  }
 
-    final selectedTerminalNotifier = ref.read(
-      selectedTerminalIdProvider.notifier,
-    );
-    if (server == null) {
-      selectedTerminalNotifier.clear();
-    } else {
-      selectedTerminalNotifier.set(server.selectionId);
-    }
-
+  void _show(String? selectionId) {
+    ref.read(selectedTerminalIdProvider.notifier).set(selectionId);
     _resetTerminalState();
   }
 
@@ -624,7 +1033,6 @@ class TerminalSelectionController {
     ref
         .read(terminalConnectionStateProvider.notifier)
         .set(const TerminalConnectionState.disconnected());
-    refreshAvailableServers();
     requestTerminalRefresh();
   }
 }

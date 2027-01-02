@@ -4,12 +4,16 @@ import 'package:conduit_core/features/terminal/models/terminal_models.dart';
 import 'package:conduit_core/features/terminal/providers/terminal_providers.dart';
 import 'package:conduit_core/features/terminal/services/terminal_service.dart';
 import 'package:conduit_core/features/tools/providers/tools_providers.dart';
+import 'package:conduit_core/models/machine_id.dart';
+import 'package:conduit_core/models/conversation.dart';
 import 'package:conduit_core/models/model.dart';
 import 'package:conduit_core/models/server_config.dart';
+import 'package:conduit_core/models/server_user_settings.dart';
 import 'package:conduit_core/persistence/preferences_store.dart';
 import 'package:conduit_core/ports/key_value_store.dart';
 import 'package:conduit_core/providers/app_providers.dart';
 import 'package:conduit_core/services/api_service.dart';
+import 'package:conduit_core/services/settings_service.dart';
 import 'package:conduit_core/services/worker_manager.dart';
 import 'package:conduit_protocol/conduit_protocol.dart' hide ReviewerMode;
 import 'package:conduit_services/conduit_services.dart';
@@ -53,6 +57,9 @@ class _AgentsApi extends ApiService {
         workerManager: WorkerManager(),
       );
 
+  /// Runs while the agents are asked for.
+  void Function()? asked;
+
   @override
   Future<List<Model>> getModels({
     bool includeHidden = false,
@@ -68,9 +75,12 @@ class _AgentsApi extends ApiService {
     bool forAutomation = false,
     String? automationId,
     ApiAuthSnapshot? authSnapshot,
-  }) async => [
-    if (terminalId == 'north') const Model(id: _agent, name: 'Codex'),
-  ];
+  }) async {
+    asked?.call();
+    return [
+      if (terminalId == 'north') const Model(id: _agent, name: 'Codex'),
+    ];
+  }
 }
 
 /// What the server offers; its first is the account's usual one.
@@ -95,6 +105,11 @@ void main() {
   late List<String> offered;
   late List<TerminalServerInfo> terminals;
   ApiService? api;
+  late bool ownTerminals;
+
+  /// The terminal that the server keeps with each chat.
+  String? stored;
+  late ServerUserSettings ofTheAccount;
   late ModelsService models;
   late ProviderContainer container;
 
@@ -105,15 +120,31 @@ void main() {
     offered = [_usual, _kestrel, _owl];
     terminals = [_north];
     api = null;
+    ownTerminals = false;
+    stored = null;
+    ofTheAccount = const ServerUserSettings();
     container = ProviderContainer(
       overrides: [
         modelsProvider.overrideWith(() => _Offered(offered)),
         apiServiceProvider.overrideWith((ref) => api),
         terminalAgentsSupportedProvider.overrideWithValue(true),
+        chatsHaveTheirOwnTerminalProvider.overrideWith((ref) => ownTerminals),
         terminalAvailableServersProvider.overrideWith((ref) async => terminals),
         terminalServiceProvider.overrideWithValue(_Terminals(() => terminals)),
         reviewerModeProvider.overrideWith(_NoReviewer.new),
+        personalizationSettingsProvider.overrideWithBuild(
+          (_, _) => ofTheAccount,
+        ),
         openWebUiAccountAvailableProvider.overrideWithValue(true),
+        loadConversationProvider.overrideWith(
+          (ref, id) async => Conversation(
+            id: id,
+            title: 'Tides',
+            createdAt: DateTime.utc(2026),
+            updatedAt: DateTime.utc(2026),
+            metadata: {kChatMachineMetadataKey: ?stored},
+          ),
+        ),
       ],
     );
     addTearDown(container.dispose);
@@ -140,6 +171,87 @@ void main() {
       toChat: chat,
       model: await models.modelOf(sending, model),
     );
+  }
+
+  test('the coding agents in a chat are those of the terminal it was put on, '
+      'and a pick there says that they changed', () async {
+    api = _AgentsApi();
+    container.invalidate(apiServiceProvider);
+    final changed = <String>[];
+    final bus = EventBus()..tap((event, _, _) => changed.add(event));
+    final told = ModelsService(container, events: bus);
+    Future<List<String>> agents(String chat) async => [
+      for (final agent
+          in (await told.list(ModelListQuery(chatId: chat))).agents)
+        agent.id,
+    ];
+    check(await agents('tides')).isEmpty();
+    await pumpEventQueue();
+    changed.clear();
+
+    container.read(chatTerminalPicksProvider.notifier).pick('tides', 'north')(
+          taken: true,
+        );
+    check(changed).contains(ConduitEventSpecs.modelsChanged.name);
+    check(await agents('tides')).deepEquals([_agent]);
+    check(await agents('kelp')).isEmpty();
+
+    container.read(selectedTerminalIdProvider.notifier).set('north');
+    container.read(chatTerminalPicksProvider.notifier).pick('tides', null)(
+          taken: true,
+        );
+    check(await agents('tides')).isEmpty();
+    check(await agents('kelp')).deepEquals([_agent]);
+  });
+
+  test('a chat that is put on another terminal elsewhere while its models are listed '
+      'has none of the agents of the one it was on', () async {
+    final server = _AgentsApi();
+    api = server;
+    stored = 'north';
+    container.invalidate(apiServiceProvider);
+    Future<List<String>> agents() async => [
+      for (final agent
+          in (await models.list(const ModelListQuery(chatId: 'tides'))).agents)
+        agent.id,
+    ];
+    check(await agents()).deepEquals([_agent]);
+    server.asked = () {
+      stored = 'quay';
+      container.invalidate(loadConversationProvider);
+    };
+    check(await agents()).isEmpty();
+  });
+
+  for (final eachItsOwn in [true, false]) {
+    test('a coding agent picked in a saved chat takes that chat to its terminal, '
+        '${eachItsOwn ? 'and no other' : 'and the others, where there is one '
+              'for all'}', () async {
+      api = _AgentsApi();
+      ownTerminals = eachItsOwn;
+      container.invalidate(apiServiceProvider);
+      final picks = container.read(chatTerminalPicksProvider.notifier);
+      if (eachItsOwn) {
+        picks.pick('tides', 'north')(taken: true);
+      } else {
+        container.read(selectedTerminalIdProvider.notifier).set('north');
+      }
+      await models.select(_agent, chatId: 'tides');
+      check(pickedIn('tides')).equals(_agent);
+      check(container.read(chatTerminalPicksProvider))
+          .deepEquals({if (eachItsOwn) 'tides': 'north'});
+      check(container.read(selectedTerminalIdProvider))
+          .equals(eachItsOwn ? null : 'north');
+      check(container.read(selectedModelProvider)?.id)
+          .equals(eachItsOwn ? null : _agent);
+
+      // One that said nothing keeps the agent's when the one for all changes.
+      container.read(selectedTerminalIdProvider.notifier).set('north');
+      await models.select(_agent, chatId: 'kelp');
+      check(container.read(chatTerminalPicksProvider)).deepEquals({
+        if (eachItsOwn) ...{'tides': 'north', 'kelp': 'north'},
+      });
+    });
   }
 
   /// What still waits for a chat: the next one takes it.
@@ -270,4 +382,62 @@ void main() {
       check(await models.modelOf(turn)).equals(_usual);
     },
   );
+
+  // The phones have the same order: new_chat_default_test.dart in the core.
+  for (final (what, conduits, accounts, pickedHere, named, then)
+      in <(String, String?, String?, String?, String?, String)>[
+        (
+          'what a message names, its folder\'s say',
+          _usual,
+          null,
+          _owl,
+          'gull',
+          'gull',
+        ),
+        ('the pick made in it', _usual, null, _owl, null, _owl),
+        ('the Default Model', _usual, null, null, null, _usual),
+        (
+          'the one of Conduit before the account\'s',
+          _usual,
+          _owl,
+          null,
+          null,
+          _usual,
+        ),
+        ('the account\'s', null, _owl, null, null, _owl),
+        ('the last pick, with none set', null, null, null, null, _kestrel),
+        (
+          'the last pick, the one set being gone',
+          'heron',
+          null,
+          null,
+          null,
+          _kestrel,
+        ),
+      ]) {
+    for (final temporary in [false, true]) {
+      test('a ${temporary ? 'temporary' : 'new'} chat is on $what', () async {
+        offered = [_usual, _kestrel, _owl, 'gull'];
+        ofTheAccount = ServerUserSettings(defaultModelIds: [?accounts]);
+        await container.read(personalizationSettingsProvider.future);
+        await container
+            .read(appSettingsProvider.notifier)
+            .setDefaultModel(conduits);
+        final models = ModelsService(container, windowsPickModels: true);
+        await models.select(_kestrel, chatId: 'another');
+        if (pickedHere != null) {
+          await models.select(pickedHere, temporary: temporary);
+        }
+        final listed = await models.list(ModelListQuery(temporary: temporary));
+        if (named == null) check(listed.selectedId).equals(then);
+        // The picker has the same one at hand.
+        check(listed.defaultId)
+            .equals(offered.contains(conduits) ? conduits : accounts);
+        final sending = await models.sending(null, temporary: temporary);
+        check(await models.modelOf(sending, named)).equals(then);
+        // The chat it was picked in stays on it.
+        check(await models.modelFor('another')).equals(_kestrel);
+      });
+    }
+  }
 }

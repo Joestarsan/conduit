@@ -1,0 +1,8 @@
+{
+  "options": [
+    "High",
+    "Low"
+  ],
+  "danger": true,
+  "several": true
+}

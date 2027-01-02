@@ -190,6 +190,10 @@ pub struct AccountUser {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    /// What an empty chat greets with, by the core's rule (`deriveGreetingName`):
+    /// the first name, where it can tell it. Null without any name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub greeting_name: Option<String>,
     /// As the server reported it: usually a server-relative path, which the
     /// window loads through `/files` like any other server image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1865,6 +1869,27 @@ pub struct AnswerPresentationDto {
     /// The More menu in display order. See `inlineActionIds`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub more_action_ids: Option<Vec<String>>,
+    /// What this answer asks that a button can answer, while it is the chat's
+    /// last message. Draw a button for each answer: pressed, its words go as a
+    /// message of their own, unless it takes `AnswerQuestionDto.several`. Hosts offer none while another message follows or
+    /// waits to be sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<AnswerQuestionDto>,
+}
+
+/// A question an answer asks. Its words are a model's: plain text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerQuestionDto {
+    /// Empty for a yes or a no, which the host says in its language.
+    pub options: Vec<String>,
+    /// A yes does harm.
+    #[serde(default)]
+    pub danger: bool,
+    /// It takes more than one of `options`, which go in one message: the ones
+    /// chosen in their order, a line each.
+    #[serde(default)]
+    pub several: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3150,7 +3175,7 @@ pub struct AutomationDraftState {
 ///    `reasoning`, `toolCalls`, `codeInterpreter` and `details`, any number
 ///    of each; reasoning, tool calls and code-interpreter runs with nothing
 ///    between them may show as one group (`MessageBlockDto.group`);
-/// 5. `madeArtifacts`, then `madeItems` -- at most one of each;
+/// 5. `madeArtifacts`, `madeItems`, then `hermesShown` -- at most one of each;
 /// 6. `error` -- at most one;
 /// 7. `codeExecution` -- one per execution;
 /// 8. `sources` -- at most one;
@@ -3243,6 +3268,12 @@ pub enum MessageBlockKind {
     /// without one). Hosts word each state themselves.
     #[serde(rename = "compaction")]
     Compaction,
+    /// A drawing that Open WebUI's plugin "Inline Visualizer" has in the answer's
+    /// text, in its place among the content: only the web client can draw it. It
+    /// has no fields; hosts say so in words of their own, and link to the chat's
+    /// page where it has one.
+    #[serde(rename = "pluginDrawing")]
+    PluginDrawing,
     /// The artifacts the answer made or changed with Open WebUI's
     /// `manage_artifact` tool, which its server keeps
     /// (`MessageBlockDto.madeArtifacts`): one chip each, which opens its page
@@ -3256,10 +3287,50 @@ pub enum MessageBlockKind {
     /// `madeArtifacts`.
     #[serde(rename = "madeItems")]
     MadeItems,
+    /// What a Hermes agent asked its own desktop app to show beside the chat
+    /// (`MessageBlockDto.hermesShown`). The model was told that it is open: a
+    /// line for each says what it was.
+    #[serde(rename = "hermesShown")]
+    HermesShown,
     /// A value this build does not know, from a newer daemon. It decodes
     /// only: it encodes as `"unknown"`, which the daemon refuses.
     #[serde(other, rename = "unknown")]
     Unknown,
+}
+
+/// Where a `HermesShownDto` is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HermesShownPlaceDto {
+    /// A web page: a press opens `HermesShownDto.target` as it would a link in
+    /// the answer, through the same check.
+    #[serde(rename = "web")]
+    Web,
+    /// On the computer Hermes runs on: offer to copy it, and open nothing. The
+    /// same name here is another file, or another server.
+    #[serde(rename = "hermesComputer")]
+    HermesComputer,
+    /// Nothing that may be opened: offer to copy it.
+    #[serde(rename = "other")]
+    Other,
+    /// A value this build does not know, from a newer daemon. It decodes
+    /// only: it encodes as `"unknown"`, which the daemon refuses.
+    #[serde(other, rename = "unknown")]
+    Unknown,
+}
+
+/// An address or a file a Hermes agent asked to have shown. Never opened by
+/// itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesShownDto {
+    /// The address or the path, always shown whole.
+    pub target: String,
+    /// The model's words for it: plain text on one line, never markdown, and
+    /// shown and read out after `target`. Null when it gave none, or some that
+    /// could pass for an address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub place: HermesShownPlaceDto,
 }
 
 /// What a `MadeItemDto` is.
@@ -3518,6 +3589,10 @@ pub struct MessageBlockDto {
     /// `madeItems`: in the order the answer last changed them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_items: Option<Vec<MadeItemDto>>,
+    /// `hermesShown`: each target once, in the order they were asked for, the
+    /// last five.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hermes_shown: Option<Vec<HermesShownDto>>,
     /// `changedFiles`: each changed file, in the order the tools changed
     /// them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3736,6 +3811,14 @@ pub enum StatusPhrase {
     HermesToolFailed,
     #[serde(rename = "processing")]
     Processing,
+    /// The answer went without `MessageStatusDto.tool`, which the user is not
+    /// signed in to. The description is the server's own line for it.
+    #[serde(rename = "toolLeftOut")]
+    ToolLeftOut,
+    /// The same once the user has signed in to `MessageStatusDto.tool`, in an answer
+    /// told as `toolLeftOut` before.
+    #[serde(rename = "sentWithoutTool")]
+    SentWithoutTool,
     /// A value this build does not know, from a newer daemon. It decodes
     /// only: it encodes as `"unknown"`, which the daemon refuses.
     #[serde(other, rename = "unknown")]
@@ -3748,11 +3831,12 @@ pub enum StatusPhrase {
 pub struct MessageStatusDto {
     /// What the line reads, worded as Open WebUI's client words it.
     pub description: String,
-    /// When `description` is core's own wording rather than Open WebUI's:
-    /// which, for the window to word in its own language.
+    /// When `description` is core's own wording rather than Open WebUI's, or
+    /// core has better words than the server's: which, for the window to word in
+    /// its own language.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phrase: Option<StatusPhrase>,
-    /// The tool `hermesToolFailed` names.
+    /// The tool `hermesToolFailed`, `toolLeftOut` or `sentWithoutTool` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
     /// How many sources `sourcesRetrieved` found.
@@ -4265,6 +4349,38 @@ pub enum CallNotice {
     ReplyIncomplete,
     #[serde(rename = "transcriptNotSaved")]
     TranscriptNotSaved,
+    /// The call was held to talk, and no words were heard.
+    #[serde(rename = "nothingHeard")]
+    NothingHeard,
+    /// It was held as long as it can be: what was said by then went.
+    #[serde(rename = "holdTooLong")]
+    HoldTooLong,
+    /// What was said over an answer didn't go out, and waits unsent in the
+    /// call's chat.
+    #[serde(rename = "wordsWait")]
+    WordsWait,
+    /// A value this build does not know, from a newer daemon. It decodes
+    /// only: it encodes as `"unknown"`, which the daemon refuses.
+    #[serde(other, rename = "unknown")]
+    Unknown,
+}
+
+/// What the end of a press on the microphone, by its button or its key, means:
+/// the core's `HoldToTalkEnd`, by the cases of its `hold_to_talk.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CallHoldEnd {
+    /// A tap: the call mutes, or listens on.
+    #[serde(rename = "tap")]
+    Tap,
+    /// What was said goes.
+    #[serde(rename = "send")]
+    Send,
+    /// What was said is thrown away.
+    #[serde(rename = "discard")]
+    Discard,
+    /// As `discard`, too short to have been a hold: all is as before.
+    #[serde(rename = "undo")]
+    Undo,
     /// A value this build does not know, from a newer daemon. It decodes
     /// only: it encodes as `"unknown"`, which the daemon refuses.
     #[serde(other, rename = "unknown")]
@@ -4372,12 +4488,24 @@ pub struct CallState {
     /// The request `canStopWork` is about (`CallStopWork.request`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_request: Option<i64>,
+    /// Whether the answer waits for an approval or an answer, which the
+    /// person gives in the chat. The state line says so in place of `phase`,
+    /// and opens the chat.
+    #[serde(default)]
+    pub waits_in_chat: bool,
     /// The meter, 0 to 1: the microphone while listening, the voice while
     /// it speaks (realtime).
     #[serde(default)]
     pub level: f64,
     #[serde(default)]
     pub muted: bool,
+    /// Whether the call rests muted and listens while it is held
+    /// (`calls.beginTalking`), and whether it is `held` now: letting go still
+    /// decides something.
+    #[serde(default)]
+    pub hold_to_talk: bool,
+    #[serde(default)]
+    pub held: bool,
     #[serde(default)]
     pub can_pause: bool,
     #[serde(default)]
@@ -4421,8 +4549,11 @@ impl Default for CallState {
             model_missed_words: Default::default(),
             can_stop_work: Default::default(),
             work_request: None,
+            waits_in_chat: Default::default(),
             level: Default::default(),
             muted: Default::default(),
+            hold_to_talk: Default::default(),
+            held: Default::default(),
             can_pause: Default::default(),
             can_resume: Default::default(),
             started_at_ms: None,
@@ -4446,6 +4577,13 @@ fn default_call_state_phase() -> CallPhase {
 #[serde(rename_all = "camelCase")]
 pub struct CallStopWork {
     pub request: i64,
+}
+
+/// Params for `calls.endTalking`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallEndTalking {
+    pub end: CallHoldEnd,
 }
 
 /// Params for `calls.start`: a call in chat `chatId`, or in a new chat
@@ -4487,6 +4625,11 @@ pub enum CallCommandKind {
     /// said in it, then its end. Another listen may begin before they come.
     #[serde(rename = "finishListen")]
     FinishListen,
+    /// From now on `CallCommand.throughPauses` says whether a pause ends an
+    /// utterance of listen `CallCommand.listen`. Once it does again, a pause is
+    /// counted from there.
+    #[serde(rename = "listenThrough")]
+    ListenThrough,
     /// Open the realtime audio: the microphone and the speaker on one
     /// echo-cancelled engine, over `WS` `CallCommand.path`. Answered once
     /// the audio runs, or with why it cannot.
@@ -4519,6 +4662,11 @@ pub struct CallCommand {
     pub listen: i64,
     #[serde(default)]
     pub continuous: bool,
+    /// With `CallCommandKind.listen` and `CallCommandKind.listenThrough`: no
+    /// pause, and no wait for the first word, ends an utterance, as the call is
+    /// held to talk. It goes on until the listen is stopped or finished.
+    #[serde(default)]
+    pub through_pauses: bool,
     /// The model whose backend transcribes (server speech).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
@@ -4943,7 +5091,8 @@ pub struct ChannelMessageDto {
     pub edited_at_ms: Option<i64>,
     #[serde(default)]
     pub reactions: Vec<ChannelReaction>,
-    /// Whether the signed-in user wrote it, and so may edit or delete it.
+    /// Whether the signed-in user wrote it. Whether they may edit or delete it is
+    /// `ChannelDetails.changesOwn`.
     #[serde(default)]
     pub mine: bool,
     /// Who is speaking, for grouping a run of messages under one name: a
@@ -5004,6 +5153,36 @@ pub struct ChannelMessages {
     /// than the channel's page. Null when it could not be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<ChannelMessageDto>,
+    /// With the newest page: what was written here and wasn't sent, in the
+    /// order written. Nothing of it goes out by itself. `channels.post` with the
+    /// same words, files and place sends one once more, and asks the server for
+    /// it first; `channels.dropUnsent` lets go of it. One the server turns out to
+    /// have is told as removed.
+    #[serde(default)]
+    pub unsent: Vec<ChannelUnsentDto>,
+}
+
+/// A message that wasn't sent, kept on the device until it is or is let go of.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelUnsentDto {
+    /// As it is shown. Its id is this device's.
+    pub message: ChannelMessageDto,
+    /// The server's time of the newest message there was as it was written: it
+    /// stands behind that. 0 where there was none, and null where none was known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_ms: Option<i64>,
+}
+
+/// Reply to `channels.restoreUnsent`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelUnsentRestored {
+    /// The message, there again as it was. None when there was nothing to undo any more:
+    /// another was let go of since, its channel was left, the account changed, or the
+    /// server has it after all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsent: Option<ChannelUnsentDto>,
 }
 
 /// Params for `channels.post`.
@@ -5351,6 +5530,13 @@ pub struct ChannelDetails {
     /// An admin: may delete anyone's message, not only their own.
     #[serde(default)]
     pub moderator: bool,
+    /// May edit and delete their own messages (the core's `channelMessageActions`).
+    #[serde(default = "default_channel_details_changes_own")]
+    pub changes_own: bool,
+}
+
+fn default_channel_details_changes_own() -> bool {
+    true
 }
 
 /// Params for `channels.focus`: the channel in front of the user now (its
@@ -5360,6 +5546,26 @@ pub struct ChannelDetails {
 pub struct ChannelFocus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+}
+
+/// Params for `channels.answering`: the message that this window's next one in the
+/// channel answers, or none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelAnswering {
+    pub channel_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+}
+
+/// Payload of `channels.answerGone`: whether message `messageId`, which the next
+/// one in the channel was to answer, or one on its way, is `gone`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelAnswerChanged {
+    pub channel_id: String,
+    pub message_id: String,
+    pub gone: bool,
 }
 
 /// Params for `channels.resolveLink`: a link as the message holds it.
@@ -5944,6 +6150,9 @@ pub enum ChatRefusalKind {
     /// Its move: it is in the folder it was in.
     #[serde(rename = "moved")]
     Moved,
+    /// Its delete: it is back.
+    #[serde(rename = "deleted")]
+    Deleted,
     /// Any change: the server no longer has it.
     #[serde(rename = "gone")]
     Gone,
@@ -5961,6 +6170,10 @@ pub struct ChatChangeRefused {
     pub refusal: ChatRefusalKind,
     /// The chat's title. Empty when it has none.
     pub title: String,
+    /// The chat, where its own settings weren't taken. Null where they were, as
+    /// its pin, archive, folder or name was refused alone, or its delete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_of: Option<String>,
 }
 
 /// What a chat's More menu offers for its own settings (Open WebUI only).
@@ -7148,9 +7361,10 @@ pub struct QueuedCompletionDto {
     #[serde(default)]
     pub parent_gone: bool,
     /// Why it waits, when that is its server being set to always use
-    /// Tailscale while Tailscale can't reach it, or a list of saved servers
-    /// that could not be read: the refusal's `reason` (`off`, `needsLogin`,
-    /// `notInBuild`, `noRoute`, `savedServersUnread`, …), as an `RpcError` of
+    /// Tailscale while Tailscale can't reach it, its device turning this one
+    /// away on the tailnet, or a list of saved servers that could not be read:
+    /// the refusal's `reason` (`off`, `needsLogin`, `notInBuild`, `noRoute`,
+    /// `notAllowed`, `savedServersUnread`, …), as an `RpcError` of
     /// `net.tailscaleNotConnected` names it. A screen then says that instead
     /// of waiting for the server to be reachable. Null otherwise, and while
     /// the refusal is still pending (the node starting).
@@ -7894,6 +8108,12 @@ pub struct ComposerOptions {
     /// server, and a direct model never reaches it.
     #[serde(default)]
     pub mcp_tools: Vec<ToolSummary>,
+    /// What a message to this model can't have beside `mcpTools`: `webSearch`, where
+    /// its provider does the search, and `imageGeneration`. While one of these is on, the
+    /// servers that were turned on rest: they show as off, with why, and don't go with a
+    /// message. They stay chosen. Turning one on turns these off.
+    #[serde(default)]
+    pub mcp_rests_beside: Vec<String>,
     /// Open WebUI's toggle filters (the server's `toggle` functions), as
     /// mobile's + panel lists them under Filters.
     #[serde(default)]
@@ -7934,12 +8154,14 @@ pub struct ComposerOptions {
     /// `@` lists the server's users and channels besides the models.
     #[serde(default)]
     pub mentions: bool,
-    /// The selected model is Hermes on a Desktop Gateway: a message typed
-    /// while it answers goes to the running turn (`turns.steer`).
+    /// The selected model is Hermes on a Desktop Gateway, in a new chat or a
+    /// Hermes session's own: a message typed while it answers goes to the
+    /// running turn (`turns.steer`). In an Open WebUI chat it is queued.
     #[serde(default)]
     pub steer: bool,
     /// The gateway can also redirect a running turn (`turns.steer` with
-    /// `redirect`): a Desktop Gateway of contract 4 or later.
+    /// `redirect`): where `steer` is, on a Desktop Gateway of contract 4 or
+    /// later.
     #[serde(default)]
     pub redirect: bool,
     /// `@` completes the gateway's paths and references
@@ -8029,11 +8251,18 @@ pub struct ComposerOptions {
     /// a Hermes or a LibreChat one, and for a chat that is open already.
     #[serde(default)]
     pub chat_in_folder: bool,
-    /// The machine the chat's folder holds every chat in it to (Open WebUI
-    /// 0.13.5), which its turns run on whatever the account selects: the
-    /// Terminal section offers no other. Null when the folder fixes none.
+    /// The machine the chat's turns run on whatever the account selects, so the
+    /// Terminal section offers no other: a coding agent's own, or the one that the
+    /// chat's folder holds every chat in it to (Open WebUI 0.13.5). Null where a
+    /// terminal can be chosen, as in a new chat in which an agent was only picked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_terminal: Option<FolderTerminal>,
+    /// The terminal the saved chat is on where each chat has its own (Open WebUI
+    /// 0.13.4 and later): the Terminal section ticks it, and `terminal.select` from
+    /// the chat changes that chat's alone. Null where `terminal.servers` says it
+    /// for all: in a new chat, on an older server, and under `folderTerminal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_terminal: Option<ChatTerminal>,
 }
 
 impl Default for ComposerOptions {
@@ -8044,6 +8273,7 @@ impl Default for ComposerOptions {
             image_generation: Default::default(),
             tools: Default::default(),
             mcp_tools: Default::default(),
+            mcp_rests_beside: Default::default(),
             filters: Default::default(),
             filter_defaults: Default::default(),
             code_interpreter: Default::default(),
@@ -8071,6 +8301,7 @@ impl Default for ComposerOptions {
             own_effort_control: Default::default(),
             chat_in_folder: Default::default(),
             folder_terminal: None,
+            chat_terminal: None,
         }
     }
 }
@@ -8143,17 +8374,31 @@ pub struct ComparisonFeaturesDto {
     pub images: Vec<String>,
 }
 
-/// A folder's machine, which every chat in the folder runs on.
+/// The terminal a chat is on (`ComposerOptions.chatTerminal`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatTerminal {
+    /// As `terminal.select` names it; null for none, and for one that the account
+    /// can't use or that is gone: its turns name none then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+/// The one machine a chat's turns run on: the one its folder fixes, or its coding
+/// agent's own.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderTerminal {
     /// The terminal (as `terminal.select` names it) the chat runs on; null
-    /// when the account cannot use the folder's machine, so its turns run on
-    /// none.
+    /// when the account cannot use the machine, so its turns run on none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// The machine's name, else its id.
     pub name: String,
+    /// It is the coding agent's own, whatever the folder fixes: say that the agent
+    /// runs there, and not that the folder allows no other.
+    #[serde(default)]
+    pub of_agent: bool,
 }
 
 /// A knowledge base, as the `#` menu lists it.
@@ -8281,6 +8526,11 @@ fn default_attachment_availability_images() -> bool {
 pub struct ComposerSearch {
     #[serde(default)]
     pub query: String,
+    /// For `skills.search`: asks for the skills on this chat's Open Terminal
+    /// alone, each marked `SkillSummary.onTerminal`. A search without it lists
+    /// the server's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_terminal_of: Option<ComposerOptionsQuery>,
 }
 
 /// A user or channel the `@` menu offers.
@@ -8312,6 +8562,9 @@ pub struct SkillSummary {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// It is on the chat's Open Terminal, not on the server.
+    #[serde(default)]
+    pub on_terminal: bool,
 }
 
 /// Reply to `skills.search`.
@@ -9480,6 +9733,12 @@ pub struct EmbedDocumentQuery {
     /// Apple model's, Hermes's or LibreChat's.
     #[serde(default = "default_embed_document_query_under_server_rule")]
     pub under_server_rule: bool,
+    /// Whether an HTML page may ask to send a message, for a window that puts
+    /// it to the person by the core's rule (`page_messages.json`): it posts
+    /// `{"type":"sendMessage","text":"…"}` to `conduitHost`, from its main
+    /// frame. Never for a web page's address.
+    #[serde(default)]
+    pub asks_to_send: bool,
 }
 
 fn default_embed_document_query_under_server_rule() -> bool {
@@ -10035,7 +10294,8 @@ pub struct FolderUpdate {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// An empty alias clears the icon.
+    /// An alias of `FolderSettings.iconChoices`, or any one emoji, which is
+    /// saved as Open WebUI's own picker saves it. An empty one clears the icon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -10046,14 +10306,31 @@ pub struct FolderUpdate {
     pub knowledge: Option<Vec<FolderKnowledgeItem>>,
 }
 
+/// Payload of `folders.changeRefused`: a change of a folder that the server
+/// refused after it was answered as saved. The folder is as the server has it
+/// again, and `change` is what was asked for, kept nowhere else: a window says
+/// so and offers it again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderChangeRefused {
+    /// The folder's name.
+    pub name: String,
+    pub change: FolderUpdate,
+}
+
 /// Reply to `folders.draftModel`: what a new chat in the folder starts on.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderDraftModel {
     pub folder_id: String,
-    /// Available slots in order. Use the first or the account default if empty.
+    /// Available slots in order; the first is the chat's. Empty while no model of the
+    /// account is known: the chat then has none, whatever is selected elsewhere.
     #[serde(default)]
     pub model_ids: Vec<String>,
+    /// The folder has no model of its own: `modelIds` is the account's, which changes
+    /// with the Default Model and the selection. Ask again on `models.changed`.
+    #[serde(default)]
+    pub from_account: bool,
     /// The folder saved models, but the server offers none of them.
     #[serde(default)]
     pub missing: bool,
@@ -10554,6 +10831,40 @@ pub struct HermesSessions {
     /// with Show.
     #[serde(default)]
     pub hidden_scheduled_runs: i64,
+    /// The conversations that are not pinned, by project, in the order to show
+    /// them in. Any in no group here stand above them: nobody knows yet where they
+    /// belong. Null: the list is not grouped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects: Option<Vec<HermesProjectGroupDto>>,
+    /// Group by Project (`AppSettings.hermesGroupByProject`) can be offered: the
+    /// connection is a Desktop Gateway.
+    #[serde(default)]
+    pub can_group_by_project: bool,
+    /// It is on, and this gateway is too old to say which project a chat is in.
+    #[serde(default)]
+    pub projects_too_old: bool,
+}
+
+/// One project's conversations in the Hermes list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesProjectGroupDto {
+    /// Hermes's id, by which a window keeps the group closed. Null for the
+    /// conversations in no project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Its name; empty for the conversations in none, which the window names.
+    #[serde(default)]
+    pub name: String,
+    /// `#rrggbb`, where somebody chose one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// One of its conversations is unread.
+    #[serde(default)]
+    pub unread: bool,
+    /// Its conversations, newest first (`HermesSessionDto.id`).
+    #[serde(default)]
+    pub session_ids: Vec<String>,
 }
 
 /// Params naming a Hermes session, job, or anything else by id.
@@ -12517,22 +12828,17 @@ pub struct HermesRoomMessage {
     pub connection: Option<String>,
 }
 
-/// Reply to `hermes.rooms.send`.
-///
-/// Sent: Hermes has the words (the field clears). Otherwise the words stay
-/// in the field: refused before Hermes posted anything (with Hermes's
-/// `detail` when it gave one), or unclear -- Hermes may have them, and
-/// sending again posts them at most once (the room's view keeps
-/// `HermesRoomView.unsentText` until its log settles it).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+/// Params for `hermes.rooms.sendAgain` and `hermes.rooms.dropUnsent`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct HermesRoomSendResult {
-    #[serde(default)]
-    pub sent: bool,
-    #[serde(default)]
-    pub refused: bool,
+pub struct HermesRoomUnsentRef {
+    pub room_id: String,
+    /// The message's row (`HermesRoomItemDto.key`).
+    pub key: String,
+    /// The Hermes connection this was asked under (`HermesChanged.connection`):
+    /// refused (`sessionExpired`) once another connection is in use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
+    pub connection: Option<String>,
 }
 
 /// Reply to `hermes.rooms.stop`: how many tasks stopped.
@@ -12589,6 +12895,22 @@ pub enum HermesRoomItemKind {
     /// `HermesRoomItemDto.actionable`.
     #[serde(rename = "pause")]
     Pause,
+    /// A value this build does not know, from a newer daemon. It decodes
+    /// only: it encodes as `"unknown"`, which the daemon refuses.
+    #[serde(other, rename = "unknown")]
+    Unknown,
+}
+
+/// What became of a message written here that Hermes doesn't have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HermesRoomSendState {
+    /// On its way.
+    #[serde(rename = "sending")]
+    Sending,
+    /// Not sent: it waits for `hermes.rooms.sendAgain` or
+    /// `hermes.rooms.dropUnsent`.
+    #[serde(rename = "failed")]
+    Failed,
     /// A value this build does not know, from a newer daemon. It decodes
     /// only: it encodes as `"unknown"`, which the daemon refuses.
     #[serde(other, rename = "unknown")]
@@ -12679,12 +13001,16 @@ pub struct HermesRoomItemDto {
     pub continued: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at_ms: Option<i64>,
+    /// `message`: null once Hermes has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send: Option<HermesRoomSendState>,
     /// `notice`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<HermesRoomNoticeKind>,
-    /// `notice`: the bot it is about, by name; and Hermes's reason.
+    /// `notice`: the bot it is about, by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member_name: Option<String>,
+    /// Hermes's reason for a `notice`, or for a `message` that isn't sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// `route`.
@@ -12795,12 +13121,6 @@ pub struct HermesRoomView {
     /// Its bots are at work: Stop applies.
     #[serde(default)]
     pub working: bool,
-    #[serde(default)]
-    pub sending: bool,
-    /// Words Hermes may or may not have; sending them again posts them at
-    /// most once.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unsent_text: Option<String>,
     /// Who-answers modes Hermes offers (none: Hermes cannot choose).
     #[serde(default)]
     pub routing_modes: Vec<HermesRoomRouting>,
@@ -13040,6 +13360,9 @@ pub struct HermesSideTaskStart {
     /// `btw` or `background`.
     pub kind: String,
     pub text: String,
+    /// The command as it stood in the message box (`/bg Which tide?`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed: Option<String>,
 }
 
 /// Params for `hermes.work.dismiss`: one of `chatId`'s side tasks.
@@ -13099,6 +13422,17 @@ pub struct HermesQueuedTurnRef {
     pub chat_id: String,
     pub turn_id: String,
     /// `HermesWork.connection` as the window read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+}
+
+/// Params for `hermes.work.queueAgain`: the words of a turn just removed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesQueuedAgain {
+    pub chat_id: String,
+    pub text: String,
+    /// `HermesWork.connection` as the turn was removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<String>,
 }
@@ -13375,6 +13709,10 @@ pub struct HermesCompact {
     /// What the summary should keep in view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<String>,
+    /// The command as it stood in the message box. Null for a compaction asked for
+    /// elsewhere, whose `focus` is none of the chat's draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed: Option<String>,
 }
 
 /// How a compaction ended.
@@ -15197,6 +15535,11 @@ pub struct ModelSummary {
     /// Direct connection the server keeps, though that has a `connection`.
     #[serde(default)]
     pub from_device: bool,
+    /// It is not the account's own, but of another service: a Direct connection,
+    /// also one kept in the account, Apple's model, or Hermes's. Picked last in some
+    /// chat, it is no choice for a new one in an account's folder.
+    #[serde(default)]
+    pub other_service: bool,
     /// Absent for Ollama Cloud, server-relayed and non-Ollama models.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ollama: Option<OllamaModelRef>,
@@ -15237,6 +15580,15 @@ pub struct ModelList {
     /// discovering at send time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_id: Option<String>,
+    /// What `selectedId` is called in this chat, where `models` names another:
+    /// the chat is on a saved Hermes connection that is not the one in use,
+    /// whose agent has the same id. A message there asks whether to switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_name: Option<String>,
+    /// The account's own models couldn't be read, and no other service offers
+    /// one: trying again may help, choosing can't.
+    #[serde(default)]
+    pub account_unread: bool,
     /// The picker's first list, as mobile's: the pinned models, or with
     /// none pinned the first few, the default and the selected one.
     #[serde(default)]
@@ -15251,6 +15603,11 @@ pub struct ModelList {
     /// The account's default model (Settings › Personalization).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_id: Option<String>,
+    /// The service of the Default Model in Settings has yet to say what it
+    /// offers: that `models` lacks the model doesn't mean it is gone.
+    /// `models.changed` comes as that ends.
+    #[serde(default)]
+    pub default_unread: bool,
     /// The selected terminal's coding agents, listed after the account's
     /// models under "Coding Agents" (core's `terminalAgentModelsProvider`):
     /// only the server's own terminals offer them, only in a saved chat
@@ -15340,8 +15697,8 @@ pub struct ModelSection {
     pub ids: Vec<String>,
 }
 
-/// Params for `models.refresh`, for a picker that opens and for Sync Now. Its
-/// answer waits for no list: `models.changed` tells what the reading brought.
+/// Params for `models.refresh`, for a picker that opens, for Sync Now, for New Chat and
+/// for a message without a model. `models.changed` tells what the reading brought.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RefreshModels {
@@ -15349,6 +15706,15 @@ pub struct RefreshModels {
     /// a minute old, as for a picker that opens.
     #[serde(default)]
     pub asked: bool,
+    /// Answered once the lists are read and the default is worked out, or can't
+    /// be, five seconds later at most; otherwise at once.
+    #[serde(default)]
+    pub wait: bool,
+    /// A new chat starts: only the account's server is asked, and only for its default
+    /// model. Nothing is, where a Default Model is set. Answered at once, also with
+    /// `wait`.
+    #[serde(default)]
+    pub new_chat: bool,
 }
 
 /// Params for `models.setPinned`.
@@ -15697,14 +16063,19 @@ pub struct NotePageDto {
     pub depth: i64,
 }
 
-/// Params for `notes.get`: the note, and the page to read (by default the
-/// main page).
+/// Params for `notes.get` and `notes.discardDraft`: the note, and the page (by
+/// default the main page). `accountId`: as in `NoteRef`. With `newest` `notes.get`
+/// asks the server before it takes the note stored here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteOpen {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_id: Option<String>,
+    #[serde(default)]
+    pub newest: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
 }
 
 /// The state of a recording made in a note, while it waits to be attached.
@@ -15764,6 +16135,7 @@ pub struct NoteRecordings {
 /// Params for `notes.addRecording`: an audio file the window recorded, which
 /// the daemon moves into the account's storage before anything else, then
 /// uploads and attaches to page `pageId` (by default the main page).
+/// `accountId`: the one the recording was made under, as in `NoteRef`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteRecordingAdd {
@@ -15771,14 +16143,18 @@ pub struct NoteRecordingAdd {
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
 }
 
-/// Params naming one of a note's waiting recordings.
+/// Params naming one of a note's waiting recordings. `accountId`: as in `NoteRef`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteRecordingRef {
     pub note_id: String,
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
 }
 
 /// A file attached to a note, stored as an Open WebUI file.
@@ -15796,7 +16172,7 @@ pub struct NoteFile {
 
 /// Params for `notes.attach`: a file already uploaded through `/upload`,
 /// linked from page `pageId` (by default the main page) on a server with
-/// pages.
+/// pages. `accountId`: as in `NoteRef`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteAttach {
@@ -15804,10 +16180,13 @@ pub struct NoteAttach {
     pub file: NoteFile,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
 }
 
 /// Params for `notes.detach`: the file comes out of the file list and out
-/// of page `pageId`'s links (by default the main page's).
+/// of page `pageId`'s links (by default the main page's). `accountId`: as in
+/// `NoteRef`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteDetach {
@@ -15815,6 +16194,8 @@ pub struct NoteDetach {
     pub file_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
 }
 
 /// Params for `notes.save`: a new note when `id` is null.
@@ -15873,10 +16254,18 @@ pub struct NoteSave {
 }
 
 /// Params naming one note.
+///
+/// `accountId`: the account the note was opened under (an account's id, as
+/// `AccountRef.accountId`). With another one active the request is refused with
+/// `auth.sessionExpired`, `reason: account`. Two accounts can have a note of the
+/// same id, shared between them: with none named, the note is taken for that of the
+/// account that opened it last.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteRef {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
 }
 
 /// Params for `notes.setPinned`.
@@ -15889,7 +16278,9 @@ pub struct NotePin {
 
 /// Params for `notes.generateTitle` and `notes.enhance`: the note as it is
 /// in the editor, which may be ahead of what is saved, and the model to
-/// ask -- by default the one selected for chats.
+/// ask. Without one, or with one that isn't the note's server's: the model
+/// chosen for chats where it is that server's, else the one new chats start
+/// on, else the server's first.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteAi {
@@ -16520,12 +16911,18 @@ pub struct PromptInput {
     pub r#type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
+    /// Of a `select`, one of `options`. Without it nothing is chosen at first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_value: Option<String>,
     #[serde(default)]
     pub required: bool,
     #[serde(default)]
     pub options: Vec<String>,
+    /// The least and the most a `number` may be, where the prompt says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
 }
 
 fn default_prompt_input_type() -> String {
@@ -16544,8 +16941,8 @@ pub struct RenderedPrompt {
     pub inputs: Vec<PromptInput>,
 }
 
-/// Names a composer's draft: a stored chat's, or a new chat's (in a
-/// folder, or none). Params for `drafts.get`.
+/// Names a composer's draft: a stored chat's, a new chat's (in a folder, or
+/// none), or a channel's. Params for `drafts.get`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DraftRef {
@@ -16555,10 +16952,21 @@ pub struct DraftRef {
     /// A new chat's folder ("New Chat in Folder"); ignored with a `chatId`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_id: Option<String>,
+    /// A channel's message box, and no chat's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+    /// The box of the thread of this message in `channelId`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// Of a channel: the account it is in. Refused (`auth.sessionExpired`) once
+    /// another one is in use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// Params for `drafts.save`: what the composer holds now. What is null stays
-/// as it is stored.
+/// as it is stored, but for `DraftSave.mentions`
+/// and `DraftSave.answers`, which go with the text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DraftSave {
@@ -16569,19 +16977,40 @@ pub struct DraftSave {
     /// Empty: the draft has no words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// What was picked in `text` (`@`, `$`). It is written with that: null beside a
+    /// text clears what was stored, and without one it is not looked at. One counts
+    /// only while its name stands at its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mentions: Option<Vec<ComposerMentionDto>>,
     /// All that the message holds beside its words, in order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub items: Option<Vec<DraftItemDto>>,
     /// The id of the model that somebody picked for this new chat, by hand, by a
     /// handoff or a link; empty where nobody did, on whatever model it stands.
-    /// Null for one that came with the draft and is not offered now
-    /// (`DraftModelDto.state`): sent as an id, it is picked anew.
+    /// Without `text` and `items` it is picked now: the one listed under that id.
+    /// With them it only goes along: one the draft has under that id already stays
+    /// the one it was, also while another service lists the id. Null leaves the
+    /// draft's as it is, as for words for two models that met.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// The account that had the chats as it was written, of either server:
     /// refused (`auth.sessionExpired`) once another one has them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The messages of `Draft.returned` that the window has: what they brought is
+    /// the draft's from now on, and `text` and `items` take its place. Alone, that
+    /// is all it says. One that isn't named stays as it is, whatever is stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned: Option<Vec<String>>,
+    /// As in `DraftRef`. Such a box keeps `text` with its `mentions`, and `answers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// The message that `text` answers in a channel. As with `mentions`, null beside
+    /// a text clears what was stored, and without one it is not looked at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<DraftAnswerDto>,
 }
 
 /// A composer's draft, as the account's database keeps it (the core's
@@ -16591,6 +17020,10 @@ pub struct DraftSave {
 pub struct Draft {
     #[serde(default)]
     pub text: String,
+    /// What was picked in `text`, where its name stands; null: nothing. The host's
+    /// own composer keeps its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mentions: Option<Vec<ComposerMentionDto>>,
     /// False where nothing is kept: a temporary or read-only chat, or no
     /// account database. The composer then holds the text only while open.
     #[serde(default = "default_draft_stored")]
@@ -16604,21 +17037,52 @@ pub struct Draft {
     /// then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<DraftModelDto>,
+    /// Stands for the account's stored drafts, in the reply to `drafts.get`: the same
+    /// word for as long as they are there, and another once they were deleted. Null
+    /// where it can't be told, and from a host whose own composer keeps the drafts.
+    /// It means nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_in: Option<String>,
+    /// The messages that were not sent and are in this answer again, by their ids.
+    /// They are kept beside the draft until a save names them
+    /// (`DraftSave.returned`): this answer can be lost, or come too late.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned: Option<Vec<String>>,
+    /// The message that `text` answers in a channel, as it was then. It can be gone
+    /// by now: the words go out as an ordinary message then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<DraftAnswerDto>,
 }
 
 impl Default for Draft {
     fn default() -> Self {
         Self {
             text: Default::default(),
+            mentions: None,
             stored: default_draft_stored(),
             items: None,
             model: None,
+            kept_in: None,
+            returned: None,
+            answers: None,
         }
     }
 }
 
 fn default_draft_stored() -> bool {
     true
+}
+
+/// A channel's message that unsent words answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftAnswerDto {
+    pub id: String,
+    /// Who wrote it, and its text.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub text: String,
 }
 
 /// The model that a new chat's unsent words are for. No other takes its place by
@@ -16818,7 +17282,7 @@ pub enum QueuePhase {
 ///
 /// Every draft waiting when the answer finishes goes out as one message
 /// (the texts joined by a blank line, the files in order), as Open WebUI's
-/// own queue does. Queued drafts live in the daemon's memory only.
+/// own queue does.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueState {
@@ -16858,8 +17322,8 @@ pub struct QueueState {
     #[serde(default)]
     pub send_now_offered: bool,
     /// A message typed now would be queued rather than sent: an answer is
-    /// running in a chat that takes queued turns, on every backend but a
-    /// Hermes Desktop Gateway (`hermes`).
+    /// running in a chat that takes queued turns. That is every chat but a
+    /// Hermes session's own on a Desktop Gateway (`hermes`).
     #[serde(default)]
     pub offer: bool,
     /// A reply is being written in the chat: one streaming, or a Hermes
@@ -16876,9 +17340,14 @@ pub struct QueueState {
     /// What a Hermes Desktop Gateway takes while it works.
     #[serde(default = "default_queue_state_hermes")]
     pub hermes: QueueHermes,
+    /// What is queued here is in the chat's message box again if Conduit ends
+    /// before it was sent. False in a chat that keeps no drafts, such as a
+    /// temporary one: it is lost then.
+    #[serde(default)]
+    pub kept: bool,
     /// Only on `queue.add`'s reply: the first message queued in the queue
     /// controller's life (the app's on a phone, each chat's on a daemon).
-    /// Queued messages are not kept across a restart, which is said once.
+    /// Only where they are not `kept`, which is said once.
     #[serde(default)]
     pub first_in_session: bool,
 }
@@ -16906,6 +17375,12 @@ pub struct QueueAdd {
     pub file_ids: Vec<String>,
     #[serde(default)]
     pub context: Vec<ContextAttachmentDto>,
+    /// The windows' message box queues what it holds: the draft stored for it
+    /// (`drafts.get`), words and files, is empty once the message is stored,
+    /// as with `turns.send`'s `fromDraft`. Nothing where it isn't stored
+    /// (`QueueState.kept`).
+    #[serde(default)]
+    pub from_draft: bool,
     /// Queue in the app's open chat (`chats.open`), as `turns.send`'s
     /// `openChat`: `chatId` is that chat's. Refused (`rpc.unsupported`) by a
     /// host with no such chat; refused (`conflict`) once another is open.
@@ -17235,7 +17710,7 @@ pub struct ReleaseNotesState {
     /// update with notes, or the banner was not dismissed yet.
     #[serde(default)]
     pub banner: bool,
-    /// What the banner or the Release Notes sheet shows, oldest first.
+    /// What the banner or the Release Notes sheet shows, newest first.
     #[serde(default)]
     pub notes: Vec<ReleaseNoteDto>,
 }
@@ -17499,6 +17974,9 @@ pub enum ServerAddressProblemCode {
     /// to its address.
     #[serde(rename = "tailscaleAlwaysNoRoute")]
     TailscaleAlwaysNoRoute,
+    /// The server's device turned this one away on the tailnet.
+    #[serde(rename = "tailscaleNotAllowed")]
+    TailscaleNotAllowed,
     /// Not tried: a list of saved servers could not be read.
     #[serde(rename = "savedServersUnread")]
     SavedServersUnread,
@@ -17906,7 +18384,8 @@ pub struct ServerAddressEditResult {
 }
 
 /// Payload of `servers.changed`: a saved server's name or addresses
-/// changed, or which of them is in use. Fetch `servers.addresses.list`.
+/// changed, or which of them is in use (fetch `servers.addresses.list`), or
+/// whether the core can reach it (`servers.status`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ServersChanged {
@@ -18158,6 +18637,10 @@ pub struct AppSettingsDto {
     /// (`ComposerOptions.accountAutoSend`).
     #[serde(default)]
     pub voice_auto_send_final: bool,
+    /// Hold the microphone, or its key, to talk: in Standard calls, from their
+    /// start on, and in dictation.
+    #[serde(default)]
+    pub voice_hold_to_talk: bool,
     #[serde(default = "default_app_settings_dto_tts_engine")]
     pub tts_engine: String,
     /// The device voice, by identifier and name.
@@ -18179,6 +18662,9 @@ pub struct AppSettingsDto {
     /// the other Hermes chats (a pinned one always is).
     #[serde(default = "default_app_settings_dto_hermes_show_scheduled_sessions")]
     pub hermes_show_scheduled_sessions: bool,
+    /// The Hermes chats stand under their projects (`HermesSessions.projects`).
+    #[serde(default)]
+    pub hermes_group_by_project: bool,
     /// Every message action, by id, in the order Settings lists them
     /// (core's catalog: `copy`, `tts`, `regenerate`, ...). Not a setting.
     #[serde(default)]
@@ -18212,6 +18698,7 @@ impl Default for AppSettingsDto {
             voice_silence_duration: default_app_settings_dto_voice_silence_duration(),
             voice_barge_in_enabled: Default::default(),
             voice_auto_send_final: Default::default(),
+            voice_hold_to_talk: Default::default(),
             tts_engine: default_app_settings_dto_tts_engine(),
             tts_voice: None,
             tts_voice_name: None,
@@ -18221,6 +18708,7 @@ impl Default for AppSettingsDto {
             direct_voice_provider: None,
             hermes_show_scheduled_sessions: default_app_settings_dto_hermes_show_scheduled_sessions(
             ),
+            hermes_group_by_project: Default::default(),
             message_actions: Default::default(),
             default_inline_message_actions: Default::default(),
         }
@@ -18317,6 +18805,8 @@ pub struct AppSettingsPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_auto_send_final: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_hold_to_talk: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tts_engine: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tts_voice: Option<String>,
@@ -18332,6 +18822,8 @@ pub struct AppSettingsPatch {
     pub direct_voice_provider: Option<DirectVoiceProviderDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hermes_show_scheduled_sessions: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hermes_group_by_project: Option<bool>,
     /// `AppSettingsDto` field names to set back to null.
     #[serde(default)]
     pub clear: Vec<String>,
@@ -18479,13 +18971,20 @@ pub enum ChatTextDirectionDto {
 /// to the web and the phone. Each is the account's own value, else the
 /// server's default for every user, else Open WebUI's. Reply to
 /// `settings.interface` and `settings.setInterface`;
-/// `settings.interfaceChanged` follows a change from any window.
+/// `settings.interfaceChanged` follows a change, from any window or found on the
+/// server, and the server's first word since the start (`keptOnly`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InterfaceSettingsDto {
     /// An Open WebUI account is signed in, so these apply.
     #[serde(default)]
     pub available: bool,
+    /// These are what its server said in an earlier run, as it hasn't answered in
+    /// this one yet. What acts by itself (`responseAutoCopy`,
+    /// `responseAutoPlayback`, `speechAutoSend`) is off then, whatever the account
+    /// has: not to be shown as its setting.
+    #[serde(default)]
+    pub kept_only: bool,
     #[serde(default = "default_interface_settings_dto_title_auto_generate")]
     pub title_auto_generate: bool,
     #[serde(default = "default_interface_settings_dto_auto_follow_ups")]
@@ -18561,6 +19060,7 @@ impl Default for InterfaceSettingsDto {
     fn default() -> Self {
         Self {
             available: Default::default(),
+            kept_only: Default::default(),
             title_auto_generate: default_interface_settings_dto_title_auto_generate(),
             auto_follow_ups: default_interface_settings_dto_auto_follow_ups(),
             auto_tags: default_interface_settings_dto_auto_tags(),
@@ -19988,6 +20488,10 @@ pub struct TerminalServerDto {
     /// Tether: listed under Your Devices.
     #[serde(default)]
     pub device: bool,
+    /// For the terminal page alone: one of the account's own, which its server
+    /// takes for no chat any more (Open WebUI 0.13.4).
+    #[serde(default)]
+    pub page_only: bool,
 }
 
 fn default_terminal_server_dto_kind() -> String {
@@ -20023,7 +20527,8 @@ pub struct TerminalSelect {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_id: Option<String>,
     /// The chat it is selected from, empty for none: a server that needs a
-    /// saved chat is selected from a saved one only.
+    /// saved chat is selected from a saved one only. Where each chat has its own
+    /// (`ComposerOptions.chatTerminal`), a saved one's is that chat's alone.
     #[serde(default)]
     pub scope_id: String,
 }
@@ -20082,8 +20587,8 @@ pub struct TerminalAttached {
     #[serde(default = "default_terminal_attached_supported")]
     pub supported: bool,
     /// Whether `terminal.shells` can tell which shells of the page run: not
-    /// for a direct terminal, whose key several people may use, nor for a
-    /// server that may list everyone's.
+    /// for a server that may list everyone's. Of a direct terminal, whose key
+    /// several people may use, those that Conduit began on this device.
     #[serde(default)]
     pub lists_shells: bool,
     /// What the terminal's listening ports open in.
@@ -20269,6 +20774,10 @@ pub struct TerminalShellDto {
 pub struct TerminalShells {
     #[serde(default)]
     pub shells: Vec<TerminalShellDto>,
+    /// A direct terminal's: only the shells that Conduit began on this device,
+    /// which hosts say below the list.
+    #[serde(default)]
+    pub only_begun_here: bool,
 }
 
 /// Params for `terminal.endShell`: a shell `terminal.shells` listed.
@@ -20583,6 +21092,10 @@ pub struct RegenerateTurn {
     pub code_interpreter: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_ids: Option<Vec<String>>,
+    /// As `SendTurn.earlierMessages`: the same refusal, the same question, and
+    /// the yes to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier_messages: Option<String>,
 }
 
 /// Params for `turns.rate`: a thumb up or down on an answer.
@@ -20679,6 +21192,10 @@ pub struct TurnStarted {
     /// `AnswerPresentationDto.displayName`: once stored, it is the same.
     #[serde(default)]
     pub display_names: BTreeMap<String, String>,
+    /// A message queued here (Hermes's Send Next), whose turn Hermes began by itself:
+    /// a page shows it as one that is sent. False for another device's.
+    #[serde(default)]
+    pub queued_here: bool,
 }
 
 /// What a session that asked for `ConduitFeatures.turnDeltaAppend` is sent
@@ -21744,6 +22261,15 @@ pub struct WorkspaceRef {
     pub id: String,
 }
 
+/// `workspace.toggle` params: the side item `id` is to have.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceToggle {
+    pub kind: WorkspaceKind,
+    pub id: String,
+    pub active: bool,
+}
+
 /// Something a model can be tied to, by id with a name to show.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22502,7 +23028,8 @@ pub enum ErrorCode {
     /// tailnet address while inbuilt Tailscale is on) and the node is not
     /// ready, or has no route to a server set to Always, so the request was not
     /// sent. `args.reason` says why: starting, needsLogin, error, off,
-    /// notInBuild or noRoute; or savedServersUnread, when a list of saved
+    /// notInBuild or noRoute; notAllowed, when the server's device turned this
+    /// one away on the tailnet; or savedServersUnread, when a list of saved
     /// servers that may hold a server set to Always could not be read.
     ///
     /// `net.tailscaleNotConnected`
@@ -22653,6 +23180,33 @@ impl ErrorCode {
             other => Self::Other(other.to_owned()),
         }
     }
+}
+
+/// The names `UiRequestDetail` gives.
+pub mod ui_request_detail {
+    /// The answer was sent, and nothing says whether it arrived: `again`, where the
+    /// server takes one answer to this very question, so that the same one may be
+    /// sent once more; else `wait`. Absent otherwise. A window offers no other
+    /// answer then, and sends the same one with `UiResponse.choice` `again` (a
+    /// Hermes question: with no answer and no value).
+    pub const UNCONFIRMED: &str = "unconfirmed";
+    /// With `unconfirmed`: the answer given, as the id of a choice where the card has
+    /// such, else in words. Absent for a password or a secret.
+    pub const GIVEN: &str = "given";
+    /// True where the answer did not arrive: the question is open as before, or, with
+    /// `unconfirmed`, sending the same answer again failed and nothing else changed.
+    pub const FAILED: &str = "failed";
+    /// A value of `unconfirmed`, and the choice that sends the same answer.
+    pub const AGAIN: &str = "again";
+    /// A value of `unconfirmed`.
+    pub const WAIT: &str = "wait";
+}
+
+/// The names `RpcErrorArgs` gives.
+pub mod rpc_error_args {
+    /// `true` where what was asked for was sent, and nothing says whether it arrived:
+    /// the very same may be asked once more, as the server takes it once.
+    pub const UNCONFIRMED: &str = "unconfirmed";
 }
 
 /// The RPC methods, one zero-sized type each, so a call is typed by its
@@ -23328,8 +23882,9 @@ pub mod methods {
     }
 
     /// The Open WebUI account's Interface settings kept on its server (auto-
-    /// generation, display, rendering, copying, input and voice switches);
-    /// `settings.interfaceChanged` follows a change.
+    /// generation, display, rendering, copying, input and voice switches). It
+    /// answers with what is known at once, and `settings.interfaceChanged` follows
+    /// if the server says something else, or says it for the first time.
     ///
     /// `settings.interface`: no params -> InterfaceSettingsDto.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -26358,6 +26913,29 @@ pub mod methods {
         type Result = super::CallState;
     }
 
+    /// Holds a call to talk: it listens until `calls.endTalking`, which says what
+    /// becomes of what was said. An end of no hold does nothing.
+    ///
+    /// `calls.beginTalking`: no params -> CallState.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+    pub struct CallsBeginTalking;
+
+    impl RpcMethod for CallsBeginTalking {
+        const NAME: &'static str = "calls.beginTalking";
+        type Params = NoParams;
+        type Result = super::CallState;
+    }
+
+    /// `calls.endTalking`: CallEndTalking -> CallState.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+    pub struct CallsEndTalking;
+
+    impl RpcMethod for CallsEndTalking {
+        const NAME: &'static str = "calls.endTalking";
+        type Params = super::CallEndTalking;
+        type Result = super::CallState;
+    }
+
     /// Stops the answer being said; the request a realtime call waits for.
     ///
     /// `calls.skip`: no params -> CallState.
@@ -27293,6 +27871,45 @@ pub mod methods {
         type Result = super::ChannelMessageDto;
     }
 
+    /// What wasn't sent in a channel or a thread, as it is stored here: the answer has
+    /// `unsent` alone. Nothing is asked of the server, so it is there also while
+    /// `channels.messages` can't be read.
+    ///
+    /// `channels.unsent`: ChannelMessagesQuery -> ChannelMessages.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+    pub struct ChannelsUnsent;
+
+    impl RpcMethod for ChannelsUnsent {
+        const NAME: &'static str = "channels.unsent";
+        type Params = super::ChannelMessagesQuery;
+        type Result = super::ChannelMessages;
+    }
+
+    /// Lets go of a message of `channels.messages`' `unsent`.
+    ///
+    /// `channels.dropUnsent`: ChannelMessageRef -> OkResult.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+    pub struct ChannelsDropUnsent;
+
+    impl RpcMethod for ChannelsDropUnsent {
+        const NAME: &'static str = "channels.dropUnsent";
+        type Params = super::ChannelMessageRef;
+        type Result = super::OkResult;
+    }
+
+    /// Undoes `channels.dropUnsent` of the message let go of last, in the session it was let
+    /// go of in. The other windows have it with their next read.
+    ///
+    /// `channels.restoreUnsent`: ChannelMessageRef -> ChannelUnsentRestored.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+    pub struct ChannelsRestoreUnsent;
+
+    impl RpcMethod for ChannelsRestoreUnsent {
+        const NAME: &'static str = "channels.restoreUnsent";
+        type Params = super::ChannelMessageRef;
+        type Result = super::ChannelUnsentRestored;
+    }
+
     /// `channels.editMessage`: ChannelMessageEdit -> ChannelMessageDto.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
     pub struct ChannelsEditMessage;
@@ -27407,6 +28024,20 @@ pub mod methods {
     impl RpcMethod for ChannelsFocus {
         const NAME: &'static str = "channels.focus";
         type Params = super::ChannelFocus;
+        type Result = super::OkResult;
+    }
+
+    /// Which message the window's next one in a channel answers, or none: as long as
+    /// it is that one, `channels.answerGone` tells whether it is gone. Said again for
+    /// each connection. A window has one at a time.
+    ///
+    /// `channels.answering`: ChannelAnswering -> OkResult.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+    pub struct ChannelsAnswering;
+
+    impl RpcMethod for ChannelsAnswering {
+        const NAME: &'static str = "channels.answering";
+        type Params = super::ChannelAnswering;
         type Result = super::OkResult;
     }
 
@@ -27538,13 +28169,13 @@ pub mod methods {
 
     /// Switches a model, prompt or skill on or off; answers with it.
     ///
-    /// `workspace.toggle`: WorkspaceRef -> WorkspaceItem.
+    /// `workspace.toggle`: WorkspaceToggle -> WorkspaceItem.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
     pub struct WorkspaceToggle;
 
     impl RpcMethod for WorkspaceToggle {
         const NAME: &'static str = "workspace.toggle";
-        type Params = super::WorkspaceRef;
+        type Params = super::WorkspaceToggle;
         type Result = super::WorkspaceItem;
     }
 
@@ -28642,6 +29273,19 @@ pub mod methods {
         type Result = super::HermesQueueResult;
     }
 
+    /// Queues the words of a turn taken out of a Hermes chat's queue again, last: the
+    /// gateway can't put one back. Also once no turn runs there any more.
+    ///
+    /// `hermes.work.queueAgain`: HermesQueuedAgain -> OkResult.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+    pub struct HermesWorkQueueAgain;
+
+    impl RpcMethod for HermesWorkQueueAgain {
+        const NAME: &'static str = "hermes.work.queueAgain";
+        type Params = super::HermesQueuedAgain;
+        type Result = super::OkResult;
+    }
+
     /// A Hermes chat's context window, token totals and plan usage.
     ///
     /// `hermes.context.get`: HermesContextRef -> HermesContextReportDto.
@@ -28777,16 +29421,42 @@ pub mod methods {
         type Result = super::OkResult;
     }
 
-    /// Posts a message in a room.
+    /// Posts a message in a room: answered once it stands there
+    /// (`HermesRoomItemDto.send`), before Hermes has it.
     ///
-    /// `hermes.rooms.send`: HermesRoomMessage -> HermesRoomSendResult.
+    /// `hermes.rooms.send`: HermesRoomMessage -> OkResult.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
     pub struct HermesRoomsSend;
 
     impl RpcMethod for HermesRoomsSend {
         const NAME: &'static str = "hermes.rooms.send";
         type Params = super::HermesRoomMessage;
-        type Result = super::HermesRoomSendResult;
+        type Result = super::OkResult;
+    }
+
+    /// Sends a message that wasn't sent once more, at the room's end. Hermes
+    /// posts it once, though it had it already.
+    ///
+    /// `hermes.rooms.sendAgain`: HermesRoomUnsentRef -> OkResult.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+    pub struct HermesRoomsSendAgain;
+
+    impl RpcMethod for HermesRoomsSendAgain {
+        const NAME: &'static str = "hermes.rooms.sendAgain";
+        type Params = super::HermesRoomUnsentRef;
+        type Result = super::OkResult;
+    }
+
+    /// Lets go of a message that wasn't sent.
+    ///
+    /// `hermes.rooms.dropUnsent`: HermesRoomUnsentRef -> OkResult.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+    pub struct HermesRoomsDropUnsent;
+
+    impl RpcMethod for HermesRoomsDropUnsent {
+        const NAME: &'static str = "hermes.rooms.dropUnsent";
+        type Params = super::HermesRoomUnsentRef;
+        type Result = super::OkResult;
     }
 
     /// Stops the room's work.
@@ -30922,6 +31592,16 @@ pub const METHODS: &[MethodSpec] = &[
         result: Some("CallState"),
     },
     MethodSpec {
+        name: "calls.beginTalking",
+        params: None,
+        result: Some("CallState"),
+    },
+    MethodSpec {
+        name: "calls.endTalking",
+        params: Some("CallEndTalking"),
+        result: Some("CallState"),
+    },
+    MethodSpec {
         name: "calls.skip",
         params: None,
         result: Some("CallState"),
@@ -31302,6 +31982,21 @@ pub const METHODS: &[MethodSpec] = &[
         result: Some("ChannelMessageDto"),
     },
     MethodSpec {
+        name: "channels.unsent",
+        params: Some("ChannelMessagesQuery"),
+        result: Some("ChannelMessages"),
+    },
+    MethodSpec {
+        name: "channels.dropUnsent",
+        params: Some("ChannelMessageRef"),
+        result: Some("OkResult"),
+    },
+    MethodSpec {
+        name: "channels.restoreUnsent",
+        params: Some("ChannelMessageRef"),
+        result: Some("ChannelUnsentRestored"),
+    },
+    MethodSpec {
         name: "channels.editMessage",
         params: Some("ChannelMessageEdit"),
         result: Some("ChannelMessageDto"),
@@ -31349,6 +32044,11 @@ pub const METHODS: &[MethodSpec] = &[
     MethodSpec {
         name: "channels.focus",
         params: Some("ChannelFocus"),
+        result: Some("OkResult"),
+    },
+    MethodSpec {
+        name: "channels.answering",
+        params: Some("ChannelAnswering"),
         result: Some("OkResult"),
     },
     MethodSpec {
@@ -31408,7 +32108,7 @@ pub const METHODS: &[MethodSpec] = &[
     },
     MethodSpec {
         name: "workspace.toggle",
-        params: Some("WorkspaceRef"),
+        params: Some("WorkspaceToggle"),
         result: Some("WorkspaceItem"),
     },
     MethodSpec {
@@ -31877,6 +32577,11 @@ pub const METHODS: &[MethodSpec] = &[
         result: Some("HermesQueueResult"),
     },
     MethodSpec {
+        name: "hermes.work.queueAgain",
+        params: Some("HermesQueuedAgain"),
+        result: Some("OkResult"),
+    },
+    MethodSpec {
         name: "hermes.context.get",
         params: Some("HermesContextRef"),
         result: Some("HermesContextReportDto"),
@@ -31934,7 +32639,17 @@ pub const METHODS: &[MethodSpec] = &[
     MethodSpec {
         name: "hermes.rooms.send",
         params: Some("HermesRoomMessage"),
-        result: Some("HermesRoomSendResult"),
+        result: Some("OkResult"),
+    },
+    MethodSpec {
+        name: "hermes.rooms.sendAgain",
+        params: Some("HermesRoomUnsentRef"),
+        result: Some("OkResult"),
+    },
+    MethodSpec {
+        name: "hermes.rooms.dropUnsent",
+        params: Some("HermesRoomUnsentRef"),
+        result: Some("OkResult"),
     },
     MethodSpec {
         name: "hermes.rooms.stop",
@@ -32234,6 +32949,8 @@ pub mod events {
     pub const CHATS_CHANGED: &str = "chats.changed";
     /// The server refused a change of a chat. Payload `ChatChangeRefused`.
     pub const CHATS_CHANGE_REFUSED: &str = "chats.changeRefused";
+    /// The server refused a change of a folder. Payload `FolderChangeRefused`.
+    pub const FOLDERS_CHANGE_REFUSED: &str = "folders.changeRefused";
     /// The app's own interface opened another chat, or a new one (`OpenChat`);
     /// unscoped. Only a host inside the phone's app sends it. It ends the
     /// previous open chat's `turn.*` events from that host.
@@ -32242,8 +32959,8 @@ pub mod events {
     /// added, switched to, signed in to or removed, from any window. Payload
     /// `AccountsChanged`.
     pub const ACCOUNTS_CHANGED: &str = "accounts.changed";
-    /// A saved server's name or addresses changed, or which address is in
-    /// use. Payload `ServersChanged`.
+    /// A saved server's name or addresses changed, which address is in use, or
+    /// whether the core can reach it. Payload `ServersChanged`.
     pub const SERVERS_CHANGED: &str = "servers.changed";
     pub const NOTES_CHANGED: &str = "notes.changed";
     pub const CHANNELS_MESSAGE: &str = "channels.message";
@@ -32256,6 +32973,12 @@ pub mod events {
     /// An app answered the user alone, under one of a channel's messages.
     /// Payload `ChannelAppReplyEvent`, scoped to `channel:<id>`.
     pub const CHANNELS_APP_REPLY: &str = "channels.appReply";
+    /// A message that is to be answered is gone (deleted, or not to be read any
+    /// more), or there again: one of `channels.answering`, at once where it is gone
+    /// already. Told before the answer to `channels.post`, too, where the message
+    /// went out as an ordinary one for that reason. Payload `ChannelAnswerChanged`,
+    /// scoped to `channel:<id>`.
+    pub const CHANNELS_ANSWER_GONE: &str = "channels.answerGone";
     /// Someone else posted in a channel that is not in front of the user.
     /// Payload `ChannelPosted`, unscoped (for notifications).
     pub const CHANNELS_POSTED: &str = "channels.posted";
@@ -32320,8 +33043,9 @@ pub mod events {
     /// Core's `AppSettings` changed, from any window or the daemon itself.
     /// No payload; `settings.get` says what they are now.
     pub const SETTINGS_CHANGED: &str = "settings.changed";
-    /// The account's Interface settings changed from a window. No payload;
-    /// `settings.interface` says what they are now.
+    /// The account's Interface settings are others now, whether from a window or
+    /// found so on its server, or the server has said them for the first time since
+    /// the start. No payload; `settings.interface` says what they are now.
     pub const SETTINGS_INTERFACE_CHANGED: &str = "settings.interfaceChanged";
     /// The notification settings changed (`notifications.get` says how), from
     /// any window, the server's mirror or the daemon itself. No payload.
@@ -32446,6 +33170,11 @@ pub const EVENTS: &[EventSpec] = &[
         scoped: false,
     },
     EventSpec {
+        name: "folders.changeRefused",
+        payload: Some("FolderChangeRefused"),
+        scoped: false,
+    },
+    EventSpec {
         name: "chats.openChanged",
         payload: Some("OpenChat"),
         scoped: false,
@@ -32483,6 +33212,11 @@ pub const EVENTS: &[EventSpec] = &[
     EventSpec {
         name: "channels.appReply",
         payload: Some("ChannelAppReplyEvent"),
+        scoped: true,
+    },
+    EventSpec {
+        name: "channels.answerGone",
+        payload: Some("ChannelAnswerChanged"),
         scoped: true,
     },
     EventSpec {
@@ -32733,6 +33467,10 @@ pub enum Event {
     ///
     /// `chats.changeRefused`.
     ChatsChangeRefused(ChatChangeRefused),
+    /// The server refused a change of a folder. Payload `FolderChangeRefused`.
+    ///
+    /// `folders.changeRefused`.
+    FoldersChangeRefused(FolderChangeRefused),
     /// The app's own interface opened another chat, or a new one (`OpenChat`);
     /// unscoped. Only a host inside the phone's app sends it. It ends the
     /// previous open chat's `turn.*` events from that host.
@@ -32745,8 +33483,8 @@ pub enum Event {
     ///
     /// `accounts.changed`.
     AccountsChanged(AccountsChanged),
-    /// A saved server's name or addresses changed, or which address is in
-    /// use. Payload `ServersChanged`.
+    /// A saved server's name or addresses changed, which address is in use, or
+    /// whether the core can reach it. Payload `ServersChanged`.
     ///
     /// `servers.changed`.
     ServersChanged(ServersChanged),
@@ -32769,6 +33507,14 @@ pub enum Event {
     ///
     /// `channels.appReply`, scoped.
     ChannelsAppReply(ChannelAppReplyEvent),
+    /// A message that is to be answered is gone (deleted, or not to be read any
+    /// more), or there again: one of `channels.answering`, at once where it is gone
+    /// already. Told before the answer to `channels.post`, too, where the message
+    /// went out as an ordinary one for that reason. Payload `ChannelAnswerChanged`,
+    /// scoped to `channel:<id>`.
+    ///
+    /// `channels.answerGone`, scoped.
+    ChannelsAnswerGone(ChannelAnswerChanged),
     /// Someone else posted in a channel that is not in front of the user.
     /// Payload `ChannelPosted`, unscoped (for notifications).
     ///
@@ -32868,8 +33614,9 @@ pub enum Event {
     ///
     /// `settings.changed`.
     SettingsChanged,
-    /// The account's Interface settings changed from a window. No payload;
-    /// `settings.interface` says what they are now.
+    /// The account's Interface settings are others now, whether from a window or
+    /// found so on its server, or the server has said them for the first time since
+    /// the start. No payload; `settings.interface` says what they are now.
     ///
     /// `settings.interfaceChanged`.
     SettingsInterfaceChanged,
@@ -33024,6 +33771,9 @@ impl Event {
             events::CHATS_CHANGE_REFUSED => {
                 Self::ChatsChangeRefused(serde_json::from_value(payload)?)
             }
+            events::FOLDERS_CHANGE_REFUSED => {
+                Self::FoldersChangeRefused(serde_json::from_value(payload)?)
+            }
             events::CHATS_OPEN_CHANGED => Self::ChatsOpenChanged(serde_json::from_value(payload)?),
             events::ACCOUNTS_CHANGED => Self::AccountsChanged(serde_json::from_value(payload)?),
             events::SERVERS_CHANGED => Self::ServersChanged(serde_json::from_value(payload)?),
@@ -33032,6 +33782,9 @@ impl Event {
             events::CHANNELS_TYPING => Self::ChannelsTyping(serde_json::from_value(payload)?),
             events::CHANNELS_CHANGED => Self::ChannelsChanged,
             events::CHANNELS_APP_REPLY => Self::ChannelsAppReply(serde_json::from_value(payload)?),
+            events::CHANNELS_ANSWER_GONE => {
+                Self::ChannelsAnswerGone(serde_json::from_value(payload)?)
+            }
             events::CHANNELS_POSTED => Self::ChannelsPosted(serde_json::from_value(payload)?),
             events::SYNC_STATUS => Self::SyncStatus(serde_json::from_value(payload)?),
             events::SOCKET_HEALTH => Self::SocketHealth,
@@ -33113,6 +33866,7 @@ impl Event {
             Self::TurnFinished(_) => events::TURN_FINISHED,
             Self::ChatsChanged(_) => events::CHATS_CHANGED,
             Self::ChatsChangeRefused(_) => events::CHATS_CHANGE_REFUSED,
+            Self::FoldersChangeRefused(_) => events::FOLDERS_CHANGE_REFUSED,
             Self::ChatsOpenChanged(_) => events::CHATS_OPEN_CHANGED,
             Self::AccountsChanged(_) => events::ACCOUNTS_CHANGED,
             Self::ServersChanged(_) => events::SERVERS_CHANGED,
@@ -33121,6 +33875,7 @@ impl Event {
             Self::ChannelsTyping(_) => events::CHANNELS_TYPING,
             Self::ChannelsChanged => events::CHANNELS_CHANGED,
             Self::ChannelsAppReply(_) => events::CHANNELS_APP_REPLY,
+            Self::ChannelsAnswerGone(_) => events::CHANNELS_ANSWER_GONE,
             Self::ChannelsPosted(_) => events::CHANNELS_POSTED,
             Self::SyncStatus(_) => events::SYNC_STATUS,
             Self::SocketHealth => events::SOCKET_HEALTH,
@@ -33179,6 +33934,7 @@ impl Event {
             Self::TurnFinished(payload) => serde_json::to_value(payload),
             Self::ChatsChanged(payload) => serde_json::to_value(payload),
             Self::ChatsChangeRefused(payload) => serde_json::to_value(payload),
+            Self::FoldersChangeRefused(payload) => serde_json::to_value(payload),
             Self::ChatsOpenChanged(payload) => serde_json::to_value(payload),
             Self::AccountsChanged(payload) => serde_json::to_value(payload),
             Self::ServersChanged(payload) => serde_json::to_value(payload),
@@ -33186,6 +33942,7 @@ impl Event {
             Self::ChannelsMessage(payload) => serde_json::to_value(payload),
             Self::ChannelsTyping(payload) => serde_json::to_value(payload),
             Self::ChannelsAppReply(payload) => serde_json::to_value(payload),
+            Self::ChannelsAnswerGone(payload) => serde_json::to_value(payload),
             Self::ChannelsPosted(payload) => serde_json::to_value(payload),
             Self::SyncStatus(payload) => serde_json::to_value(payload),
             Self::NotifyShow(payload) => serde_json::to_value(payload),
@@ -33323,6 +34080,7 @@ pub mod conformance {
         "AnswerNamesQuery",
         "AnswerNotice",
         "AnswerPresentationDto",
+        "AnswerQuestionDto",
         "AnswerRef",
         "AnswerText",
         "AnswerToName",
@@ -33395,6 +34153,7 @@ pub mod conformance {
         "CalendarVisibility",
         "CalendarWallTime",
         "CallCommand",
+        "CallEndTalking",
         "CallReport",
         "CallStart",
         "CallState",
@@ -33402,6 +34161,8 @@ pub mod conformance {
         "CancelledResult",
         "Capabilities",
         "ChangedFileDto",
+        "ChannelAnswerChanged",
+        "ChannelAnswering",
         "ChannelAppAction",
         "ChannelAppActionDto",
         "ChannelAppActionResult",
@@ -33442,6 +34203,8 @@ pub mod conformance {
         "ChannelSummary",
         "ChannelTyping",
         "ChannelTypingUsers",
+        "ChannelUnsentDto",
+        "ChannelUnsentRestored",
         "ChannelUser",
         "ChatAbilities",
         "ChatChangeRefused",
@@ -33489,6 +34252,7 @@ pub mod conformance {
         "ChatSystemPrompt",
         "ChatTagEdit",
         "ChatTaskDto",
+        "ChatTerminal",
         "ChatTree",
         "ChatTreeNode",
         "ChatUsageDto",
@@ -33549,6 +34313,7 @@ pub mod conformance {
         "DirectTestResult",
         "DirectVoiceProviderDto",
         "Draft",
+        "DraftAnswerDto",
         "DraftFileDto",
         "DraftItemDto",
         "DraftModelDto",
@@ -33568,6 +34333,7 @@ pub mod conformance {
         "FileLinkRef",
         "FileLinkTarget",
         "FolderAutomationDto",
+        "FolderChangeRefused",
         "FolderContents",
         "FolderCreated",
         "FolderDraftModel",
@@ -33679,8 +34445,10 @@ pub mod conformance {
         "HermesProcessKill",
         "HermesProcessRef",
         "HermesProfiles",
+        "HermesProjectGroupDto",
         "HermesProviderPlanDto",
         "HermesQueueResult",
+        "HermesQueuedAgain",
         "HermesQueuedTurnDto",
         "HermesQueuedTurnEdit",
         "HermesQueuedTurnRef",
@@ -33699,8 +34467,8 @@ pub mod conformance {
         "HermesRoomMessage",
         "HermesRoomRef",
         "HermesRoomRename",
-        "HermesRoomSendResult",
         "HermesRoomStopped",
+        "HermesRoomUnsentRef",
         "HermesRoomView",
         "HermesRooms",
         "HermesSessionDto",
@@ -33717,6 +34485,7 @@ pub mod conformance {
         "HermesSettings",
         "HermesSettingsDto",
         "HermesSettingsEdit",
+        "HermesShownDto",
         "HermesSideTaskDto",
         "HermesSideTaskRef",
         "HermesSideTaskStart",
@@ -34140,6 +34909,7 @@ pub mod conformance {
         "WorkspaceSectionAccess",
         "WorkspaceSkillDto",
         "WorkspaceTextFile",
+        "WorkspaceToggle",
         "WorkspaceToolDto",
         "WorkspaceUrl",
         "WorkspaceValves",
@@ -34241,6 +35011,7 @@ pub mod conformance {
             "AnswerNamesQuery" => roundtrip::<super::AnswerNamesQuery>(json),
             "AnswerNotice" => roundtrip::<super::AnswerNotice>(json),
             "AnswerPresentationDto" => roundtrip::<super::AnswerPresentationDto>(json),
+            "AnswerQuestionDto" => roundtrip::<super::AnswerQuestionDto>(json),
             "AnswerRef" => roundtrip::<super::AnswerRef>(json),
             "AnswerText" => roundtrip::<super::AnswerText>(json),
             "AnswerToName" => roundtrip::<super::AnswerToName>(json),
@@ -34313,6 +35084,7 @@ pub mod conformance {
             "CalendarVisibility" => roundtrip::<super::CalendarVisibility>(json),
             "CalendarWallTime" => roundtrip::<super::CalendarWallTime>(json),
             "CallCommand" => roundtrip::<super::CallCommand>(json),
+            "CallEndTalking" => roundtrip::<super::CallEndTalking>(json),
             "CallReport" => roundtrip::<super::CallReport>(json),
             "CallStart" => roundtrip::<super::CallStart>(json),
             "CallState" => roundtrip::<super::CallState>(json),
@@ -34320,6 +35092,8 @@ pub mod conformance {
             "CancelledResult" => roundtrip::<super::CancelledResult>(json),
             "Capabilities" => roundtrip::<super::Capabilities>(json),
             "ChangedFileDto" => roundtrip::<super::ChangedFileDto>(json),
+            "ChannelAnswerChanged" => roundtrip::<super::ChannelAnswerChanged>(json),
+            "ChannelAnswering" => roundtrip::<super::ChannelAnswering>(json),
             "ChannelAppAction" => roundtrip::<super::ChannelAppAction>(json),
             "ChannelAppActionDto" => roundtrip::<super::ChannelAppActionDto>(json),
             "ChannelAppActionResult" => roundtrip::<super::ChannelAppActionResult>(json),
@@ -34360,6 +35134,8 @@ pub mod conformance {
             "ChannelSummary" => roundtrip::<super::ChannelSummary>(json),
             "ChannelTyping" => roundtrip::<super::ChannelTyping>(json),
             "ChannelTypingUsers" => roundtrip::<super::ChannelTypingUsers>(json),
+            "ChannelUnsentDto" => roundtrip::<super::ChannelUnsentDto>(json),
+            "ChannelUnsentRestored" => roundtrip::<super::ChannelUnsentRestored>(json),
             "ChannelUser" => roundtrip::<super::ChannelUser>(json),
             "ChatAbilities" => roundtrip::<super::ChatAbilities>(json),
             "ChatChangeRefused" => roundtrip::<super::ChatChangeRefused>(json),
@@ -34407,6 +35183,7 @@ pub mod conformance {
             "ChatSystemPrompt" => roundtrip::<super::ChatSystemPrompt>(json),
             "ChatTagEdit" => roundtrip::<super::ChatTagEdit>(json),
             "ChatTaskDto" => roundtrip::<super::ChatTaskDto>(json),
+            "ChatTerminal" => roundtrip::<super::ChatTerminal>(json),
             "ChatTree" => roundtrip::<super::ChatTree>(json),
             "ChatTreeNode" => roundtrip::<super::ChatTreeNode>(json),
             "ChatUsageDto" => roundtrip::<super::ChatUsageDto>(json),
@@ -34467,6 +35244,7 @@ pub mod conformance {
             "DirectTestResult" => roundtrip::<super::DirectTestResult>(json),
             "DirectVoiceProviderDto" => roundtrip::<super::DirectVoiceProviderDto>(json),
             "Draft" => roundtrip::<super::Draft>(json),
+            "DraftAnswerDto" => roundtrip::<super::DraftAnswerDto>(json),
             "DraftFileDto" => roundtrip::<super::DraftFileDto>(json),
             "DraftItemDto" => roundtrip::<super::DraftItemDto>(json),
             "DraftModelDto" => roundtrip::<super::DraftModelDto>(json),
@@ -34486,6 +35264,7 @@ pub mod conformance {
             "FileLinkRef" => roundtrip::<super::FileLinkRef>(json),
             "FileLinkTarget" => roundtrip::<super::FileLinkTarget>(json),
             "FolderAutomationDto" => roundtrip::<super::FolderAutomationDto>(json),
+            "FolderChangeRefused" => roundtrip::<super::FolderChangeRefused>(json),
             "FolderContents" => roundtrip::<super::FolderContents>(json),
             "FolderCreated" => roundtrip::<super::FolderCreated>(json),
             "FolderDraftModel" => roundtrip::<super::FolderDraftModel>(json),
@@ -34601,8 +35380,10 @@ pub mod conformance {
             "HermesProcessKill" => roundtrip::<super::HermesProcessKill>(json),
             "HermesProcessRef" => roundtrip::<super::HermesProcessRef>(json),
             "HermesProfiles" => roundtrip::<super::HermesProfiles>(json),
+            "HermesProjectGroupDto" => roundtrip::<super::HermesProjectGroupDto>(json),
             "HermesProviderPlanDto" => roundtrip::<super::HermesProviderPlanDto>(json),
             "HermesQueueResult" => roundtrip::<super::HermesQueueResult>(json),
+            "HermesQueuedAgain" => roundtrip::<super::HermesQueuedAgain>(json),
             "HermesQueuedTurnDto" => roundtrip::<super::HermesQueuedTurnDto>(json),
             "HermesQueuedTurnEdit" => roundtrip::<super::HermesQueuedTurnEdit>(json),
             "HermesQueuedTurnRef" => roundtrip::<super::HermesQueuedTurnRef>(json),
@@ -34621,8 +35402,8 @@ pub mod conformance {
             "HermesRoomMessage" => roundtrip::<super::HermesRoomMessage>(json),
             "HermesRoomRef" => roundtrip::<super::HermesRoomRef>(json),
             "HermesRoomRename" => roundtrip::<super::HermesRoomRename>(json),
-            "HermesRoomSendResult" => roundtrip::<super::HermesRoomSendResult>(json),
             "HermesRoomStopped" => roundtrip::<super::HermesRoomStopped>(json),
+            "HermesRoomUnsentRef" => roundtrip::<super::HermesRoomUnsentRef>(json),
             "HermesRoomView" => roundtrip::<super::HermesRoomView>(json),
             "HermesRooms" => roundtrip::<super::HermesRooms>(json),
             "HermesSessionDto" => roundtrip::<super::HermesSessionDto>(json),
@@ -34639,6 +35420,7 @@ pub mod conformance {
             "HermesSettings" => roundtrip::<super::HermesSettings>(json),
             "HermesSettingsDto" => roundtrip::<super::HermesSettingsDto>(json),
             "HermesSettingsEdit" => roundtrip::<super::HermesSettingsEdit>(json),
+            "HermesShownDto" => roundtrip::<super::HermesShownDto>(json),
             "HermesSideTaskDto" => roundtrip::<super::HermesSideTaskDto>(json),
             "HermesSideTaskRef" => roundtrip::<super::HermesSideTaskRef>(json),
             "HermesSideTaskStart" => roundtrip::<super::HermesSideTaskStart>(json),
@@ -35068,6 +35850,7 @@ pub mod conformance {
             "WorkspaceSectionAccess" => roundtrip::<super::WorkspaceSectionAccess>(json),
             "WorkspaceSkillDto" => roundtrip::<super::WorkspaceSkillDto>(json),
             "WorkspaceTextFile" => roundtrip::<super::WorkspaceTextFile>(json),
+            "WorkspaceToggle" => roundtrip::<super::WorkspaceToggle>(json),
             "WorkspaceToolDto" => roundtrip::<super::WorkspaceToolDto>(json),
             "WorkspaceUrl" => roundtrip::<super::WorkspaceUrl>(json),
             "WorkspaceValves" => roundtrip::<super::WorkspaceValves>(json),
@@ -35111,7 +35894,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x7d9a9d62c7f2, // dto AccountSignOut
     0xa8f35f3e8a1a, // dto AccountSummary
     0x2c5d16557e66, // dto AccountTwoStepCode
-    0xcebc1e6d1cb8, // dto AccountUser
+    0x802f0b8de0e9, // dto AccountUser
     0xf26136dc5e2d, // dto AccountsChanged
     0x6c4b24e68c84, // dto AddAccount
     0x2aa387a5ef68, // dto AddMessagePair
@@ -35167,7 +35950,8 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x2d204a9d583f, // dto AnswerNames
     0x55600a9edc38, // dto AnswerNamesQuery
     0x8cb1eaee1cbc, // dto AnswerNotice
-    0xddc93d920ffe, // dto AnswerPresentationDto
+    0xff7c87dd7e55, // dto AnswerPresentationDto
+    0xc4d1a40a0675, // dto AnswerQuestionDto
     0x0b2349ac2782, // dto AnswerRef
     0x474bce45aeab, // dto AnswerText
     0x503b9a8617d7, // dto AnswerToName
@@ -35176,8 +35960,8 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x486ad13619ca, // dto ApiKeyValue
     0xf41f2ea12733, // dto AppPreferences
     0x485ab71f134b, // dto AppPreferencesPatch
-    0x00c271929c60, // dto AppSettingsDto
-    0x8170f15aa0d9, // dto AppSettingsPatch
+    0xb23c03583894, // dto AppSettingsDto
+    0x9fec5e354eb2, // dto AppSettingsPatch
     0xf74809891234, // dto AppleCommand
     0x76b21f34c943, // dto AppleEngineStatus
     0x53b9a323467e, // dto AppleGeneration
@@ -35239,14 +36023,17 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x01e1e0684552, // dto CalendarRsvpEdit
     0x53cb5cdc23a3, // dto CalendarVisibility
     0x69a839b4dc60, // dto CalendarWallTime
-    0xc947d7b3c0e4, // dto CallCommand
+    0x2ed64359f384, // dto CallCommand
+    0xae02b424fded, // dto CallEndTalking
     0x15224416dc82, // dto CallReport
     0xc7f9cf7ac020, // dto CallStart
-    0x5347c96dd772, // dto CallState
+    0x0ac48175da3f, // dto CallState
     0x7ba30e87b971, // dto CallStopWork
     0x6229e530c27d, // dto CancelledResult
     0xfebde00ef634, // dto Capabilities
     0x233aec468f67, // dto ChangedFileDto
+    0x1066d7ebb6fd, // dto ChannelAnswerChanged
+    0xa0c5d4d4003f, // dto ChannelAnswering
     0xcd595ee19c5b, // dto ChannelAppAction
     0x3392a0668035, // dto ChannelAppActionDto
     0x80839929a737, // dto ChannelAppActionResult
@@ -35255,7 +36042,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0xe63d79f533bb, // dto ChannelAppFieldDto
     0x353ed43244e2, // dto ChannelAppReplyDto
     0x98e87cae8c2a, // dto ChannelAppReplyEvent
-    0xdf11f1465c2d, // dto ChannelDetails
+    0xfd5fc7b40160, // dto ChannelDetails
     0x3e73f6dfebb3, // dto ChannelEdit
     0x992670c32817, // dto ChannelFileDto
     0x5a515aa28ceb, // dto ChannelFocus
@@ -35273,7 +36060,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x6888bc1a25b4, // dto ChannelMessageDto
     0x6ec1b9e03883, // dto ChannelMessageEdit
     0xd84f636ce5ee, // dto ChannelMessageRef
-    0xe231b69473c8, // dto ChannelMessages
+    0x8b7ac78098ee, // dto ChannelMessages
     0x7ba84b742c65, // dto ChannelMessagesChanged
     0x05a82657761b, // dto ChannelMessagesQuery
     0x20e0853491ec, // dto ChannelMute
@@ -35287,9 +36074,11 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x1d780a833473, // dto ChannelSummary
     0xab22fc01d0c4, // dto ChannelTyping
     0xc8864559b582, // dto ChannelTypingUsers
+    0xc13380fd65bc, // dto ChannelUnsentDto
+    0x1d71dddf1934, // dto ChannelUnsentRestored
     0x8219208b22be, // dto ChannelUser
     0x243ba0b41570, // dto ChatAbilities
-    0x2ee814e793ca, // dto ChatChangeRefused
+    0x751d3f83ff63, // dto ChatChangeRefused
     0x99fdf8c7f301, // dto ChatCompacted
     0xea0d36c628ae, // dto ChatCurrent
     0xc04c4715e8de, // dto ChatDataSummary
@@ -35334,6 +36123,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x2bf6fecc4cb7, // dto ChatSystemPrompt
     0x3661b9d7d6f5, // dto ChatTagEdit
     0x5a753d68e806, // dto ChatTaskDto
+    0x24ef0cba887e, // dto ChatTerminal
     0x19878f0e3214, // dto ChatTree
     0xbc03ff00ca72, // dto ChatTreeNode
     0x79a7edbafc5d, // dto ChatUsageDto
@@ -35345,9 +36135,9 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x32dfa6199788, // dto ComparisonSlotDto
     0xee378a06f07e, // dto ComposerInsertText
     0xa0ae96eac036, // dto ComposerMentionDto
-    0x9ca38fe65eeb, // dto ComposerOptions
+    0x9d9c53b8f173, // dto ComposerOptions
     0x2aa5940f0419, // dto ComposerOptionsQuery
-    0x2e0edad6f705, // dto ComposerSearch
+    0xdd7e81171b16, // dto ComposerSearch
     0x619b50c1d6cb, // dto ComposerTemporary
     0x826e51b18265, // dto ComputerHandleRef
     0x4c40743d4861, // dto ComputerOpen
@@ -35393,16 +36183,17 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x1e044beb7fa0, // dto DirectRef
     0xd55c7c0a2f5f, // dto DirectTestResult
     0x023d5cd4e85b, // dto DirectVoiceProviderDto
-    0x28cdc6d37f34, // dto Draft
+    0x09635800a720, // dto Draft
+    0x29eed8c8a10d, // dto DraftAnswerDto
     0x98c8d3837ea8, // dto DraftFileDto
     0x496df1b7f239, // dto DraftItemDto
     0xbf6f48210bbf, // dto DraftModelDto
-    0xa8d70f7a0ad8, // dto DraftRef
-    0x41160ffc543a, // dto DraftSave
+    0x5bb44f34a3fb, // dto DraftRef
+    0xdcfc533782a0, // dto DraftSave
     0x4f31b4c1d990, // dto EditAnswer
     0x0756721a2cf9, // dto EditTurn
     0xc70120777e51, // dto EmbedDocument
-    0xd8d08bed1850, // dto EmbedDocumentQuery
+    0x151022e4a218, // dto EmbedDocumentQuery
     0x3dd687c2c911, // dto EmbedDto
     0x40d5acceca78, // dto EventEnvelope
     0xe40540ba1423, // dto EventSubscription
@@ -35413,9 +36204,10 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x736ecee38cb0, // dto FileLinkRef
     0x637e5c29f80c, // dto FileLinkTarget
     0x347a147c5b36, // dto FolderAutomationDto
+    0x3d6ec48380ff, // dto FolderChangeRefused
     0x4e5b21ccc10c, // dto FolderContents
     0xf8f1a2799393, // dto FolderCreated
-    0x7236f9272cc0, // dto FolderDraftModel
+    0x4ae08ec01084, // dto FolderDraftModel
     0xdd1748e26130, // dto FolderIconChoice
     0xd4e5eb26aa3d, // dto FolderKnowledgeItem
     0x2897f52167ce, // dto FolderModelChoice
@@ -35425,7 +36217,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x8cb1f28bb27b, // dto FolderSettings
     0x105354c0ec86, // dto FolderSummary
     0x8acf7a519949, // dto FolderTagCountDto
-    0x8df501de5742, // dto FolderTerminal
+    0xb469a183286f, // dto FolderTerminal
     0x66d8252ec0d6, // dto FolderUpdate
     0x465a7f0cbd88, // dto ForkChat
     0x97f67676516f, // dto GeneratedTitle
@@ -35457,7 +36249,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x5fbfd4741a38, // dto HermesCheckpointsQuery
     0xcf69904b7599, // dto HermesClarifyAnswer
     0xf1d9953860b8, // dto HermesCommandDto
-    0xd15b674368ec, // dto HermesCompact
+    0x2400ec379ec2, // dto HermesCompact
     0xa742ce0dd02b, // dto HermesCompactResultDto
     0x1f41ff58507c, // dto HermesCompleteRequest
     0x004dceb26e22, // dto HermesCompletionDto
@@ -35524,8 +36316,10 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x21a81f657dfd, // dto HermesProcessKill
     0xebab55fa6f7c, // dto HermesProcessRef
     0x0f8aba4dc58a, // dto HermesProfiles
+    0x5268d7ef5e65, // dto HermesProjectGroupDto
     0xd92deb9658df, // dto HermesProviderPlanDto
     0xbe122f9cfb5f, // dto HermesQueueResult
+    0x9be48ccb224e, // dto HermesQueuedAgain
     0x0b200e788230, // dto HermesQueuedTurnDto
     0x9f9313ae485d, // dto HermesQueuedTurnEdit
     0x0048a2d1ba53, // dto HermesQueuedTurnRef
@@ -35538,15 +36332,15 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x1ae4356d6e5d, // dto HermesRoomContinue
     0x506fca42bba0, // dto HermesRoomCreate
     0xf5cc6d0b95f7, // dto HermesRoomDto
-    0x8c63ea61e317, // dto HermesRoomItemDto
+    0x40f55ac960ca, // dto HermesRoomItemDto
     0x549de5019d92, // dto HermesRoomMemberDto
     0xc8e865ac2e77, // dto HermesRoomMemberStatusDto
     0xed9898bbce85, // dto HermesRoomMessage
     0xce127845362a, // dto HermesRoomRef
     0xe0bb909f8c8f, // dto HermesRoomRename
-    0x860de7609902, // dto HermesRoomSendResult
     0x0d1ad8850859, // dto HermesRoomStopped
-    0x68fca178fd5b, // dto HermesRoomView
+    0xf4ea6648dfa7, // dto HermesRoomUnsentRef
+    0xb1733fb075e3, // dto HermesRoomView
     0x58dddf87a30e, // dto HermesRooms
     0x80b2502516e1, // dto HermesSessionDto
     0x7a13e1d2801e, // dto HermesSessionRef
@@ -35554,7 +36348,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0xf74930ac564a, // dto HermesSessionSearchHitDto
     0x54e49436bf73, // dto HermesSessionSearchResults
     0xc8c9af6f7b29, // dto HermesSessionUpdate
-    0xd79599d8c0aa, // dto HermesSessions
+    0x5771c4f89a89, // dto HermesSessions
     0x9037816f95c8, // dto HermesSettingChange
     0xf505769c3ea7, // dto HermesSettingDto
     0xc94168c21e84, // dto HermesSettingSet
@@ -35562,9 +36356,10 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x984ee9a8c877, // dto HermesSettings
     0x51accdfd3ca9, // dto HermesSettingsDto
     0x16df770505e8, // dto HermesSettingsEdit
+    0x511f92f34e7b, // dto HermesShownDto
     0x64354808cd8d, // dto HermesSideTaskDto
     0x4dcf2148e5a9, // dto HermesSideTaskRef
-    0xf24ac119be39, // dto HermesSideTaskStart
+    0x4aec7b0b86ef, // dto HermesSideTaskStart
     0xde9306a25447, // dto HermesSignInRequest
     0xbf3e730f95b5, // dto HermesSkillDto
     0xce2ed7597959, // dto HermesStatus
@@ -35592,7 +36387,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x305f278b94da, // dto IntentChatsQuery
     0x7f5002cb70b8, // dto IntentLink
     0x62e44d9bc686, // dto IntentLinkResult
-    0x61ad289f6474, // dto InterfaceSettingsDto
+    0x76b9bbf7b09f, // dto InterfaceSettingsDto
     0x0445bc04a14e, // dto InterfaceSettingsPatch
     0x13f9518a7a4b, // dto KeptDraftFile
     0x1816ef598233, // dto KeptOnlyHereDto
@@ -35661,7 +36456,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x7b0eefb814d0, // dto MergeProgress
     0x0cf1cef07a5b, // dto MergeStarted
     0x903c165da3d4, // dto MergeTurn
-    0x6630b521bcc4, // dto MessageBlockDto
+    0x0c68857e5347, // dto MessageBlockDto
     0xcdc1981f8dda, // dto MessageCopyRef
     0x2f635df5ad98, // dto MessageCopyText
     0xb430e5819542, // dto MessagePairAdded
@@ -35671,7 +36466,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0xaa6b02eb6b77, // dto ModelControlList
     0x83baa1ad5411, // dto ModelControlOptionDto
     0x112b733f99fb, // dto ModelControlsQuery
-    0x6c5f667ca23e, // dto ModelList
+    0x7254a24f3012, // dto ModelList
     0x8e46d4b33e78, // dto ModelListQuery
     0x375f552aa9db, // dto ModelOptionsDto
     0x069e880c2533, // dto ModelOptionsQuery
@@ -35679,26 +36474,26 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x3bc68aa0f86f, // dto ModelPromptEdit
     0x8546f174f667, // dto ModelPromptRef
     0xa28700896de5, // dto ModelSection
-    0x9fe0856786d3, // dto ModelSummary
+    0xac99bf32f524, // dto ModelSummary
     0x263b85ce2311, // dto MoveChat
     0x413360fa39d0, // dto MoveFolder
     0x216cb8e06f62, // dto NetworkReport
     0xab8b318be459, // dto NoteAi
-    0x6b55254dcaab, // dto NoteAttach
+    0xd72dfe7f4b3b, // dto NoteAttach
     0x20910b831a9e, // dto NoteBody
-    0x1ae7c0b62dd4, // dto NoteDetach
+    0x8b10e762ee6c, // dto NoteDetach
     0x9c6e3bc238e4, // dto NoteDetail
     0xf411f8b057d0, // dto NoteFile
     0x2da4772929c8, // dto NoteList
-    0xee8e2c20dc1e, // dto NoteOpen
+    0x4b5c8ba30674, // dto NoteOpen
     0x63507e5d4803, // dto NotePageDto
     0x8289b9fcb4a9, // dto NotePin
     0x3b4558ffda3a, // dto NoteQuery
-    0xd1571339a730, // dto NoteRecordingAdd
+    0x72651afea2da, // dto NoteRecordingAdd
     0xab5feb33137d, // dto NoteRecordingDto
-    0xedcd14d1a8c2, // dto NoteRecordingRef
+    0x09bc444b6b26, // dto NoteRecordingRef
     0x2f4b4a29dbae, // dto NoteRecordings
-    0xf1df1ce7f5b0, // dto NoteRef
+    0x498ebaa5e8bf, // dto NoteRef
     0xabbdfc42705b, // dto NoteResult
     0x09cd116383a7, // dto NoteSave
     0xd63b95e96949, // dto NoteSummary
@@ -35730,16 +36525,16 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x57958a47089d, // dto ProfileEdit
     0x0d4f1d0fd28f, // dto ProfileImageEdit
     0x738b4b1c3254, // dto ProfileStatusEdit
-    0x3fb51688ad35, // dto PromptInput
+    0x6547acaa75d8, // dto PromptInput
     0x94003f793ca7, // dto PromptList
     0x312ab9825e18, // dto PromptSummary
-    0xaf77b08fbd93, // dto QueueAdd
+    0x5bb31e1ae6ed, // dto QueueAdd
     0x719a6ac36156, // dto QueueDraftRef
     0xe887a3347085, // dto QueueEdit
     0x5c4d7891dabc, // dto QueueFileRef
     0x36287ce2d0ab, // dto QueueRetry
     0x6e8ea836d008, // dto QueueSendNowResult
-    0x7b6026350f3f, // dto QueueState
+    0xe7cae736d466, // dto QueueState
     0x03f13ed876a7, // dto QueuedAttachmentDto
     0xd59c8cb38b73, // dto QueuedCompletionDto
     0x282c9b4a8ff8, // dto QueuedDraftDto
@@ -35759,8 +36554,8 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x77a0d4a9c73c, // dto RecordingStarted
     0x0440612bc335, // dto RecordingTarget
     0x576750058bb8, // dto RecordingTranscribe
-    0x15b55aa3d42c, // dto RefreshModels
-    0xb50467801fdd, // dto RegenerateTurn
+    0x6212c1b7b140, // dto RefreshModels
+    0x090d4b83494e, // dto RegenerateTurn
     0xfdef94f13920, // dto ReleaseNoteBullet
     0x9dee014747c9, // dto ReleaseNoteDto
     0xb5e9af863876, // dto ReleaseNotesQuery
@@ -35830,7 +36625,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x01687655ad35, // dto SignInHttpsRequest
     0xaf1a29b777fa, // dto SignOutAll
     0x2292161bdeae, // dto SkillList
-    0x51b3c5867d86, // dto SkillSummary
+    0xeceec1785798, // dto SkillSummary
     0x292b657a0d61, // dto SpeechCommand
     0x1b482879ca31, // dto SpeechPreview
     0xaeaef44f5af9, // dto SpeechProgress
@@ -35871,11 +36666,11 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x29b4f54234c3, // dto TerminalPreview
     0xa39aef50716f, // dto TerminalScope
     0xc06b0dcbce08, // dto TerminalSelect
-    0x7cd119d5d2d5, // dto TerminalServerDto
+    0x595d4679c7f4, // dto TerminalServerDto
     0x3b1cba052c34, // dto TerminalServers
     0x6b7f387783df, // dto TerminalShellDto
     0x479ab655e0a5, // dto TerminalShellRef
-    0x678e5298f17e, // dto TerminalShells
+    0x640f24ff6641, // dto TerminalShells
     0xc9168315765a, // dto TerminalWatch
     0x725b85508ae5, // dto TerminalWatching
     0x530167acd209, // dto TextAppend
@@ -35891,7 +36686,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x844025287f40, // dto TurnFailed
     0x5f146770049f, // dto TurnFeedback
     0xb1e2f0b69620, // dto TurnFinished
-    0xc20aba6eb1e3, // dto TurnStarted
+    0xad73742c4077, // dto TurnStarted
     0x9d7cca53db1e, // dto TwoStepChallenge
     0x66e65b3e4c8d, // dto TwoStepCode
     0x95436e0b0e2c, // dto TwoStepResetToken
@@ -35985,6 +36780,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x2f821da3a591, // dto WorkspaceSectionAccess
     0x891c19aea565, // dto WorkspaceSkillDto
     0xf25fe8cccfcc, // dto WorkspaceTextFile
+    0xabfede5df81f, // dto WorkspaceToggle
     0xa5ae5a0b53d9, // dto WorkspaceToolDto
     0xfdbcc1444853, // dto WorkspaceUrl
     0x81708b4d6b72, // dto WorkspaceValves
@@ -36015,11 +36811,12 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0xd28f4463ed6b, // enum ArtifactKindDto
     0x5c72bdde179b, // enum AuthPhase
     0xce3a0128714d, // enum BulkChatAction
-    0x6a4daabd1943, // enum CallCommandKind
+    0xc7c0f7c2b326, // enum CallCommandKind
     0xef9224decb8f, // enum CallErrorKind
+    0xef80df58b120, // enum CallHoldEnd
     0x508852bfe8db, // enum CallListenFailure
     0x77f56efaf29e, // enum CallMode
-    0xa863fa3520e9, // enum CallNotice
+    0xa68c2119e51f, // enum CallNotice
     0xe968ddb4b5f9, // enum CallPhase
     0x6a7c3121bbc1, // enum CallRefusal
     0x305b1581fdb7, // enum CallReportKind
@@ -36035,7 +36832,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x9e46906c0e97, // enum ChatElicitationFormat
     0xe3f26cfcf37c, // enum ChatExportFormat
     0x09dc6a41be91, // enum ChatPromptKind
-    0xfba2106c512d, // enum ChatRefusalKind
+    0x5352c41e535c, // enum ChatRefusalKind
     0x8141bb0fc8d0, // enum ChatSettingError
     0x06251c8a3824, // enum ChatSettingKind
     0xa9817153a761, // enum ChatSettingMode
@@ -36066,9 +36863,11 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0xa4075a116c56, // enum HermesRoomNoticeKind
     0x93a901c3e008, // enum HermesRoomRouteKind
     0x61ee8ec8067d, // enum HermesRoomRouting
+    0xa2f1e29a4acf, // enum HermesRoomSendState
     0x8bb580ecacac, // enum HermesSearchTitlesOnly
     0x5dc8a3e75355, // enum HermesSettingOutcome
     0x6cc1d754a01e, // enum HermesSettingReason
+    0xc31957ce552f, // enum HermesShownPlaceDto
     0xf3aa7dbba99a, // enum HostNamespace
     0x5f53bccc004c, // enum LibreChatProbeOutcome
     0x08ac1cb66fcf, // enum LibreChatSessionPhase
@@ -36081,7 +36880,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0xaf8a6808ed66, // enum McpAppEventKind
     0x6c1b2794e586, // enum McpAuth
     0xe4baa7910119, // enum MentionKind
-    0x2894e1398b93, // enum MessageBlockKind
+    0xcb77dfdbd2f6, // enum MessageBlockKind
     0x704df1b9c615, // enum NoteRecordingState
     0x04285c3a1116, // enum NoteSection
     0x378f5a2140d8, // enum NoticeLevel
@@ -36102,7 +36901,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x027c505b0b19, // enum ServerAddressChangeOutcome
     0x429edb4e4a1f, // enum ServerAddressCheckOutcome
     0x04ce5f581eea, // enum ServerAddressConfirmation
-    0x11fdfb5cd1d5, // enum ServerAddressProblemCode
+    0xbfab9e33081b, // enum ServerAddressProblemCode
     0x70925fd4cc34, // enum ServerReachability
     0xbebd540032cc, // enum ServerWrittenKind
     0xf014df815a68, // enum SettingsKeyboard
@@ -36117,7 +36916,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x5d0d2e31c709, // enum SpeechPlayerState
     0x16ac4a37b6d9, // enum SpeechReportKind
     0x6228b8f8629b, // enum SpeechStatus
-    0xc77ca7a6fdd3, // enum StatusPhrase
+    0x6162f5c9f8e7, // enum StatusPhrase
     0x1cf32c08e7af, // enum SubAgentOutcome
     0xf259e274e111, // enum TerminalFileOp
     0x5776ee96e3cc, // enum TerminalPortsOpen
@@ -36143,6 +36942,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x22679a81717d, // event calls.changed
     0x16f071bab1e8, // event calls.command
     0x637fb5949cdf, // event capabilities.changed
+    0xfa2e16c094ec, // event channels.answerGone
     0xf51e61ea8765, // event channels.appReply
     0x4886afc21ea0, // event channels.changed
     0x09d345424d14, // event channels.message
@@ -36153,6 +36953,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0xd926688f3e64, // event chats.changed
     0x7a0fadc64fd1, // event chats.openChanged
     0x6e1e7bdec5b0, // event composer.insertText
+    0x92455c32e48d, // event folders.changeRefused
     0x0dc0e4fc6fb5, // event handoff.requested
     0x261ab9281c62, // event handoff.settled
     0x59fa7804018a, // event hermes.changed
@@ -36276,7 +37077,9 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x758e75064222, // method calendar.respond
     0xc4fcb37fcaec, // method calendar.save
     0xb66df6808caa, // method calendar.setVisible
+    0x22915199c180, // method calls.beginTalking
     0x785f7b612163, // method calls.end
+    0x1b5ccf86a4a7, // method calls.endTalking
     0xbc8b1f19ff5d, // method calls.get
     0x8d3dd71f318b, // method calls.mute
     0x77d1b193a481, // method calls.pause
@@ -36286,9 +37089,11 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0xb0a9a9f8d502, // method calls.start
     0xa379b0ffa52f, // method calls.stopWork
     0x0594ce050c7a, // method channels.addMembers
+    0x23618cbbdf88, // method channels.answering
     0xc10817ae2dd0, // method channels.appAction
     0x65b11a213306, // method channels.delete
     0xd921204a5e02, // method channels.deleteMessage
+    0xf24e71fee71b, // method channels.dropUnsent
     0xb709368cf2d0, // method channels.editMessage
     0x0e3902dc18ea, // method channels.focus
     0x610c974e4416, // method channels.leave
@@ -36304,9 +37109,11 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x908064437e84, // method channels.react
     0x3f2f457f96a4, // method channels.removeMember
     0x4d7c9b1b2c5a, // method channels.resolveLink
+    0x9e37cfd04ecf, // method channels.restoreUnsent
     0x8942059f39ac, // method channels.save
     0x5566f07c1cc4, // method channels.setMuted
     0x7ffe0978c04c, // method channels.typing
+    0xd43754337321, // method channels.unsent
     0x25351e3bafa7, // method chatPrompts.answer
     0x1c5a906987eb, // method chatPrompts.decide
     0x79904cb4f369, // method chatPrompts.elicit
@@ -36478,10 +37285,12 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x622b10b6e163, // method hermes.rooms.continue
     0x1c5d584e9fb1, // method hermes.rooms.create
     0x5afb8096d0e5, // method hermes.rooms.disband
+    0x2ddc3f37c77c, // method hermes.rooms.dropUnsent
     0xf1e6650e70c0, // method hermes.rooms.list
     0xdafa634fc8ce, // method hermes.rooms.rename
     0xa318ef50b722, // method hermes.rooms.saveContext
-    0xdd4e592d7a92, // method hermes.rooms.send
+    0xf39f0a830e0c, // method hermes.rooms.send
+    0xf61e28659288, // method hermes.rooms.sendAgain
     0x383fa84f7ae0, // method hermes.rooms.stop
     0x70388c4209ca, // method hermes.rooms.unlist
     0x8bf4e0923e76, // method hermes.rooms.unwatch
@@ -36505,6 +37314,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x4890db1b84e7, // method hermes.work.dismiss
     0x1120ce39d29c, // method hermes.work.editQueued
     0x90cd907dead8, // method hermes.work.kill
+    0x00411e7ddac4, // method hermes.work.queueAgain
     0xab4317418fab, // method hermes.work.removeQueued
     0x77729ff4b527, // method hermes.work.steer
     0xd7c01da2cd13, // method hermes.work.stop
@@ -36742,7 +37552,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x830009964cb7, // method workspace.saveValves
     0x36893f8663cc, // method workspace.setAccess
     0xa86cb25fb851, // method workspace.skillFromMarkdown
-    0x611eb1c2f824, // method workspace.toggle
+    0x59a2d9339ec5, // method workspace.toggle
     0x3efd3b45f875, // method workspace.toolFromUrl
     0x2eb9b737db00, // method workspace.valves
     0x49d44b40f9d4, // name ConduitErrorCodes.accountArchived
@@ -36791,6 +37601,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x8232e8fe25b4, // name ConduitEvents.callsChanged
     0xdf7abe7873c7, // name ConduitEvents.callsCommand
     0xe07f5826cb92, // name ConduitEvents.capabilitiesChanged
+    0x0ae0b32c295b, // name ConduitEvents.channelsAnswerGone
     0x84a88b60e06a, // name ConduitEvents.channelsAppReply
     0x9a8e911a7019, // name ConduitEvents.channelsChanged
     0xadbec5a7b248, // name ConduitEvents.channelsMessage
@@ -36801,6 +37612,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0xa7e9e3ea013f, // name ConduitEvents.chatsChanged
     0x2bf3166d134c, // name ConduitEvents.chatsOpenChanged
     0x8e42de22ce81, // name ConduitEvents.composerInsertText
+    0xb6157350dc0e, // name ConduitEvents.foldersChangeRefused
     0x1513f62cb8f8, // name ConduitEvents.handoffRequested
     0x759b77dc0a38, // name ConduitEvents.handoffSettled
     0x3dc5f4a49ea8, // name ConduitEvents.hermesChanged
@@ -36942,7 +37754,9 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0xddef2ca2758c, // name ConduitMethods.calendarRespond
     0xdd0319485978, // name ConduitMethods.calendarSave
     0x51c9d159e0c1, // name ConduitMethods.calendarSetVisible
+    0x8a4e5850a600, // name ConduitMethods.callsBeginTalking
     0xe96d992edb51, // name ConduitMethods.callsEnd
+    0x48c1bc9c539b, // name ConduitMethods.callsEndTalking
     0xe7299ae4947e, // name ConduitMethods.callsGet
     0x9a03343ea60c, // name ConduitMethods.callsMute
     0x9ea7f96cedd6, // name ConduitMethods.callsPause
@@ -36954,9 +37768,11 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x1c9a5aa6e0c1, // name ConduitMethods.callsStopWork
     0x119bdda76579, // name ConduitMethods.capabilitiesPrefix
     0xe6a0a263d301, // name ConduitMethods.channelsAddMembers
+    0x1bcded47b52b, // name ConduitMethods.channelsAnswering
     0x852b1601bb6d, // name ConduitMethods.channelsAppAction
     0x57e3322df0c4, // name ConduitMethods.channelsDelete
     0xef84b77f8451, // name ConduitMethods.channelsDeleteMessage
+    0xaeb8cb04b36b, // name ConduitMethods.channelsDropUnsent
     0x55ba16530d32, // name ConduitMethods.channelsEditMessage
     0xaad2aa477573, // name ConduitMethods.channelsFocus
     0x6956978abcd8, // name ConduitMethods.channelsLeave
@@ -36973,9 +37789,11 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x09131f1e7fa1, // name ConduitMethods.channelsReact
     0x017d387b65fc, // name ConduitMethods.channelsRemoveMember
     0x81f7d26a6be4, // name ConduitMethods.channelsResolveLink
+    0x8f753bf76708, // name ConduitMethods.channelsRestoreUnsent
     0x11f3b21baa91, // name ConduitMethods.channelsSave
     0xc13d9ecebdf8, // name ConduitMethods.channelsSetMuted
     0xc41c127121ba, // name ConduitMethods.channelsTyping
+    0x931251b28ecc, // name ConduitMethods.channelsUnsent
     0x4bf59bf546c8, // name ConduitMethods.chatPromptsAnswer
     0x5966fe916dc2, // name ConduitMethods.chatPromptsDecide
     0x207f84fa3f90, // name ConduitMethods.chatPromptsElicit
@@ -37163,10 +37981,12 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x50fc5d2f2457, // name ConduitMethods.hermesRoomsContinue
     0x5cf92638b009, // name ConduitMethods.hermesRoomsCreate
     0x9e5a1bf7fdc1, // name ConduitMethods.hermesRoomsDisband
+    0xec6a5270c86d, // name ConduitMethods.hermesRoomsDropUnsent
     0xa5a82a2816bf, // name ConduitMethods.hermesRoomsList
     0x529d67b9ed24, // name ConduitMethods.hermesRoomsRename
     0xeaeb56bed1be, // name ConduitMethods.hermesRoomsSaveContext
     0x193615bd8b32, // name ConduitMethods.hermesRoomsSend
+    0x530544bec548, // name ConduitMethods.hermesRoomsSendAgain
     0x9b04c604d23b, // name ConduitMethods.hermesRoomsStop
     0x849058d1eca2, // name ConduitMethods.hermesRoomsUnlist
     0x0f54b6453d19, // name ConduitMethods.hermesRoomsUnwatch
@@ -37190,6 +38010,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x619f05c5f656, // name ConduitMethods.hermesWorkDismiss
     0x15feb61a5f3a, // name ConduitMethods.hermesWorkEditQueued
     0x6d2f0a3b4c18, // name ConduitMethods.hermesWorkKill
+    0x5e1dfbd974b3, // name ConduitMethods.hermesWorkQueueAgain
     0x36314a6f0879, // name ConduitMethods.hermesWorkRemoveQueued
     0xdef946cd6c08, // name ConduitMethods.hermesWorkSteer
     0xfe28f2fdf281, // name ConduitMethods.hermesWorkStop
@@ -37466,6 +38287,12 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0xbeb3dac644b6, // name IntentAskOutcome.failed
     0xb53647d62c58, // name IntentAskOutcome.queued
     0x43b3f0c597f0, // name IntentAskOutcome.timedOut
+    0x11afae84bb16, // name RpcErrorArgs.unconfirmed
+    0x68f9acddfed2, // name UiRequestDetail.again
+    0x9e7dfcf0d11e, // name UiRequestDetail.failed
+    0x5d31616fa665, // name UiRequestDetail.given
+    0xa0b0ac67ca9e, // name UiRequestDetail.unconfirmed
+    0x80e3e9417972, // name UiRequestDetail.wait
     0x85dd712cf49d, // route ConduitHttpRoutes.file
     0x6d710ac88ef6, // route ConduitHttpRoutes.modelImage
     0x9c4dce51b940, // route ConduitHttpRoutes.recording

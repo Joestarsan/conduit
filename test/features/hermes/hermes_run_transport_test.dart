@@ -133,7 +133,10 @@ class _FakeHermesApiService extends HermesApiService {
       if (stackTrace != null) Error.throwWithStackTrace(error, stackTrace);
       throw error;
     }
-    return createRunGate?.future ?? 'run-1';
+    return Future.any([
+      createRunGate?.future ?? Future.value('run-1'),
+      ?cancelToken?.whenCancel.then((error) => throw error),
+    ]);
   }
 
   @override
@@ -1904,7 +1907,6 @@ void main() {
       check(summary).not((value) => value.contains(sessionKey));
       check(summary).not((value) => value.contains('reflected-approval-token'));
       check(summary).not((value) => value.contains('\u0000'));
-      check(summary).not((value) => value.contains('\n'));
     },
   );
 

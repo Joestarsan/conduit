@@ -31,6 +31,10 @@ part 'connectivity_service.g.dart';
 /// - [offline]: No network or server unreachable
 enum ConnectivityStatus { online, offline }
 
+/// The status, and whether it is so because the server failed its checks
+/// ([ConnectivityService.serverFailedItsChecks]).
+typedef ServerStanding = ({ConnectivityStatus status, bool failedItsChecks});
+
 /// A request a proxy turned away from [server], and the connection it was
 /// sent over when known; see [ConnectivityService.routeRejections].
 typedef RouteRejection = ({Uri server, ServerConfig? connection});
@@ -67,6 +71,7 @@ class ConnectivityService {
   final Random _random;
 
   final _statusController = StreamController<ConnectivityStatus>.broadcast();
+  final _standingController = StreamController<ServerStanding>.broadcast();
   StreamSubscription<bool>? _connectivitySubscription;
   StreamSubscription<Uri>? _transportFailureSubscription;
   StreamSubscription<Uri>? _successfulTrafficSubscription;
@@ -92,22 +97,40 @@ class ConnectivityService {
   Future<void>? _healthCheckFuture;
   bool _activeHealthCheckSatisfiesForce = false;
 
+  static const int _failuresUntilOffline = 3;
   static const Duration _healthyProbeInterval = Duration(minutes: 2);
   static const Duration _recentTrafficWindow = Duration(minutes: 1);
   // Recovery latency ceiling after a server blip. Sockets are suspended while
   // offline and only resume on a successful probe, so this bound is the
-  // worst-case realtime outage once the server is back; keep it at the healthy
-  // probe interval rather than letting exponential backoff stretch further.
-  static const Duration _maximumFailureBackoff = Duration(minutes: 2);
+  // worst-case realtime outage once the server is back. It is a socket's own
+  // ceiling between two tries, a minute, once spread.
+  static const Duration _maximumFailureBackoff = Duration(seconds: 50);
   // The rhythm instead while the account has work waiting to be sent.
   static const Duration _workWaitingProbeInterval = Duration(seconds: 30);
   static const Duration _probeDeadline = Duration(seconds: 6);
   static const Duration _probeConnectTimeout = Duration(seconds: 5);
 
   Stream<ConnectivityStatus> get statusStream => _statusController.stream;
+
+  /// [standing] as it changes, which it can while the status stays offline.
+  Stream<ServerStanding> get standings => _standingController.stream;
+  ServerStanding get standing =>
+      (status: _currentStatus, failedItsChecks: serverFailedItsChecks);
+  ServerStanding _toldStanding = (
+    status: ConnectivityStatus.online,
+    failedItsChecks: false,
+  );
   ConnectivityStatus get currentStatus => _currentStatus;
   int get lastLatencyMs => _lastLatencyMs;
   bool get isOnline => _currentStatus == ConnectivityStatus.online;
+
+  /// Whether the server failed its checks: out of reach itself, and not only
+  /// taken to be so for want of a network, without which one on this computer
+  /// still answers.
+  bool get serverFailedItsChecks =>
+      !isOnline &&
+      _hasNetworkInterface &&
+      _consecutiveFailures >= _failuresUntilOffline;
   bool get isAppForeground => _isAppForeground;
   bool get isOfflineSuppressed => _isOfflineSuppressed;
 
@@ -197,15 +220,20 @@ class ConnectivityService {
   }
 
   /// A server that cannot be reached is probed sooner while the account has
-  /// work waiting to be sent to it. Only a timer the rhythm set moves:
-  /// polling that is stopped (no network, in the background) stays stopped,
-  /// and a probe asked for sooner keeps its time.
+  /// work waiting to be sent to it, the first time at once: it may be back
+  /// already, and nothing is sent before that is known. Only a timer the
+  /// rhythm set moves: polling that is stopped (no network, in the
+  /// background) stays stopped, and a probe asked for sooner keeps its time.
   void _setWorkWaiting(bool waiting) {
     if (_workWaits == waiting) return;
     _workWaits = waiting;
     if (_consecutiveFailures == 0 || !(_pollTimer?.isActive ?? false)) return;
     if (waiting) {
-      _scheduleNextCheck(retainEarlierDeadline: true);
+      _scheduleNextCheck(
+        delay: const Duration(seconds: 1),
+        force: true,
+        retainEarlierDeadline: true,
+      );
     } else if (_pollIsSooner && !_pollForcesProbe) {
       _scheduleNextCheck();
     }
@@ -291,15 +319,12 @@ class ConnectivityService {
     if (_consecutiveFailures == 0) {
       return _withJitter(_healthyProbeInterval, fraction: 0.15);
     }
-    if (_workWaits) {
-      return _withJitter(_workWaitingProbeInterval, fraction: 0.2);
-    }
-    final exponent = min(_consecutiveFailures - 1, 4);
-    final milliseconds = min(
-      const Duration(seconds: 30).inMilliseconds * pow(2, exponent),
-      _maximumFailureBackoff.inMilliseconds,
-    ).toInt();
-    return _withJitter(Duration(milliseconds: milliseconds), fraction: 0.2);
+    // As a socket tries again: soon after a restart, then less and less often.
+    final backoff = Duration(seconds: 1 << min(_consecutiveFailures, 6));
+    final ceiling = _workWaits
+        ? _workWaitingProbeInterval
+        : _maximumFailureBackoff;
+    return _withJitter(backoff < ceiling ? backoff : ceiling, fraction: 0.2);
   }
 
   Duration _withJitter(Duration duration, {required double fraction}) {
@@ -374,8 +399,7 @@ class ConnectivityService {
     } else {
       _consecutiveFailures++;
       // Require more consecutive failures to reduce false negatives.
-      // Switch to offline only after >= 3 consecutive failures.
-      if (_consecutiveFailures >= 3) {
+      if (_consecutiveFailures >= _failuresUntilOffline) {
         _updateStatus(ConnectivityStatus.offline);
       } else {
         // Confirm transient failures promptly before presenting offline UI.
@@ -470,6 +494,8 @@ class ConnectivityService {
       return _parseUri(api.baseUrl);
     }
 
+    // The demo has no server, whoever is signed in beside it.
+    if (demoIsOn(_ref.read)) return null;
     final activeServer = _ref.read(activeServerProvider);
     return activeServer.maybeWhen(
       data: (server) => server != null ? _parseUri(server.url) : null,
@@ -491,6 +517,9 @@ class ConnectivityService {
 
     if (newStatus == ConnectivityStatus.online) {
       _offlineSuppressedUntil = null;
+    }
+    if (!_standingController.isClosed && standing != _toldStanding) {
+      _standingController.add(_toldStanding = standing);
     }
   }
 
@@ -680,6 +709,7 @@ class ConnectivityService {
     if (!_statusController.isClosed) {
       _statusController.close();
     }
+    unawaited(_standingController.close());
   }
 
   void _onLifecyclePhase(AppLifecyclePhase phase) {
@@ -966,6 +996,22 @@ class ConnectivityStatusNotifier extends _$ConnectivityStatusNotifier {
 
     // Return current status immediately (starts as online)
     return service.currentStatus;
+  }
+}
+
+/// How the server in use stands ([ConnectivityService.standing]).
+final serverStandingProvider =
+    NotifierProvider<ServerStandingNotifier, ServerStanding>(
+      ServerStandingNotifier.new,
+    );
+
+final class ServerStandingNotifier extends Notifier<ServerStanding> {
+  @override
+  ServerStanding build() {
+    final service = ref.watch(connectivityServiceProvider);
+    final changes = service.standings.listen((standing) => state = standing);
+    ref.onDispose(changes.cancel);
+    return service.standing;
   }
 }
 

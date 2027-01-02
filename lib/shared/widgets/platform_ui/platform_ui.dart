@@ -16,6 +16,7 @@ export 'src/adaptive_info_popover.dart';
 export 'src/adaptive_inputs.dart';
 export 'src/placeholder_caret_gap.dart';
 export 'src/adaptive_search_bar.dart';
+export 'src/adaptive_wrapping_search_field.dart';
 export 'src/ios_text_magnifier.dart';
 export 'src/adaptive_layout.dart';
 export 'src/adaptive_mapped_scrollbar.dart';
@@ -59,6 +60,7 @@ export 'package:cupertino_native_better/cupertino_native_better.dart'
 
 export 'src/adaptive_chip.dart';
 export 'src/adaptive_compact_date_picker.dart';
+export 'src/native_button.dart';
 export 'src/native_context_menu.dart';
 export 'src/adaptive_anchored_menu.dart';
 export 'src/adaptive_preview_popover.dart';

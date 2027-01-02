@@ -1,5 +1,45 @@
 part of 'chat_providers.dart';
 
+/// Whether an answer of [userId]'s that the server's copy [chat] ends with, one
+/// of its comparison's included, is not done.
+bool answersUnfinished(Conversation chat, String? userId) {
+  final tail = chat.messages.lastOrNull;
+  if (tail == null || tail.role != 'assistant') return false;
+  final others = tail.metadata?[kMessageUnfinishedAnswersMetadataKey];
+  return {
+    if (_ChatMessagesDoneRecovery._serverReportsRunning(tail)) tail.id,
+    if (others is List) ...others.whereType<String>(),
+  }.any(
+    (id) => _ChatMessagesDoneRecovery._isThisAccounts(
+      _ChatMessagesDoneRecovery._answerAuthor(tail, id, chat.userId),
+      userId,
+    ),
+  );
+}
+
+/// A page's look for an answer that runs in the chat it opened, while it is out.
+final _answerLooks = Expando<Future<void>>();
+
+/// Has [page] show [copy], the server's with an answer that is not done, and
+/// follow that answer as opening the chat on it does, unless it does already.
+Future<void> followAnswerIn(
+  ChatMessagesNotifier page,
+  Conversation copy,
+) async {
+  await _answerLooks[page];
+  if (page._disposed ||
+      page._shouldProtectLocalStreamingState ||
+      page._isResumeStreamingActive) {
+    return;
+  }
+  page._ref.read(activeConversationProvider.notifier).set(copy);
+  await page._detectActiveOnOpen(copy);
+}
+
+/// A server's copy of a followed answer that was read this often in a row as it is,
+/// beside the same text here, is not being written any more.
+const _stillCopyReads = 3;
+
 /// How the open chat finishes an answer whose end it did not see: one the
 /// server stopped in the middle of, or one still running when the chat was
 /// opened again.
@@ -94,8 +134,9 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
               case final List<Object?> unfinished)
             for (final id in unfinished.whereType<String>())
               if (_isThisAccounts(_answerAuthor(message, id, owner), userId) &&
-                  // Its request in the outbox says when it ends.
-                  (inMessage != null || !outbox.containsKey(id)))
+                  // Its request in the outbox says when it ends, or Hermes.
+                  (inMessage != null || !outbox.containsKey(id)) &&
+                  !_ref.read(_hermesKeptAnswersProvider).keeps(id))
                 id,
     ];
   }
@@ -168,6 +209,7 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
     if (activeOpenWebUiChatIdForMutation(_ref, owner) == null) return;
     _earlierAnswersCheckFor = chatId;
     _earlierAnswersRecheckQueued = false;
+    final kept = _ref.read(_hermesKeptAnswersProvider);
     try {
       final List<String> taskIds;
       try {
@@ -177,6 +219,7 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
         // next copy checks again.
         return;
       }
+      await kept.whenRead();
       if (taskIds.isNotEmpty ||
           _disposed ||
           activeOpenWebUiChatIdForMutation(_ref, owner) == null ||
@@ -365,7 +408,13 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
   /// last assistant message as streaming so the typing indicator + remote-task
   /// monitor engage. The server never sends `isStreaming`, so a reopened
   /// in-flight chat would otherwise render as an empty/partial response.
-  Future<void> _detectActiveOnOpen(Conversation conversation) async {
+  Future<void> _detectActiveOnOpen(Conversation conversation) {
+    final look = _lookForActiveOnOpen(conversation);
+    _answerLooks[this] = look;
+    return look;
+  }
+
+  Future<void> _lookForActiveOnOpen(Conversation conversation) async {
     final chatId = conversation.id;
     if (_disposed || isTemporaryChat(chatId)) return;
     if (!_hasOpenWebUiTaskRecoverableTail(
@@ -384,6 +433,7 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
     if (openedTail.role != 'assistant') return;
     final openedMessageId = openedTail.id;
     final openedAsStreaming = openedTail.isStreaming;
+    final openedUnfinished = _serverReportsRunning(openedTail);
 
     // Fast path: the active-chats set (populated by ActiveChatsSync) may already
     // know. Otherwise ask the server's task registry directly. Either way we
@@ -400,10 +450,13 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
     );
     if (activeOpenWebUiChatIdForMutation(_ref, owner) == null) return;
     String? resumeTaskId;
+    final kept = _ref.read(_hermesKeptAnswersProvider);
     // The answers the lookup below is for: one that shows up meanwhile may
     // run under a task that started since.
     final eligible = _answersThisAccountRuns();
-    var isActive = _ref.read(activeChatIdsProvider).contains(chatId);
+    final asked = _activeChats.mark();
+    final activation = _activeChats.activationToken(chatId);
+    var isActive = activation != null;
     if (!isActive) {
       try {
         final taskIds = await api.getTaskIdsByChat(chatId);
@@ -425,14 +478,29 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
         final taskIds = await api.getTaskIdsByChat(chatId);
         if (activeOpenWebUiChatIdForMutation(_ref, owner) == null) return;
         resumeTaskId = taskIds.isNotEmpty ? taskIds.first : null;
+        // This account's tasks leave out another person's.
+        if (taskIds.isEmpty && !_tailIsAnotherPersons) {
+          _activeChats.setInactiveIfUnchanged(chatId, activation);
+          isActive = _activeChats.activationToken(chatId) != null;
+        }
       } catch (_) {
         // Best-effort only; resume still proceeds without a task id.
       }
     }
 
+    // Read by now, and not waited for before: an answer that starts meanwhile is no
+    // checkpoint. How one ends that Hermes writes, only Hermes says.
+    await kept.whenRead();
     if (_disposed ||
+        kept.keeps(openedMessageId) ||
         !_stillOwnsReopenedTail(owner, openedMessageId) ||
         this._shouldProtectLocalStreamingState) {
+      return;
+    }
+    // It ended after the tasks were asked for: that one runs is older.
+    if (isActive &&
+        (openedUnfinished && !_serverReportsRunning(_messages.last) ||
+            _activeChats.endedSince(chatId, asked))) {
       return;
     }
 
@@ -538,7 +606,7 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
         // deltas to an assistant branch that the server snapshot could not
         // identify. The owner-fenced monitor can retry reconciliation later.
         _engageReopenedTailMonitor(openedMessageId);
-      } else {
+      } else if (_reopenedStreamingMessageId == openedMessageId) {
         _reopenedStreamingMessageId = null;
       }
       return;
@@ -567,27 +635,25 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
         last.copyWith(isStreaming: true),
       ];
     }
+    if (_endedUnheard(chatId, asked)) return;
     _reopenedStreamingMessageId = _messages.last.id;
-    // Pre-seed so the monitor's tasksDone finalization resolves once the server
-    // task disappears (otherwise tasksDone could never become true).
+    // Or the monitor could never take the task's going for the end.
     _observedRemoteTask = true;
-    // Arm the authoritative fallback before socket attachment. The connection
-    // can drop between the optimistic connected check and transport binding,
-    // which may otherwise leave this chat without deltas or polling while the
-    // socket reconnect attempt waits.
+    // Before the attachment, whose connection can drop on the way: the chat
+    // would then have neither deltas nor polling.
     _engageReopenedTailMonitor(_messages.last.id);
     // Attach a socket resume stream so deltas render token-by-token (mirroring
-    // Open WebUI) instead of waiting on the recovery poll. The poll stays armed
-    // as a safety-net fallback below. When no connected socket is available the
-    // attach is a no-op and behaviour is identical to today's poll-only resume.
+    // Open WebUI). Without a connected socket the poll alone follows it.
     await _attachResumeSocketStream(
       currentConversation ?? conversation,
       _messages.last,
       taskId: resumeTaskId,
+      since: asked,
     );
     if (_disposed ||
         activeOpenWebUiChatIdForMutation(_ref, owner) == null ||
-        !_hasStreamingAssistant) {
+        !_hasStreamingAssistant ||
+        _endedUnheard(chatId, asked)) {
       return;
     }
     if (this._shouldProtectLocalStreamingState) {
@@ -597,9 +663,72 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
       _reopenedSocketCatchUpPollsRemaining =
           ChatMessagesNotifier._reopenedSocketCatchUpPolls;
       _awaitingFirstReopenedSocketActivity = true;
-      _lastStreamingActivity = DateTime.now();
+      _lastStreamingActivity = clock.now();
     }
     _engageReopenedTailMonitor(_messages.last.id);
+  }
+
+  /// Whether the answer at the end is this account's and the server's copy has
+  /// it unfinished, or did when no task ran for it, while nothing here follows
+  /// it: the server keeps an answer before it starts the task.
+  bool get _tailRunsUnfollowed {
+    final tail = _messages.lastOrNull;
+    return tail != null &&
+        tail.role == 'assistant' &&
+        !tail.isStreaming &&
+        _isThisAccountsAnswer(tail) &&
+        (_serverReportsRunning(tail) ||
+            tail.metadata?[kEndUnknownMetadataKey] == true);
+  }
+
+  /// Follows the answer at the end, asked on another device, as opening the chat
+  /// on it does.
+  void _followAnswerNotStartedHere() {
+    final active = _ref.read(activeConversationProvider);
+    if (followsOthers && active != null && _tailRunsUnfollowed) {
+      unawaited(_detectActiveOnOpen(active));
+    }
+  }
+
+  /// Whether the chat is to be read for [event]: it tells of an answer this page
+  /// has not read, or of the end of one it doesn't follow. The pieces of an
+  /// answer, many a second, ask for it until it is here: again after a pause where
+  /// the read failed or came without it, and longer each time. The start of one
+  /// that is here has it followed.
+  bool _readsChatForAnswer(String type, Map<String, dynamic> event) {
+    if (!followsOthers) return false;
+    final id = event['message_id']?.toString() ?? '';
+    final isNew =
+        id.isNotEmpty &&
+        !_messages.any(
+          (message) =>
+              message.id == id || message.versions.any((v) => v.id == id),
+        );
+    switch (type) {
+      case 'response:completion' || 'chat:completion':
+        if (!isNew) return false;
+        final asked = _askedForAnswer;
+        final times = asked?.id == id ? asked!.times : 0;
+        if (times > 0 &&
+            asked!.since.elapsed < const Duration(seconds: 3) * times) {
+          return false;
+        }
+        _askedForAnswer = (
+          id: id,
+          since: steadyStopwatch()..start(),
+          times: times + 1,
+        );
+        return true;
+      case 'chat:active':
+        final active = switch (event['data']) {
+          {'data': {'active': final bool active}} => active,
+          _ => null,
+        };
+        if (active == true && !isNew) _followAnswerNotStartedHere();
+        return active == false && (isNew || _tailRunsUnfollowed);
+      default:
+        return false;
+    }
   }
 
   /// Whether the reply at the end is another person's, in a chat shared with
@@ -628,7 +757,9 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
   /// [messages] as a stored or server copy gives them, with each reply that
   /// runs shown running, which the copy itself may not say.
   List<ChatMessage> _withRunningReplies(List<ChatMessage> messages) =>
-      _withOthersRunningReply(_withOutboxAnswers(messages));
+      _ref
+          .read(_hermesKeptAnswersProvider)
+          .shownIn(_withOthersRunningReply(_withOutboxAnswers(messages)));
 
   /// [messages] with each answer running while its request in the outbox says
   /// it is being written ([AnswerState.written]) and it has not ended.
@@ -774,7 +905,8 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
   }
 
   /// With [streaming] null, the reply is left running or finished as the
-  /// server's copy of it says (see [_serverReportsRunning]).
+  /// server's copy of it says (see [_serverReportsRunning]); with
+  /// [onlyOnceStill], finished only once that copy no longer changes.
   Future<bool> _refreshReopenedStreamFromServer({
     required ApiService api,
     required OpenWebUiCompletionOwner owner,
@@ -782,11 +914,23 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
     required bool? streaming,
     required String source,
     bool persist = false,
+    bool onlyOnceStill = false,
   }) async {
     try {
-      _lastReopenedSnapshotAt = DateTime.now();
+      _lastReopenedSnapshotAt = clock.now();
+      final before = _messages.lastOrNull;
+      final wasWritten = before?.isStreaming ?? false;
+      final wasUnfinished = before != null && _serverReportsRunning(before);
+      final asked = _activeChats.mark();
       final serverConversation = await api.getConversation(owner.chatId);
       if (!_stillOwnsReopenedTail(owner, expectedLocalMessageId)) {
+        return false;
+      }
+      // It ended after this was asked for: that it runs is older.
+      if (streaming == true &&
+          (wasWritten && !_messages.last.isStreaming ||
+              wasUnfinished && !_serverReportsRunning(_messages.last) ||
+              _activeChats.endedSince(owner.chatId, asked))) {
         return false;
       }
       final adopted = _reconcileReopenedServerSnapshot(
@@ -794,6 +938,7 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
         expectedLocalMessageId: expectedLocalMessageId,
         streaming: streaming,
         source: source,
+        onlyOnceStill: onlyOnceStill,
       );
       if (adopted && persist) {
         schedulePullChatNow(_ref, owner.chatId);
@@ -840,6 +985,7 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
     required String expectedLocalMessageId,
     required bool? streaming,
     required String source,
+    bool onlyOnceStill = false,
   }) {
     if (serverMessages.isEmpty || _messages.isEmpty) return false;
 
@@ -930,11 +1076,26 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
           );
     // A failed answer is final however little text it has. Waiting for more
     // would keep it running, its error unshown, for as long as each poll
-    // brings the same copy.
+    // brings the same copy. So would waiting for one that is done and stays
+    // short, as a filter on the server leaves it.
+    final copy = (
+      authoritativeServerTail.id,
+      authoritativeServerTail.content,
+      localTail.content,
+    );
+    _sameCopyReads = live
+        ? 0
+        : copy == _lastReadCopy
+        ? _sameCopyReads + 1
+        : 1;
+    _lastReadCopy = copy;
     if (!live &&
         !cutOff &&
         authoritativeServerTail.error == null &&
-        (authoritativeServerTail.content.trim().isEmpty || keepsLocalText)) {
+        _sameCopyReads < _stillCopyReads &&
+        (onlyOnceStill ||
+            authoritativeServerTail.content.trim().isEmpty ||
+            keepsLocalText)) {
       DebugLogger.log(
         'Deferring reopened completion until the authoritative assistant '
         'body catches up',
@@ -1084,6 +1245,7 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
     Conversation conversation,
     ChatMessage last, {
     String? taskId,
+    int? since,
   }) async {
     if (_disposed ||
         isTemporaryChat(conversation.id) ||
@@ -1164,6 +1326,7 @@ extension _ChatMessagesDoneRecovery on ChatMessagesNotifier {
             _hasStreamingAssistant &&
             _stillOwnsReopenedTail(resumeOwner, last.id),
         viaTether: answerViaTether(last),
+        comparisonActivityMark: since,
       );
     } catch (error) {
       DebugLogger.log(
@@ -1193,6 +1356,61 @@ Future<T> _withChatNow<T>(
     });
     if (result != null) return result.value;
   }
+}
+
+/// Stores the answers of [chatId] as the server's filters left them
+/// ([textsLeftByOutlet]), sends them, and says which it took: a server that has to be asked for its
+/// filters keeps the text from before until the client saves that. The chat is read
+/// first: the row can be behind this answer, or behind an edit made elsewhere while
+/// the filter ran.
+Future<Map<String, TextLeftByOutlet>> Function(
+  Map<String, TextLeftByOutlet> left,
+)?
+storesTextsLeftByOutlet(
+  dynamic ref,
+  String? chatId,
+) {
+  final database = ref.read(appDatabaseProvider) as AppDatabase?;
+  if (database == null || chatId == null) return null;
+  final locks = ref.read(chatLocksProvider) as ChatLocks;
+  final engine = ref.read(syncEngineProvider.notifier) as SyncEngine;
+  final now = ref.read(syncClockProvider).nowEpochSeconds as int Function();
+  return (left) async {
+    try {
+      await engine.pullChatNow(chatId);
+    } catch (_) {
+      // The row says it, then.
+    }
+    try {
+      final taken = await _withChatNow(database, locks, chatId, (id) async {
+        final taken = <String, TextLeftByOutlet>{};
+        for (final MapEntry(key: answerId, value: text) in left.entries) {
+          final saved = await database.chatsDao.saveAnswerTextWithOutbox(
+            id,
+            answerId,
+            text: text.left,
+            updatedAt: now(),
+            leftOf: text.before,
+          );
+          if (saved == AnswerTextSave.saved) taken[answerId] = text;
+        }
+        return taken;
+      });
+      if (taken.isNotEmpty) {
+        unawaited(
+          engine.drainNowForDatabase(database).catchError((Object _) {}),
+        );
+      }
+      return taken;
+    } catch (error) {
+      DebugLogger.warning(
+        'filtered-answer-not-stored',
+        scope: 'chat/streaming',
+        data: {'errorType': error.runtimeType.toString()},
+      );
+      return const {};
+    }
+  };
 }
 
 Map<String, dynamic> _payloadOf(MessageRow stored) {

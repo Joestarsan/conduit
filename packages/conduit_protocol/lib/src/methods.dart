@@ -937,8 +937,9 @@ abstract final class ConduitMethods {
   static const String settingsSetAccount = 'settings.setAccount';
 
   /// The Open WebUI account's Interface settings kept on its server (auto-
-  /// generation, display, rendering, copying, input and voice switches);
-  /// `settings.interfaceChanged` follows a change.
+  /// generation, display, rendering, copying, input and voice switches). It
+  /// answers with what is known at once, and `settings.interfaceChanged` follows
+  /// if the server says something else, or says it for the first time.
   static const String settingsInterface = 'settings.interface';
   static const String settingsSetInterface = 'settings.setInterface';
 
@@ -1181,6 +1182,11 @@ abstract final class ConduitMethods {
 
   /// Mutes the microphone, or unmutes it.
   static const String callsMute = 'calls.mute';
+
+  /// Holds a call to talk: it listens until `calls.endTalking`, which says what
+  /// becomes of what was said. An end of no hold does nothing.
+  static const String callsBeginTalking = 'calls.beginTalking';
+  static const String callsEndTalking = 'calls.endTalking';
 
   /// Stops the answer being said; the request a realtime call waits for.
   static const String callsSkip = 'calls.skip';
@@ -1468,6 +1474,18 @@ abstract final class ConduitMethods {
   static const String channelsMessages = 'channels.messages';
 
   static const String channelsPost = 'channels.post';
+
+  /// What wasn't sent in a channel or a thread, as it is stored here: the answer has
+  /// `unsent` alone. Nothing is asked of the server, so it is there also while
+  /// `channels.messages` can't be read.
+  static const String channelsUnsent = 'channels.unsent';
+
+  /// Lets go of a message of `channels.messages`' `unsent`.
+  static const String channelsDropUnsent = 'channels.dropUnsent';
+
+  /// Undoes `channels.dropUnsent` of the message let go of last, in the session it was let
+  /// go of in. The other windows have it with their next read.
+  static const String channelsRestoreUnsent = 'channels.restoreUnsent';
   static const String channelsEditMessage = 'channels.editMessage';
   static const String channelsDeleteMessage = 'channels.deleteMessage';
   static const String channelsReact = 'channels.react';
@@ -1495,6 +1513,11 @@ abstract final class ConduitMethods {
   /// The channel in front of the user now, or none: its new messages are
   /// read as they come, and it neither counts as unread nor notifies.
   static const String channelsFocus = 'channels.focus';
+
+  /// Which message the window's next one in a channel answers, or none: as long as
+  /// it is that one, `channels.answerGone` tells whether it is gone. Said again for
+  /// each connection. A window has one at a time.
+  static const String channelsAnswering = 'channels.answering';
 
   /// Notifies for every message, or (muted) for mentions only.
   static const String channelsSetMuted = 'channels.setMuted';
@@ -1814,6 +1837,10 @@ abstract final class ConduitMethods {
   /// Takes a queued turn out of a Hermes chat's queue (`prompt.cancel`).
   static const String hermesWorkRemoveQueued = 'hermes.work.removeQueued';
 
+  /// Queues the words of a turn taken out of a Hermes chat's queue again, last: the
+  /// gateway can't put one back. Also once no turn runs there any more.
+  static const String hermesWorkQueueAgain = 'hermes.work.queueAgain';
+
   /// A Hermes chat's context window, token totals and plan usage.
   static const String hermesContextGet = 'hermes.context.get';
 
@@ -1856,8 +1883,16 @@ abstract final class ConduitMethods {
   /// when that goes.
   static const String hermesRoomsUnlist = 'hermes.rooms.unlist';
 
-  /// Posts a message in a room.
+  /// Posts a message in a room: answered once it stands there
+  /// ([HermesRoomItemDto.send]), before Hermes has it.
   static const String hermesRoomsSend = 'hermes.rooms.send';
+
+  /// Sends a message that wasn't sent once more, at the room's end. Hermes
+  /// posts it once, though it had it already.
+  static const String hermesRoomsSendAgain = 'hermes.rooms.sendAgain';
+
+  /// Lets go of a message that wasn't sent.
+  static const String hermesRoomsDropUnsent = 'hermes.rooms.dropUnsent';
 
   /// Stops the room's work.
   static const String hermesRoomsStop = 'hermes.rooms.stop';

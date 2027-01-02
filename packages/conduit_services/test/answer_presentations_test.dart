@@ -143,6 +143,10 @@ void main() {
             role: 'user',
             content: 'What grew?',
             timestamp: DateTime.utc(2026),
+            files: [
+              if (row['questionFile'] case final String source)
+                {'source': source, 'name': 'garden.txt'},
+            ],
           ),
         answer,
       ];
@@ -280,11 +284,10 @@ void main() {
       List<ChatMessage>? within,
     }) {
       final owned = answerPlacesOf(
-        messages,
+        within ?? messages,
         models: const [],
         lookup: null,
         botTitle: null,
-        within: within,
       );
       return {for (final m in messages) m.id: owned.parts[m.id]};
     }

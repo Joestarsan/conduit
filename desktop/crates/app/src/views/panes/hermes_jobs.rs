@@ -20,8 +20,8 @@ use conduit_components::assets::{IconName, icon};
 use conduit_components::theme::ConduitTheme;
 use conduit_components::views::kit::{Button, Switch, raised_fill};
 use conduit_protocol::{
-    HermesCadenceDto, HermesCadenceKind, HermesJobDto, HermesJobRef, HermesJobStop,
-    HermesJobToggle, NoticeLevel, methods,
+    HermesCadenceDto, HermesCadenceKind, HermesJobDto, HermesJobRef, HermesJobStop, NoticeLevel,
+    methods,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -31,7 +31,7 @@ use gpui_kit::{
 use crate::l10n::{ActiveL10n as _, L10n};
 use crate::shell::sheet::{SheetSpec, present_sheet};
 use crate::stores::Stores;
-use crate::stores::hermes_admin::{self, Loaded};
+use crate::stores::hermes_admin::{self, Loaded, follow::tell};
 use crate::stores::navigation::AreaItem;
 use crate::views::dates::{self, Form};
 
@@ -142,7 +142,7 @@ pub fn pane(stores: &Stores, cx: &mut App) -> AnyElement {
         .items_center()
         .px(px(32.))
         .pt(px(12.))
-        .pb(px(32.))
+        .pb(px(32.) + crate::views::status::EndRoom::of(cx))
         .child(
             div()
                 .w_full()
@@ -358,11 +358,7 @@ fn card(
     t: &ConduitTheme,
 ) -> AnyElement {
     let r = t.roles;
-    let name = job
-        .name
-        .clone()
-        .filter(|n| !n.trim().is_empty())
-        .unwrap_or_else(|| job.prompt.lines().next().unwrap_or_default().to_string());
+    let name = hermes_admin::job_name(job);
     let id = job.id.clone();
     let schedule = job
         .cadence
@@ -383,7 +379,9 @@ fn card(
         )
         .disabled(!state.writable || state.busy)
         .on_click(Rc::new(move |_, _, cx| {
-            set_enabled(&stores, &id, !enabled, cx)
+            stores
+                .hermes_admin
+                .update(cx, |a, cx| a.set_job_enabled(&stores, &id, !enabled, cx))
         }))
     };
     let mut facts: Vec<String> = vec![];
@@ -735,22 +733,6 @@ fn job_ref(stores: &Stores, id: &str, cx: &App) -> HermesJobRef {
     }
 }
 
-fn set_enabled(stores: &Stores, id: &str, enabled: bool, cx: &mut App) {
-    let rpc = stores.connection.read(cx).rpc();
-    let call = rpc.call::<methods::HermesSetJobEnabled>(&HermesJobToggle {
-        id: id.to_string(),
-        enabled,
-        connection: stores.hermes_admin.read(cx).connection(),
-    });
-    let l = cx.l10n().clone();
-    let (failure, success) = if enabled {
-        (l.hermes_job_resume_failed(), l.hermes_job_resumed())
-    } else {
-        (l.hermes_job_pause_failed(), l.hermes_job_paused_success())
-    };
-    busy_call(stores, id, call, failure, Some(success), cx);
-}
-
 fn run_now(stores: &Stores, id: &str, cx: &mut App) {
     let rpc = stores.connection.read(cx).rpc();
     let call = rpc.call::<methods::HermesRunJob>(&job_ref(stores, id, cx));
@@ -760,7 +742,7 @@ fn run_now(stores: &Stores, id: &str, cx: &mut App) {
         id,
         call,
         l.hermes_job_run_failed(),
-        Some(l.hermes_job_started()),
+        l.hermes_job_started(),
         cx,
     );
 }
@@ -797,42 +779,42 @@ fn busy_call(
     > + Send
     + 'static,
     failure: String,
-    success: Option<String>,
+    success: String,
     cx: &mut App,
 ) {
     stores
         .hermes_admin
         .update(cx, |a, cx| a.set_busy(id, true, cx));
-    let generation = stores.hermes_admin.read(cx).generation();
+    let admin = stores.hermes_admin.read(cx);
+    let (generation, opened) = (admin.generation(), admin.opened());
     // Its list is taken in the order it was asked, against the polls.
     let ticket = stores.hermes_admin.update(cx, |a, _| a.ask_jobs());
-    let admin = stores.hermes_admin.downgrade();
-    let toasts = stores.toasts.downgrade();
-    let id = id.to_string();
+    let (stores, id) = (stores.clone(), id.to_string());
     cx.spawn(async move |cx: &mut AsyncApp| {
         let result = call.await;
-        let _ = admin.update(cx, |a, cx| {
-            // Asked under another connection (or before a reset): its mark
-            // and its list are not the connection in use's.
+        let current = stores.hermes_admin.update(cx, |a, cx| {
+            // Asked under another connection (or before a reset): its mark,
+            // its list and what it has to say are not the connection in use's.
             if !a.is_current(generation) {
-                return;
+                return false;
             }
             a.set_busy(&id, false, cx);
             if let Ok(jobs) = &result {
                 a.answer_jobs(ticket, jobs.clone(), cx);
             }
+            true
         });
+        if !current {
+            return;
+        }
         let (level, text) = match result {
-            Ok(_) => match success {
-                Some(text) => (NoticeLevel::Success, text),
-                None => return,
-            },
+            Ok(_) => (NoticeLevel::Success, success),
             Err(e) => {
                 log::info!("hermes job action: {e}");
                 (NoticeLevel::Error, failure)
             }
         };
-        let _ = toasts.update(cx, |t, cx| t.show(level, text, cx));
+        cx.update(|cx| tell(&stores, &opened, level, text, cx));
     })
     .detach();
 }
@@ -860,20 +842,8 @@ pub fn confirm_delete(stores: &Stores, id: &str, window: &mut Window, cx: &mut A
             if !stores.hermes_admin.read(cx).still_in_use(&opened) {
                 return;
             }
-            let rpc = stores.connection.read(cx).rpc();
-            let call = rpc.call::<methods::HermesDeleteJob>(&HermesJobRef {
-                id: id.clone(),
-                connection: opened.connection.clone(),
-            });
-            let l = cx.l10n().clone();
-            busy_call(
-                &stores,
-                &id,
-                call,
-                l.hermes_job_delete_failed(),
-                Some(l.hermes_job_deleted()),
-                cx,
-            );
+            let admin = stores.hermes_admin.clone();
+            admin.update(cx, |a, cx| a.delete_job(&stores, &id, cx));
         });
     })
     .detach();
@@ -1083,6 +1053,151 @@ mod tests {
         });
     }
 
+    /// The switch shows the side pressed last, over a poll from before it too, and
+    /// Hermes's where that is refused. Another connection's job is not touched.
+    #[gpui_kit::test]
+    fn a_job_turned_off_shows_so_at_once(cx: &mut gpui_kit::TestAppContext) {
+        let (daemon, stores, vcx) = bench(cx);
+        let jobs = |on: bool| -> conduit_protocol::HermesJobs {
+            serde_json::from_value(json!({"jobs": [{
+                "id": "j1", "prompt": "Water", "schedule": "0 9 * * *", "enabled": on,
+                "state": if on { "scheduled" } else { "paused" },
+            }]}))
+            .unwrap()
+        };
+        let press = |on: bool, vcx: &mut gpui_kit::VisualTestContext| {
+            stores
+                .hermes_admin
+                .update(vcx, |a, cx| a.set_job_enabled(&stores, "j1", on, cx));
+        };
+        let shown = |vcx: &mut gpui_kit::VisualTestContext| {
+            stores.hermes_admin.read_with(vcx, |a, _| {
+                let jobs = (a.jobs.as_ref())
+                    .and_then(crate::stores::hermes_admin::Loaded::ready)
+                    .unwrap();
+                (jobs.jobs[0].enabled, jobs.jobs[0].state.clone().unwrap())
+            })
+        };
+        let (on, off) = ((true, "scheduled".into()), (false, "paused".into()));
+        daemon.returns::<methods::HermesJobs>(jobs(true));
+        use_connection(&stores, vcx, "a");
+        stores.hermes_admin.update(vcx, |a, cx| a.refresh_jobs(cx));
+        vcx.run_until_parked();
+        assert_eq!(shown(vcx), on);
+
+        daemon.returns::<methods::HermesSetJobEnabled>(jobs(false));
+        let held = daemon.hold::<methods::HermesSetJobEnabled>();
+        press(false, vcx);
+        assert_eq!(shown(vcx), off);
+        stores.hermes_admin.update(vcx, |a, cx| a.refresh_jobs(cx));
+        vcx.run_until_parked();
+        assert_eq!(shown(vcx), off, "a poll from before it");
+        press(true, vcx);
+        press(false, vcx);
+        assert_eq!(daemon.calls::<methods::HermesSetJobEnabled>().len(), 3);
+        held.release_one();
+        vcx.run_until_parked();
+        assert_eq!(shown(vcx), off);
+        drop(held);
+        vcx.run_until_parked();
+        assert_eq!(shown(vcx), off);
+
+        daemon.once::<methods::HermesSetJobEnabled>(Err(conduit_daemon::RpcError::internal(
+            "refused",
+        )));
+        press(true, vcx);
+        assert_eq!(shown(vcx), on);
+        vcx.run_until_parked();
+        assert_eq!(shown(vcx), off, "refused");
+
+        let held = daemon.hold::<methods::HermesSetJobEnabled>();
+        press(true, vcx);
+        use_connection(&stores, vcx, "b");
+        stores
+            .hermes_admin
+            .update(vcx, |a, cx| a.adopt_jobs(jobs(false), cx));
+        assert_eq!(shown(vcx), off, "another connection's");
+        drop(held);
+        vcx.run_until_parked();
+        assert_eq!(shown(vcx), off);
+    }
+
+    /// A job deleted is gone at the press, over a poll from before it too, and back in its
+    /// place, named in a notice, where that is refused.
+    #[gpui_kit::test]
+    fn a_job_deleted_is_gone_at_once(cx: &mut gpui_kit::TestAppContext) {
+        let (daemon, stores, vcx) = bench(cx);
+        let jobs = |ids: &[&str]| -> conduit_protocol::HermesJobs {
+            let rows: Vec<_> = (ids.iter())
+                .map(|id| json!({"id": id, "name": format!("Job {id}"), "prompt": "Water"}))
+                .collect();
+            serde_json::from_value(json!({"jobs": rows})).unwrap()
+        };
+        let delete = |vcx: &mut VisualTestContext| {
+            stores
+                .hermes_admin
+                .update(vcx, |a, cx| a.delete_job(&stores, "j1", cx));
+        };
+        let shown = |vcx: &mut VisualTestContext| {
+            stores.hermes_admin.read_with(vcx, |a, _| {
+                let jobs = a.jobs.as_ref().and_then(hermes_admin::Loaded::ready);
+                let ids = jobs.unwrap().jobs.iter().map(|j| j.id.clone());
+                ids.collect::<Vec<_>>().join(" ")
+            })
+        };
+        daemon.returns::<methods::HermesJobs>(jobs(&["j1", "j2"]));
+        use_connection(&stores, vcx, "a");
+        stores.hermes_admin.update(vcx, |a, cx| a.refresh_jobs(cx));
+        vcx.run_until_parked();
+
+        daemon.once::<methods::HermesDeleteJob>(Err(conduit_daemon::RpcError::internal("no")));
+        daemon.once::<methods::HermesDeleteJob>(Ok(jobs(&["j2"])));
+        let held = daemon.hold::<methods::HermesDeleteJob>();
+        delete(vcx);
+        assert_eq!(shown(vcx), "j2");
+        stores.hermes_admin.update(vcx, |a, cx| a.refresh_jobs(cx));
+        vcx.run_until_parked();
+        assert_eq!(shown(vcx), "j2", "a poll from before it");
+        held.release_one();
+        vcx.run_until_parked();
+        assert_eq!(shown(vcx), "j1 j2", "refused");
+        let said = stores
+            .toasts
+            .read_with(vcx, |t, _| t.toasts[0].message.clone());
+        assert!(said.contains("Job j1"), "{said}");
+
+        delete(vcx);
+        delete(vcx);
+        drop(held);
+        vcx.run_until_parked();
+        assert_eq!(shown(vcx), "j2");
+        assert_eq!(daemon.calls::<methods::HermesDeleteJob>().len(), 2);
+
+        // The pause before it is refused, too: the job runs, as it did.
+        let refused = || Err(conduit_daemon::RpcError::internal("no"));
+        daemon.returns::<methods::HermesJobs>(
+            serde_json::from_value(json!({"jobs": [
+                {"id": "j1", "prompt": "Water", "enabled": true, "state": "scheduled"}
+            ]}))
+            .unwrap(),
+        );
+        stores.hermes_admin.update(vcx, |a, cx| a.refresh_jobs(cx));
+        vcx.run_until_parked();
+        daemon.once::<methods::HermesSetJobEnabled>(refused());
+        daemon.once::<methods::HermesDeleteJob>(refused());
+        let held = daemon.hold::<methods::HermesDeleteJob>();
+        (stores.hermes_admin).update(vcx, |a, cx| a.set_job_enabled(&stores, "j1", false, cx));
+        delete(vcx);
+        vcx.run_until_parked();
+        drop(held);
+        vcx.run_until_parked();
+        stores.hermes_admin.read_with(vcx, |a, _| {
+            let jobs = a.jobs.as_ref().and_then(hermes_admin::Loaded::ready);
+            let job = &jobs.unwrap().jobs[0];
+            assert!(job.enabled && job.state.as_deref() == Some("scheduled"));
+        });
+    }
+
     /// Run Now answered for the last connection leaves the busy mark of the
     /// same job's Run Now on the connection in use.
     #[gpui_kit::test]
@@ -1103,5 +1218,11 @@ mod tests {
                 "the run now on the connection in use lost its mark"
             )
         });
+        let said =
+            |vcx: &mut VisualTestContext| stores.toasts.read_with(vcx, |t, _| t.toasts.len());
+        assert_eq!(said(vcx), 0, "the last connection's job was told");
+        held.release();
+        vcx.run_until_parked();
+        assert_eq!(said(vcx), 1);
     }
 }

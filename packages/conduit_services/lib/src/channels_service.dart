@@ -6,10 +6,15 @@ import 'package:conduit_core/services/server_said.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
 import 'package:conduit_core/features/channels/providers/channel_members_providers.dart'
     as cm;
-import 'package:conduit_core/features/channels/providers/channel_posts.dart';
+import 'package:conduit_core/features/channels/providers/channel_changes.dart';
 // The core's notifiers share the protocol's names for these lists.
 import 'package:conduit_core/features/channels/providers/channel_providers.dart'
     hide ChannelMessages, ChannelTypingUsers;
+import 'package:conduit_core/features/channels/providers/channel_answer_gone.dart'
+    show channelAnswerGoneProvider;
+import 'package:conduit_core/features/channels/providers/channel_drafts.dart'
+    show channelDraftsProvider;
+import 'package:conduit_core/features/channels/providers/channel_sends.dart';
 import 'package:conduit_core/features/channels/providers/channel_socket_handler.dart';
 import 'package:conduit_core/features/channels/utils/channel_actions.dart';
 import 'package:conduit_core/features/channels/utils/channel_link_target.dart';
@@ -30,6 +35,7 @@ import 'package:conduit_core/features/chat/services/openwebui_session_request.da
         openWebUiAccountGone;
 import 'package:conduit_core/features/chat/utils/file_utils.dart';
 import 'package:conduit_core/features/notifications/models/notification_scope.dart';
+import 'package:conduit_core/features/notifications/models/app_notification.dart';
 import 'package:conduit_core/features/notifications/services/notification_event_classifier.dart';
 import 'package:conduit_core/models/channel.dart';
 import 'package:conduit_core/models/channel_message.dart';
@@ -50,9 +56,14 @@ import 'server_said_args.dart';
 import 'composer_wire.dart';
 import 'event_bus.dart';
 import 'settled.dart';
+import 'openwebui_answers.dart' show failedOrNotReachedCode;
 import 'tailscale_refusal_error.dart';
 
+part 'channels_answers.dart';
+part 'channels_apps.dart';
+part 'channels_changes.dart';
 part 'channels_reads.dart';
+part 'channels_sends.dart';
 part 'channels_thread_roots.dart';
 
 /// Implements `channels.*` over the core's channel providers.
@@ -79,10 +90,12 @@ final class ChannelsService {
     this.keepsChannelList = true,
     this.announcesPosts = true,
   }) : _events = events {
+    _account = _container.read(settledActiveAccountIdProvider);
     _watches.add(
       _container.listen<String?>(settledActiveAccountIdProvider, (_, next) {
         // None while an account is signed in again: it keeps its channel.
         if (next != null && next != _focusedAccount) _setFocused(null);
+        if (next != null) _forgetAnswers(but: _account = next);
       }),
     );
     _watches.add(
@@ -91,7 +104,19 @@ final class ChannelsService {
         _snapshots.clear();
         _pages.clear();
         _roots.clear();
+        _rootsTold.clear();
       }),
+    );
+    _changes = _container.read(channelChangesProvider.notifier);
+    _changes.taken.add(_changeRoot);
+    _sends = _container.read(channelSendsProvider.notifier);
+    _sends.foundLate.add(_foundLate);
+    _sends.sentAlone.add(_sentAlone);
+    _watches.add(
+      _container.listen<Map<String, ChannelChange>>(
+        channelChangesProvider,
+        _announceChanges,
+      ),
     );
     if (events == null) return;
     _watches.addAll(<ProviderSubscription<Object?>>[
@@ -142,6 +167,10 @@ final class ChannelsService {
 
   void dispose() {
     _disposed = true;
+    _changes.taken.remove(_changeRoot);
+    _sends.foundLate.remove(_foundLate);
+    _sends.sentAlone.remove(_sentAlone);
+    _forgetAnswers();
     for (final watch in _watches) {
       watch.close();
     }
@@ -150,6 +179,7 @@ final class ChannelsService {
       watch.close();
     }
     _watched.clear();
+    _again.clear();
     for (final watch in _refusals.values) {
       watch.close();
     }
@@ -163,7 +193,19 @@ final class ChannelsService {
   }
 
   final ProviderContainer _container;
+  late final ChannelChanges _changes;
+  late final ChannelSends _sends;
+
+  /// Messages windows wait for the answer to, by the id they have until then,
+  /// and those of them that are in a list already ([_answered]).
+  final Map<String, ChannelMessage?> _answering = <String, ChannelMessage?>{};
   final EventBus? _events;
+
+  /// The account in use, also while it is signed in again.
+  String? _account;
+
+  /// The message that each window's next one answers, and the account it is in.
+  final _answers = <String, _Answer>{};
 
   /// Whether this service keeps the channel list in step with the socket:
   /// unread counts, mutes, and the reload after a reconnect. False over a
@@ -216,6 +258,12 @@ final class ChannelsService {
   /// way it changes.
   final Map<String, ChannelMessage> _roots = <String, ChannelMessage>{};
 
+  /// Each as the windows were told of it last, with what is under way.
+  final Map<String, ChannelMessage> _rootsTold = <String, ChannelMessage>{};
+
+  /// Tells what is shown of each watched list again.
+  final Map<String, void Function()> _again = <String, void Function()>{};
+
   /// Lists reloaded from scratch (after a reconnect): the next change is
   /// announced whole.
   final Set<String> _reloaded = <String>{};
@@ -238,19 +286,20 @@ final class ChannelsService {
   /// use: one account's channel is never applied to, read under or shown
   /// for the next. Nor for anyone, once the service is disposed.
   void _sameAccount(Object session) {
-    if (_disposed) {
-      throw const RpcError(
-        code: ConduitErrorCodes.shuttingDown,
-        debugMessage: 'the channels service is stopping',
-      );
-    }
-    if (!identical(session, _session())) {
-      throw const RpcError(
-        code: ConduitErrorCodes.sessionExpired,
-        debugMessage: 'the account changed',
-      );
-    }
+    if (_refusalUnder(session) case final refusal?) throw refusal;
   }
+
+  RpcError? _refusalUnder(Object session) => _disposed
+      ? const RpcError(
+          code: ConduitErrorCodes.shuttingDown,
+          debugMessage: 'the channels service is stopping',
+        )
+      : !identical(session, _session())
+      ? const RpcError(
+          code: ConduitErrorCodes.sessionExpired,
+          debugMessage: 'the account changed',
+        )
+      : null;
 
   // ── The list ──────────────────────────────────────────────────────────
 
@@ -316,45 +365,45 @@ final class ChannelsService {
       _sameAccount(session);
     } else {
       final api = _api();
-      // Mobile's Edit Channel changes the name and the description only.
-      final json = await editChannel(
-        api,
-        edit.id!,
-        shown: _listed(edit.id!),
-        name: name,
-        // The Mac leaves out a description it cleared.
-        description: description ?? '',
-      );
+      final open = _container.read(activeChannelProvider);
+      // One without a row is edited from its pane.
+      final shown =
+          _listed(edit.id!) ??
+          (open?.id == edit.id ? open! : null) ??
+          Channel.fromJson(await api.getChannel(edit.id!));
       _sameAccount(session);
-      _container
+      // Mobile's Edit Channel changes the name and the description only.
+      await _container
           .read(channelsListProvider.notifier)
-          .applyEditResponse(Channel.fromJson(json));
+          .edit(
+            shown,
+            name: name,
+            // The Mac leaves out a description it cleared.
+            description: description ?? '',
+          );
+      _sameAccount(session);
     }
     return list();
   }
 
   Future<ChannelList> delete(String id) async {
     final session = _session();
-    await _api().deleteChannel(id);
+    _api();
+    final deleted = _container.read(channelsListProvider.notifier).delete(id);
+    if (_focused == id) _setFocused(null);
+    await deleted;
     _sameAccount(session);
-    _forget(id);
     return list();
   }
 
   Future<ChannelList> leave(String id) async {
     final session = _session();
-    await _api().updateMemberActiveStatus(id, isActive: false);
-    _sameAccount(session);
-    _forget(id);
-    return list();
-  }
-
-  void _forget(String id) {
-    _container.read(channelsListProvider.notifier).removeChannel(id);
-    if (_container.read(activeChannelProvider)?.id == id) {
-      _container.read(activeChannelProvider.notifier).clear();
-    }
+    _api();
+    final left = _container.read(channelsListProvider.notifier).leave(id);
     if (_focused == id) _setFocused(null);
+    await left;
+    _sameAccount(session);
+    return list();
   }
 
   Future<ChannelList> setMuted(ChannelMute mute) async {
@@ -372,8 +421,9 @@ final class ChannelsService {
     final api = _api();
     final session = _session();
     _watchRefusal(id);
-    final channel = await _ownDetails(session, api, id);
-    _container.read(activeChannelProvider.notifier).set(channel);
+    final channel = _container
+        .read(channelsListProvider.notifier)
+        .opened(await _ownDetails(session, api, id));
     _subscribe(id);
     _read(id);
     final user = _container.read(currentUserProvider2);
@@ -395,6 +445,13 @@ final class ChannelsService {
       ),
       canManageMembers: management.canManage,
       moderator: user?.role == 'admin',
+      changesOwn: channelMessageActions(
+        // Theirs, also while it isn't known yet who they are.
+        ChannelMessage(id: '', userId: user?.id ?? ''),
+        channel: channel,
+        userId: user?.id ?? '',
+        admin: user?.role == 'admin',
+      ).edit,
     );
   }
 
@@ -437,6 +494,7 @@ final class ChannelsService {
   /// [window] is gone, and nothing it showed is in front any more.
   void forgetWindow(String window) {
     if (_focusedWindow == window) _setFocused(null);
+    _answers.remove(window)?.watch.close();
   }
 
   void _setFocused(String? id) {
@@ -486,6 +544,7 @@ final class ChannelsService {
       ],
       hasOlder: hasOlder,
       parent: parent,
+      unsent: query.older ? const [] : _unsent(channelId, parentId),
     );
   }
 
@@ -501,9 +560,8 @@ final class ChannelsService {
         debugMessage: 'a message needs text or a file',
       );
     }
-    final session = _session();
     _api();
-    var message = await _container.read(channelPostsProvider)!.post(
+    return _send(
       post.channelId,
       content: content,
       parentId: post.parentId,
@@ -521,25 +579,6 @@ final class ChannelsService {
           },
       ],
     );
-    _sameAccount(session);
-    // The post endpoint answers with a bare row that names only the
-    // sender's id.
-    final me = _container.read(currentUserProvider2);
-    if (me != null) message = message.withSenderIfMissing(me);
-    // Shown at once rather than when the socket echoes it; the provider
-    // drops the echo as a duplicate.
-    final parentId = post.parentId;
-    if (parentId == null) {
-      _container
-          .read(channelMessagesProvider(post.channelId).notifier)
-          .prependMessage(message);
-    } else {
-      final thread = threadMessagesProvider(post.channelId, parentId);
-      if (_container.read(thread.exists)) {
-        _container.read(thread.notifier).prependMessage(message);
-      }
-    }
-    return _message(message);
   }
 
   Future<ChannelMessageDto> editMessage(ChannelMessageEdit edit) async {
@@ -551,94 +590,93 @@ final class ChannelsService {
       );
     }
     final session = _session();
-    final json = await _api().updateChannelMessage(
-      edit.channelId,
-      edit.messageId,
-      content: content,
-    );
+    _api();
+    final before = _held(edit.channelId, edit.messageId);
+    await _changes.edit(edit.channelId, edit.messageId, content);
     _sameAccount(session);
-    final response = ChannelMessage.fromJson(json);
-    _container
-        .read(channelMessagesProvider(edit.channelId).notifier)
-        .applyEditResponse(response);
-    _forThreads(edit.channelId, (thread) => thread.updateMessage(response));
-    _changeRoot(
-      edit.channelId,
-      edit.messageId,
-      (root) => root.withEditResponse(response),
+    // A list read again meanwhile can be without it.
+    return _message(
+      _shown(_held(edit.channelId, edit.messageId)) ??
+          before?.copyWith(content: content) ??
+          ChannelMessage(
+            id: edit.messageId,
+            channelId: edit.channelId,
+            content: content,
+          ),
     );
-    final shown =
-        _find(edit.channelId, edit.messageId) ??
-        _roots['${edit.channelId}/${edit.messageId}'] ??
-        response;
-    return _message(shown);
+  }
+
+  /// What is stored of [query]'s channel or thread and wasn't sent.
+  Future<ChannelMessages> unsent(ChannelMessagesQuery query) async {
+    final session = _session();
+    await _sends.open(query.channelId);
+    _sameAccount(session);
+    return ChannelMessages(
+      channelId: query.channelId,
+      parentId: query.parentId,
+      unsent: _unsent(query.channelId, query.parentId),
+    );
+  }
+
+  /// Lets go of a message that wasn't sent, in every window.
+  Future<void> dropUnsent(ChannelMessageRef ref) async {
+    final session = _session();
+    final send = _container
+        .read(channelSendsProvider)
+        .where((send) => send.id == ref.messageId && send.failed)
+        .firstOrNull;
+    if (send == null) return;
+    final isGone = await _sends.drop(send.id);
+    _sameAccount(session);
+    if (!isGone) {
+      throw const RpcError(
+        code: ConduitErrorCodes.internal,
+        debugMessage: 'the unsent message could not be deleted here',
+      );
+    }
+    _foundLate(send);
+  }
+
+  /// Undoes [dropUnsent].
+  Future<ChannelUnsentRestored> restoreUnsent(ChannelMessageRef ref) async {
+    final session = _session();
+    final isBack = await _sends.restore(ref.messageId);
+    _sameAccount(session);
+    return ChannelUnsentRestored(unsent: isBack ? _unsentNamed(ref.messageId) : null);
   }
 
   Future<void> deleteMessage(ChannelMessageRef ref) async {
     final session = _session();
-    await _api().deleteChannelMessage(ref.channelId, ref.messageId);
+    _api();
+    await _changes.delete(ref.channelId, ref.messageId);
     _sameAccount(session);
-    _container
-        .read(channelMessagesProvider(ref.channelId).notifier)
-        .removeMessage(ref.messageId);
-    _forThreads(ref.channelId, (thread) => thread.removeMessage(ref.messageId));
   }
 
+  /// Shown in every window with the press ([_announceChanges]); the answer says
+  /// whether the server took it.
   Future<void> react(ChannelReact react) async {
-    final api = _api();
-    if (react.add) {
-      await api.addEmojiReaction(
-        react.channelId,
-        react.messageId,
-        react.emoji,
-      );
-    } else {
-      final message =
-          _find(react.channelId, react.messageId) ??
-          _roots['${react.channelId}/${react.messageId}'];
-      try {
-        await api.removeEmojiReaction(
-          react.channelId,
-          react.messageId,
-          react.emoji,
-          reactions: message?.reactions ?? const [],
-          userId: _me,
-        );
-      } on Object {
-        // It can be gone under one of its names.
-        await _refresh(react.channelId, react.messageId)
-            .then((_) {}, onError: (_) {});
-        rethrow;
-      }
-    }
-    await _refresh(react.channelId, react.messageId);
+    final session = _session();
+    _api();
+    await _changes.react(
+      react.channelId,
+      _held(react.channelId, react.messageId) ??
+          ChannelMessage(id: react.messageId, channelId: react.channelId),
+      react.emoji,
+      on: react.add,
+    );
+    _sameAccount(session);
   }
 
   Future<void> pin(ChannelPin pin) async {
     final session = _session();
-    final json = await _api().pinMessage(
+    _api();
+    await _changes.pin(
       pin.channelId,
-      pin.messageId,
-      isPinned: pin.pinned,
+      _held(pin.channelId, pin.messageId) ??
+          ChannelMessage(id: pin.messageId, channelId: pin.channelId),
+      pinned: pin.pinned,
     );
     _sameAccount(session);
-    if (json == null) {
-      await _refresh(pin.channelId, pin.messageId);
-      return;
-    }
-    final response = ChannelMessage.fromJson(json);
-    if (response.parentId == null) {
-      _container
-          .read(channelMessagesProvider(pin.channelId).notifier)
-          .applyPinResponse(response);
-      _changeRoot(
-        pin.channelId,
-        pin.messageId,
-        (root) => root.withPinResponse(response),
-      );
-    } else {
-      await _refresh(pin.channelId, pin.messageId);
-    }
   }
 
   void typing(ChannelTyping typing) => _container
@@ -757,7 +795,7 @@ final class ChannelsService {
     if (_container.read(activeChannelProvider)?.id != channelId) {
       final channel = Channel.fromJson(await _api().getChannel(channelId));
       _sameAccount(session);
-      _container.read(activeChannelProvider.notifier).set(channel);
+      _container.read(channelsListProvider.notifier).opened(channel);
     }
     await _permissions();
     _sameAccount(session);
@@ -853,14 +891,11 @@ final class ChannelsService {
       final channel = Channel.fromJson(await _api().getChannel(channelId));
       _sameAccount(session);
       if (_container.read(activeChannelProvider)?.id == channelId) {
-        _container.read(activeChannelProvider.notifier).set(channel);
+        _container.read(channelsListProvider.notifier).opened(channel);
       }
-      final listed = _listed(channelId);
-      if (listed != null) {
-        _container
-            .read(channelsListProvider.notifier)
-            .updateChannel(listed.copyWith(userCount: channel.userCount));
-      }
+      _container
+          .read(channelsListProvider.notifier)
+          .setUserCount(channelId, channel.userCount);
     } on Object {
       // The count catches up the next time the channel opens.
     }
@@ -935,54 +970,6 @@ final class ChannelsService {
       ),
       scope: scopeFor(parsed.channelId),
     );
-  }
-
-  static ChannelAppReplyDto _reply(AppChannelReply reply) => ChannelAppReplyDto(
-    kind: switch (reply.type) {
-      'update' => ChannelAppReplyKind.update,
-      'download' => ChannelAppReplyKind.download,
-      'error' => ChannelAppReplyKind.error,
-      _ => ChannelAppReplyKind.message,
-    },
-    title: reply.title,
-    content: reply.content,
-    filename: reply.filename,
-    embeds: reply.embeds.map(_embed).toList(growable: false),
-    actions: reply.actions.map(_action).toList(growable: false),
-  );
-
-  static ChannelAppEmbedDto _embed(AppEmbed embed) => ChannelAppEmbedDto(
-    title: embed.title,
-    description: _display(embed.description),
-    url: _web(embed.url),
-    color: embed.color,
-    authorName: embed.authorName,
-    footerText: embed.footerText,
-    thumbnailUrl: _web(embed.thumbnailUrl),
-    fields: <ChannelAppFieldDto>[
-      for (final field in embed.fields)
-        ChannelAppFieldDto(
-          name: field.name,
-          value: _display(field.value),
-          inline: field.inline,
-        ),
-    ],
-  );
-
-  static ChannelAppActionDto _action(AppAction action) => ChannelAppActionDto(
-    label: action.label,
-    actionId: action.actionId,
-    url: _web(action.url),
-  );
-
-  /// Only http(s) links from an app reach a window.
-  static String? _web(String? url) {
-    if (url == null) return null;
-    final uri = Uri.tryParse(url);
-    if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
-      return null;
-    }
-    return url;
   }
 
   // ── The socket ────────────────────────────────────────────────────────
@@ -1085,10 +1072,11 @@ final class ChannelsService {
       final author = data is Map ? data['user'] : null;
       unawaited(
         _announcePost(
-          channelId: channelId,
+          notification,
           messageId: data is Map ? '${data['id'] ?? ''}' : '',
           author: author is Map ? '${author['name'] ?? ''}' : '',
-          content: notification.body,
+          // Not the preview, which is cut and names a mention.
+          content: data is Map ? '${data['content'] ?? ''}' : '',
           me: me,
           session: _session(),
         ),
@@ -1102,14 +1090,15 @@ final class ChannelsService {
   /// it alerts. Like Open WebUI, the channel's setting comes from the list,
   /// or from the channel itself when the list does not hold it yet, and a
   /// message whose channel cannot be read does not notify.
-  Future<void> _announcePost({
-    required String channelId,
+  Future<void> _announcePost(
+    AppNotification notification, {
     required String messageId,
     required String author,
     required String content,
     required String me,
     required Object session,
   }) async {
+    final channelId = notification.sourceId;
     var channel = _listed(channelId);
     if (channel == null) {
       try {
@@ -1129,12 +1118,14 @@ final class ChannelsService {
         author: author,
         channelTitle: channel.isDm ? '' : summary.title,
         kind: summary.kind,
-        alert: shouldNotifyChannelMessage(
+        alert: channelMessageAlerts(
+          notification,
           isMuted: channel.isChannelMuted,
           content: content,
           userId: me,
         ),
-        mention: shouldNotifyChannelMessage(
+        mention: channelMessageAlerts(
+          notification,
           isMuted: true,
           content: content,
           userId: me,
@@ -1169,6 +1160,13 @@ final class ChannelsService {
         _announce(key, channelId, parentId, next.requireValue, list);
       }),
     );
+    _again[key] = () {
+      final held = _container.read(provider);
+      if (held.isLoading || !held.hasValue || !_snapshots.containsKey(key)) {
+        return;
+      }
+      _announce(key, channelId, parentId, held.requireValue, list);
+    };
   }
 
   /// Tells a window what changed in the list [key] since it was last told.
@@ -1176,10 +1174,11 @@ final class ChannelsService {
     String key,
     String channelId,
     String? parentId,
-    List<ChannelMessage> next,
+    List<ChannelMessage> held,
     LiveMessages Function() list,
   ) {
     final events = _events;
+    final next = _allShown(held);
     final before = _snapshots[key];
     _snapshots[key] = next;
     if (events == null) return;
@@ -1223,7 +1222,7 @@ final class ChannelsService {
       if (parentId != null && message.id == parentId) continue;
       final old = previous[message.id];
       if (old == null || (!identical(old, message) && old != message)) {
-        upserts.add(_message(message));
+        if (!_waitsForAnswer(message)) upserts.add(_message(message));
       }
     }
     final removed = <String>[
@@ -1269,20 +1268,6 @@ final class ChannelsService {
     final thread = threadMessagesProvider(channelId, parentId);
     if (_container.read(thread.exists)) {
       _container.read(thread.notifier).updateMessage(message);
-    }
-  }
-
-  /// Runs [apply] on every loaded thread of [channelId].
-  void _forThreads(String channelId, void Function(ThreadMessages) apply) {
-    for (final key in _watched.keys) {
-      if (!key.startsWith('$channelId/')) continue;
-      final thread = threadMessagesProvider(
-        channelId,
-        key.substring(channelId.length + 1),
-      );
-      if (_container.read(thread.exists)) {
-        apply(_container.read(thread.notifier));
-      }
     }
   }
 
@@ -1411,7 +1396,12 @@ final class ChannelsService {
             names: reaction.people,
           ),
       ],
-      mine: !app && me != null && (message.userId ?? message.user?.id) == me,
+      mine: channelMessageActions(
+        message,
+        channel: null,
+        userId: me,
+        admin: _admin,
+      ).mine,
       senderKey: model
           ? 'model:$senderId'
           : app

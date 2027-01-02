@@ -2,6 +2,7 @@ import 'package:conduit/core/services/native_sheet_bridge.dart';
 import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit/shared/theme/conduit_input_styles.dart';
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
+import 'package:conduit/shared/widgets/platform_ui/src/label_over.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -13,14 +14,12 @@ class FolderEmojiField extends StatefulWidget {
   const FolderEmojiField({
     super.key,
     required this.icon,
-    required this.enabled,
     required this.onChanged,
   });
 
   /// The icon chosen, as a folder saves it. One chosen elsewhere empties the
   /// field.
   final String? icon;
-  final bool enabled;
 
   /// The icon to save for what is typed; null once the field is empty.
   final ValueChanged<String?> onChanged;
@@ -50,19 +49,22 @@ class _FolderEmojiFieldState extends State<FolderEmojiField> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    return AdaptiveTextField(
-      key: const ValueKey<String>('folder-emoji-field'),
-      controller: _typed,
-      enabled: widget.enabled,
-      autocorrect: false,
-      enableSuggestions: false,
-      inputFormatters: const [OneEmojiFormatter()],
-      placeholder: l10n.folderIconOther,
-      decoration: context.conduitInputStyles
-          .standard(hint: l10n.folderIconOtherHint)
-          .copyWith(labelText: l10n.folderIconOther),
-      onChanged: (emoji) =>
-          widget.onChanged(emoji.isEmpty ? null : folderIconForEmoji(emoji)),
+    return LabelOver(
+      label: l10n.folderIconOther,
+      onIOS: false,
+      builder: (label) => AdaptiveTextField(
+        key: const ValueKey<String>('folder-emoji-field'),
+        controller: _typed,
+        autocorrect: false,
+        enableSuggestions: false,
+        inputFormatters: const [OneEmojiFormatter()],
+        placeholder: l10n.folderIconOther,
+        decoration: context.conduitInputStyles
+            .standard(hint: l10n.folderIconOtherHint)
+            .copyWith(labelText: label),
+        onChanged: (emoji) =>
+            widget.onChanged(emoji.isEmpty ? null : folderIconForEmoji(emoji)),
+      ),
     );
   }
 }
@@ -100,11 +102,14 @@ const _iconRow = 'folder-icon';
 const _emojiRow = 'folder-emoji';
 const _default = '__default__';
 
-/// The icon's rows on the iPhone's folder sheet.
+/// The icon's rows on the iPhone's folder sheet, with the [emoji] typed there.
+/// [own]: the icon the folder has, whichever is picked.
 List<NativeSheetItemConfig> folderIconSheetItems(
   AppLocalizations l10n,
-  String? icon,
-) => [
+  String? icon, {
+  required String? own,
+  String emoji = '',
+}) => [
   NativeSheetItemConfig(
     id: _iconRow,
     title: l10n.icon,
@@ -119,7 +124,10 @@ List<NativeSheetItemConfig> folderIconSheetItems(
         sfSymbol: 'folder',
       ),
       // An icon chosen on the web stays the folder's choice.
-      if (customFolderIconAlias(icon) case final custom?)
+      for (final custom in {
+        ?customFolderIconAlias(own),
+        ?customFolderIconAlias(icon),
+      })
         NativeSheetOptionConfig(
           id: custom,
           label: customFolderIconLabel(custom),
@@ -139,15 +147,31 @@ List<NativeSheetItemConfig> folderIconSheetItems(
     sfSymbol: 'face.smiling',
     kind: NativeSheetItemKind.textField,
     keyboard: NativeSheetKeyboard.emoji,
-    value: '',
+    value: emoji,
   ),
 ];
+
+/// The same rows as the sheet's [values] have them.
+List<NativeSheetItemConfig> folderIconSheetItemsAgain(
+  AppLocalizations l10n,
+  Map<String, Object?> values, {
+  required String? own,
+}) => folderIconSheetItems(
+  l10n,
+  _pickedIn(values),
+  own: own,
+  emoji: values[_emojiRow] as String? ?? '',
+);
+
+String? _pickedIn(Map<String, Object?>? values) {
+  final picked = values?[_iconRow] as String?;
+  return picked == _default ? null : picked;
+}
 
 /// The icon to save from the sheet's [values]: an emoji typed goes before the
 /// one picked. Empty for the default.
 String folderIconFromSheet(Map<String, Object?>? values) {
   final emoji = lastEmojiIn(values?[_emojiRow] as String? ?? '');
   if (emoji != null) return folderIconForEmoji(emoji);
-  final picked = values?[_iconRow] as String?;
-  return picked == null || picked == _default ? '' : picked;
+  return _pickedIn(values) ?? '';
 }

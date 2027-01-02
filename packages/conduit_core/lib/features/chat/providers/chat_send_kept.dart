@@ -13,6 +13,9 @@ SentMessage? _keepSent(
 }) {
   try {
     final messages = ref.read(sentMessagesProvider) as SentMessages;
+    if (fromBox) {
+      if (PressedMessage.take() case final pressed?) return pressed;
+    }
     final active = ref.read(activeConversationProvider) as Conversation?;
     final folderId = ref.read(newChatDraftFolderProvider) as String?;
     final temporary = openChatIsTemporary(ref.read);
@@ -40,7 +43,7 @@ SentMessage? _keepSent(
       },
       plain: windows,
       withItems: fromBox,
-      boxHasIt: fromBox && !windows,
+      boxTakesBack: fromBox && !windows,
     );
   } catch (error) {
     // Its drafts' storage can't be opened: the message goes out all the same.
@@ -67,11 +70,113 @@ SentMessage? _keepSentWith(
   waitsFor: turn.waitsFor,
 );
 
-/// Keeps [words], to which a message of the chat on show was edited, until the edit
+/// One press of Send for [message], kept as its message box is emptied. Whoever
+/// emptied it runs the send with it ([PressedMessage.during]), and puts the words
+/// back where neither the chat nor the send took them.
+PressedMessage pressMessage(dynamic ref, String message) {
+  try {
+    return PressedMessage(
+      _keepSentWith(
+        ref,
+        message,
+        TurnModel.chosenNow(ref, ref.read(activeConversationProvider)),
+        fromBox: true,
+      ),
+    );
+  } catch (_) {
+    // As in [_keepSent]: the message goes out all the same.
+    return PressedMessage(null);
+  }
+}
+
+/// Keeps [words], to which [question] of the chat on show was edited, until the edit
 /// is safe: who sent it says so, or that it was refused. Null where this chat keeps
 /// no drafts.
-SentMessage? keepEditedMessage(dynamic ref, String words) =>
-    _keepSent(ref, words, fromBox: false, model: null);
+///
+/// Hermes can lose the question with the edit: the pictures it was sent with are kept
+/// then, too. A document is only its text by now, and no file any more.
+SentMessage? keepEditedMessage(
+  dynamic ref,
+  String words, {
+  required ChatMessage? question,
+}) {
+  final kept = _keepSent(ref, words, fromBox: false, model: null);
+  if (kept == null ||
+      question == null ||
+      !isNativeHermesConversation(
+        ref.read(activeConversationProvider) as Conversation?,
+      )) {
+    return kept;
+  }
+  final pictures = [
+    for (final file in question.files ?? const <Map<String, dynamic>>[])
+      if (file case {'type': 'image', 'url': final String url}
+          when url.startsWith(_pictureInMessage))
+        (url: url, name: file['name'] is String ? file['name'] as String : null),
+  ];
+  if (pictures.isNotEmpty) {
+    kept.holds((begins) => _keepPictures(pictures, begins));
+  }
+  return kept;
+}
+
+const _pictureInMessage = 'data:image/';
+
+/// [pictures] of a message as files of a draft that goes to Hermes, in the app's own
+/// storage. One that can't be written there is left out.
+Future<List<String>> _keepPictures(
+  List<({String url, String? name})> pictures,
+  void Function(String kept) begins,
+) async {
+  final items = <String>[];
+  for (final (index, (:url, :name)) in pictures.indexed) {
+    var size = 0;
+    try {
+      final type = url
+          .substring(_pictureInMessage.length, url.indexOf(';'))
+          .split('+')
+          .first;
+      final called =
+          name ?? 'image-${index + 1}.${type == 'jpeg' ? 'jpg' : type}';
+      final kept = await keepBytes(
+        called,
+        _bytesOf(url).map((bytes) {
+          size += bytes.length;
+          return bytes;
+        }),
+        begins: begins,
+      );
+      if (kept == null) continue;
+      items.add(
+        StoredComposerFile(
+          id: const Uuid().v4(),
+          name: called,
+          size: size,
+          kept: kept,
+          isImage: true,
+          destination: AttachmentDestination.hermes,
+        ).encode(),
+      );
+    } on Object catch (error) {
+      DebugLogger.warning(
+        'edited-picture-not-kept',
+        scope: 'chat/drafts',
+        data: {'errorType': error.runtimeType.toString()},
+      );
+    }
+  }
+  return items;
+}
+
+/// A piece at a time: a picture can be many megabytes.
+Stream<List<int>> _bytesOf(String dataUrl) async* {
+  const piece = 1 << 18;
+  for (var at = dataUrl.indexOf(',') + 1; at < dataUrl.length; at += piece) {
+    yield base64.decode(
+      dataUrl.substring(at, math.min(at + piece, dataUrl.length)),
+    );
+  }
+}
 
 /// Runs [send] while [sent] is kept for it, and tells it what became of the
 /// message. With [own] nobody else does.
@@ -97,17 +202,42 @@ Future<void> _whileKept(
       onAssistantPlaceholderCreated?.call(placed);
     });
   } finally {
+    final placed = handle;
+    if (own && sent == null) placed?._stands = !placed.accepted;
     if (own && sent != null) {
-      final placed = handle;
-      // Not placed in the chat, it is still where it was sent from. So is one
-      // that the message box lets go of once it is taken; a Hermes or Direct run
-      // can have taken it, and nobody that run's.
-      if (placed == null || sent.boxHasIt && !placed.taken || placed.accepted) {
-        sent.refused();
+      // Not placed in the chat, it goes back to where it was sent from. So does
+      // one that its chat can't send again, unless a Hermes or Direct run can
+      // have taken it.
+      if (placed != null &&
+          sent.boxTakesBack &&
+          !placed.taken &&
+          !_goesAgainIn(shownIn!, placed)) {
+        placed._backInBox = true;
+      }
+      if (placed == null || placed.backInBox || placed.accepted) {
+        // Its box has yet to store the words again: the record stays until then.
+        if (!sent.fromPress || (placed?.accepted ?? false)) sent.refused();
       } else {
+        placed._stands = true;
         standsFailed(sent, shownIn!);
       }
     }
+  }
+}
+
+/// The transcript's own answer to whether Retry can send the message again.
+bool _goesAgainIn(
+  ProviderContainer shownIn,
+  ChatSendPlaceholderHandle placed,
+) {
+  try {
+    final messages = shownIn.read(chatMessagesProvider);
+    final answer = messages.indexWhere(
+      (message) => message.id == placed.assistantMessageId,
+    );
+    return answer < 0 || answerGoesAgain(messages, answer);
+  } on StateError {
+    return true; // Closed as it failed.
   }
 }
 
@@ -135,7 +265,7 @@ void standsFailed(SentMessage sent, ProviderContainer shownIn) {
     if (!sent.standsIn(shownIn)) return;
     final stays =
         chatId != null && shownIn.read(activeConversationProvider)?.id == chatId;
-    stays ? sent.safe().ignore() : sent.notSent();
+    stays && !sent.isOpen ? sent.safe().ignore() : sent.notSent();
   }
 
   try {

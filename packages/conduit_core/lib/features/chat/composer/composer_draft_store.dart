@@ -180,6 +180,16 @@ String draftWithMessages(
   return coverDraft(joinDrafts(shown, below, between: '\n\n')!, covered);
 }
 
+/// The draft stored as [row] with [draft], a box's own, above it: what a text put
+/// in over the row covers stays under both.
+String draftWithAbove(String row, String draft) {
+  final (:shown, :covered) = uncoverDraft(row);
+  final newer = shown.isEmpty || _draftMap(shown) != null
+      ? shown
+      : _draftOfMessage(shown);
+  return coverDraft(joinDrafts(draft, newer, between: '\n\n') ?? '', covered);
+}
+
 /// What was picked in the box as the message has it (`ComposerMention.wireToken`).
 final _picked = RegExp(r'<(?:@([MUC]):|\$)([^|>]+)\|([^>]+)>');
 
@@ -209,6 +219,11 @@ String _draftOfMessage(String message) {
   return jsonEncode({'v': 1, 'text': '$text', 'mentions': mentions});
 }
 
+String _picksOfMessage(String message) => jsonEncode({
+  'kind': 'mentions',
+  'mentions': (jsonDecode(_draftOfMessage(message)) as Map)['mentions'],
+});
+
 Map<String, dynamic>? _draftMap(String stored) {
   try {
     final draft = jsonDecode(stored);
@@ -216,6 +231,20 @@ Map<String, dynamic>? _draftMap(String stored) {
   } on FormatException {
     return null;
   }
+}
+
+/// All that is unsent in a draft.
+typedef Unsent = ({
+  String text,
+  List<String> items,
+  StoredComposerModel? model,
+});
+
+/// Takes back what was put into a draft only to show it so.
+final class _OnlyShown implements Exception {
+  const _OnlyShown(this.shown);
+
+  final ({Unsent unsent, List<String> returned}) shown;
 }
 
 /// Serializes input writes so a slow older edit cannot replace a newer one.
@@ -298,7 +327,8 @@ class ComposerDraftStore {
   /// is stored beside its words, unless not [withItems]; with [takes] that draft
   /// is empty then. Kept until [safe], also when the process ends;
   /// once that has happened, or with [notSent], reading the draft has them in it
-  /// again. [model]: the one it goes to.
+  /// again. [model]: the one it goes to. [picked]: what was picked in plain words,
+  /// by the places in these ([StoredPicks]).
   Future<void> sending(
     String id,
     String scope,
@@ -306,6 +336,8 @@ class ComposerDraftStore {
     SentWords words, {
     bool withItems = true,
     bool takes = false,
+    String? typedFrom,
+    String? picked,
     StoredComposerModel? model,
   }) {
     _going.add(id);
@@ -317,6 +349,8 @@ class ComposerDraftStore {
         words,
         withItems: withItems,
         takes: takes,
+        typedFrom: typedFrom,
+        picked: picked,
         // A stored chat has a model of its own.
         model: chatId.isEmpty ? model?.encode() : null,
       ),
@@ -333,6 +367,7 @@ class ComposerDraftStore {
     SentWords words,
     List<String> items, {
     StoredComposerModel? model,
+    bool takes = false,
   }) {
     _going.add(id);
     return _queue(() async {
@@ -345,6 +380,7 @@ class ComposerDraftStore {
         words,
         items,
         model: model?.encode(),
+        takes: takes,
       );
     });
   }
@@ -352,6 +388,10 @@ class ComposerDraftStore {
   /// Puts the waiting message [id] with its chat [chatId], if that is stored now.
   Future<bool> placeWaiting(String id, String chatId) =>
       _queue(() => _database.placeWaitingWords(id, chatId));
+
+  /// Message [id] on its way has [items] beside its words, too.
+  Future<void> sendingWith(String id, List<String> items) =>
+      _queue(() => _database.addSentItems(id, items));
 
   /// What became known of message [id] on its way.
   Future<void> sendingAs(String id, SentWords words) =>
@@ -421,35 +461,60 @@ class ComposerDraftStore {
     }
   }
 
-  Future<void> _putBack(String scope, String chatId) =>
+  /// What came back, or of that [only] those, is in the draft. Gives its ids.
+  Future<List<String>> _putBack(
+    String scope,
+    String chatId, {
+    Set<String>? only,
+  }) =>
     _database.transaction(() async {
       final back = await _database.takeSentWords(
         scope,
         chatId,
         going: _going,
+        only: only,
       );
-      if (back.isEmpty) return;
+      final ids = [for (final message in back) message.id];
+      if (back.isEmpty) return ids;
       final drafts = _database.composerDraftsDao;
       final there = await _database.composerItemsDao.read(scope, chatId);
-      final items = [...there.where(_isNoModel)];
+      final items = [...there.where(_isOther)];
+      final picks = [
+        for (final item in there)
+          if (StoredPicks.isOne(item)) (payload: item, by: 0),
+      ];
       final model = StoredComposerModel.whereMet([
         (
           holds: !await _isIdle(scope, chatId, there),
           model: StoredComposerModel.among(there),
         ),
-        for (final (words: _, items: beside) in back)
+        for (final (id: _, words: _, items: beside) in back)
           (holds: true, model: StoredComposerModel.ofMessage(beside)),
       ]);
       var row = (await drafts.readDraft(scope, chatId))?.content ?? '';
-      for (final (:words, items: beside) in back) {
+      for (final (id: _, :words, items: beside) in back) {
         if (words.place != null || !_shows(row, words)) {
           row = draftWithMessages(row, [words.text], plain: words.plain);
         }
-        items.addAll(
-          beside.where((item) => _isNoModel(item) && !items.contains(item)),
-        );
+        // Where its own words begin now: they end the draft, but for spaces.
+        final from =
+            row.trimRight().length -
+            draftWithMessages('', [words.text], plain: words.plain)
+                .trimRight()
+                .length;
+        if (words.plain && words.place != null) {
+          // It has what was picked in its own text.
+          picks.add((payload: _picksOfMessage(words.text), by: from));
+        }
+        for (final item in beside) {
+          if (StoredPicks.isOne(item)) {
+            picks.add((payload: item, by: from));
+          } else if (_isOther(item) && !items.contains(item)) {
+            items.add(item);
+          }
+        }
       }
-      items.addAll([?model?.encode()]);
+      items.addAll([?StoredPicks.joined(picks), ?model?.encode()]);
       try {
         await drafts.saveDraft(
           scope: scope,
@@ -461,29 +526,94 @@ class ComposerDraftStore {
       } on StateError {
         // Its chat was deleted, and what was unsent there with it.
       }
+      return ids;
     });
 
   /// All that is unsent in [scope]/[chatId], as it is at one moment.
-  Future<({String text, List<String> items, StoredComposerModel? model})>
-  readAll(String scope, String chatId) => _withTakenBack(
-    scope,
-    chatId,
-    () => _database.transaction(() async {
-      final row = await _database.composerDraftsDao.readDraft(scope, chatId);
-      final items = await _database.composerItemsDao.read(scope, chatId);
-      return (
-        text: row?.content ?? '',
-        items: [...items.where(_isNoModel)],
-        model: await _modelOf(scope, chatId, items),
+  Future<Unsent> readAll(String scope, String chatId) =>
+      _withTakenBack(scope, chatId, () => _unsent(scope, chatId));
+
+  Future<Unsent> _unsent(String scope, String chatId) =>
+      _database.transaction(() async {
+        final row = await _database.composerDraftsDao.readDraft(scope, chatId);
+        final items = await _database.composerItemsDao.read(scope, chatId);
+        return (
+          text: row?.content ?? '',
+          items: [...items.where(_isNoModel)],
+          model: await _modelOf(scope, chatId, items),
+        );
+      });
+
+  /// [readAll] for who may never get the answer: what came back is shown in it, and
+  /// `returned` names that, but it is kept as it was until [hasReturned].
+  Future<({Unsent unsent, List<String> returned})> show(
+    String scope,
+    String chatId,
+  ) => _queue(() async {
+    try {
+      // What is safe goes for good.
+      await _database.takeSentWords(
+        scope,
+        chatId,
+        going: _going,
+        only: const {},
       );
-    }),
-  );
+      return await _database.transaction(() async {
+        final returned = await _putBack(scope, chatId);
+        final shown = (
+          unsent: await _unsent(scope, chatId),
+          returned: returned,
+        );
+        return returned.isEmpty ? shown : throw _OnlyShown(shown);
+      });
+    } on _OnlyShown catch (it) {
+      return it.shown;
+    } catch (error) {
+      DebugLogger.warning(
+        'sent-words-not-put-back',
+        scope: 'chat/drafts',
+        data: {'errorType': error.runtimeType.toString()},
+      );
+      return (unsent: await _unsent(scope, chatId), returned: const <String>[]);
+    }
+  });
+
+  /// Who was [show]n the messages [ids] has them: they are in the draft from now on,
+  /// and what is stored after this takes their place.
+  /// [atOnce]: in the write that the caller is in, not in its turn.
+  Future<void> hasReturned(
+    String scope,
+    String chatId,
+    Iterable<String> ids, {
+    bool atOnce = false,
+  }) {
+    Future<void> put() => _putBack(scope, chatId, only: {...ids});
+    return atOnce ? put() : _queue(put);
+  }
 
   Future<String?> read(String scope, String chatId) => _withTakenBack(
     scope,
     chatId,
     () async =>
         (await _database.composerDraftsDao.readDraft(scope, chatId))?.content,
+  );
+
+  /// The open edits beside the draft, as [writeEdits] left them.
+  Future<String?> readEdits(String scope, String chatId) =>
+      _queue(() => _database.composerDraftsDao.readEdits(scope, chatId));
+
+  /// Writes what [edits] gives in its turn.
+  Future<void> writeEdits(
+    String scope,
+    String chatId,
+    String Function() edits,
+  ) => _queue(
+    () => _database.composerDraftsDao.saveEdits(
+      scope: scope,
+      chatId: chatId,
+      content: edits(),
+      updatedAt: clock.now().millisecondsSinceEpoch,
+    ),
   );
 
   Future<String> resolveChatId(String scope, String chatId) =>
@@ -494,15 +624,20 @@ class ComposerDraftStore {
     _lastUpdatedAt + 1,
   );
 
-  /// Saves what [content] makes of the row as it is.
+  /// Saves what [content] makes of the row as it is. The messages [instead] of
+  /// which it is written are kept no more, in the same step.
   Future<void> saveOver(
     String scope,
     String chatId,
-    String Function(String row) content,
-  ) {
+    String Function(String row) content, {
+    Set<String> instead = const {},
+  }) {
     final updatedAt = _stamp();
     return _queue(
       () => _database.transaction(() async {
+        for (final id in instead) {
+          await _database.dropSentWords(id);
+        }
         final row = await _database.composerDraftsDao.readDraft(scope, chatId);
         await _database.composerDraftsDao.saveDraft(
           scope: scope,
@@ -510,7 +645,7 @@ class ComposerDraftStore {
           content: content(row?.content ?? ''),
           updatedAt: updatedAt,
         );
-      }),
+      }).then((_) => _going.removeAll(instead)),
     );
   }
 
@@ -526,7 +661,20 @@ class ComposerDraftStore {
     ],
   );
 
+  /// [readItems], with nothing put back that the draft's window has not seen:
+  /// for who writes them anew.
+  Future<List<String>> itemsThere(String scope, String chatId) => _queue(
+    () async => [
+      ...(await _database.composerItemsDao.read(scope, chatId)).where(
+        _isNoModel,
+      ),
+    ],
+  );
+
   static bool _isNoModel(String item) => !StoredComposerModel.isOne(item);
+
+  static bool _isOther(String item) =>
+      _isNoModel(item) && !StoredPicks.isOne(item);
 
   /// The draft holds [items], and the model it is for as before.
   Future<bool> _replaceItems(
@@ -593,35 +741,61 @@ class ComposerDraftStore {
   );
 
   /// What is unsent in [scope]/[chatId] is for [model], or for the usual one: that
-  /// is not stored, as nobody picked it.
+  /// is not stored, as nobody picked it. Not [picked], it only goes along with what
+  /// is written: one stored under its id stays, with whose it is.
   Future<void> saveModel(
     String scope,
     String chatId,
-    StoredComposerModel? model,
-  ) => _queue(() => _setModel(scope, chatId, model));
+    StoredComposerModel? model, {
+    bool picked = true,
+  }) => _queue(() => _setModel(scope, chatId, model, picked: picked));
+
+  /// The items [there], for [model] ([saveModel]).
+  static List<String> withModel(
+    List<String> there,
+    StoredComposerModel? model, {
+    required bool picked,
+  }) => !picked && model != null && StoredComposerModel.among(there)?.id == model.id
+      ? there
+      : [...there.where(_isNoModel), ?model?.encode()];
 
   Future<void> _setModel(
     String scope,
     String chatId,
-    StoredComposerModel? model,
-  ) => _database.transaction(() async {
+    StoredComposerModel? model, {
+    bool picked = true,
+  }) => _database.transaction(() async {
     final dao = _database.composerItemsDao;
     final there = await dao.read(scope, chatId);
     if (model == null && there.every(_isNoModel)) return;
-    await dao.replace(scope, chatId, [
-      ...there.where(_isNoModel),
-      ?model?.encode(),
-    ]);
+    await dao.replace(scope, chatId, withModel(there, model, picked: picked));
   });
 
   /// False for a deleted chat, whose draft holds nothing.
-  Future<bool> saveItems(String scope, String chatId, List<String> items) =>
-      _queue(() => _replaceItems(scope, chatId, items));
+  /// With [seen], what the writer knows the draft to hold, whatever else came into
+  /// it stays: a write takes away only what it has seen.
+  Future<bool> saveItems(
+    String scope,
+    String chatId,
+    List<String> items, {
+    Set<String>? seen,
+  }) => _queue(() => _database.transaction(() async {
+    if (seen == null) return _replaceItems(scope, chatId, items);
+    final there = await _database.composerItemsDao.read(scope, chatId);
+    return _replaceItems(scope, chatId, [
+      ...items,
+      ...there.where((item) => _isNoModel(item) && !seen.contains(item)),
+    ]);
+  }));
 
   /// Runs [work], which ends before the account's storage is closed: what is
   /// made ready to be stored counts, too.
   Future<void> whileOpen(Future<void> Function() work) =>
       _database.trackComposerDraftWrite(work);
+
+  /// Runs [write] of a caller's own behind the writes asked for before it, and
+  /// before those asked for after.
+  Future<void> inTurn(Future<void> Function() write) => _queue(write);
 
   /// [saveItems] within [whileOpen], also when the storage waits to be closed.
   Future<void> putItems(String scope, String chatId, List<String> items) =>
@@ -677,15 +851,24 @@ class ComposerDraftStore {
   Future<List<AttachmentQueueData>> uploads() =>
       _database.attachmentQueueDao.getAll();
 
-  Future<void> save(String scope, String chatId, String content) {
+  Future<void> save(
+    String scope,
+    String chatId,
+    String content, {
+    Future<void> Function(ComposerDraftsDao drafts)? along,
+  }) {
     final updatedAt = _stamp();
     return _queue(
-      () => _database.composerDraftsDao.saveDraft(
-        scope: scope,
-        chatId: chatId,
-        content: content,
-        updatedAt: updatedAt,
-      ),
+      () => _database.transaction(() async {
+        final drafts = _database.composerDraftsDao;
+        await drafts.saveDraft(
+          scope: scope,
+          chatId: chatId,
+          content: content,
+          updatedAt: updatedAt,
+        );
+        await along?.call(drafts);
+      }),
     );
   }
 

@@ -46,9 +46,15 @@ final class ChatScrollAnchor {
     required this.messageId,
     required this.offsetWithinMessage,
     this.fractionWithinMessage,
+    this.lastMessageId,
+    this.continuesIn = const [],
   });
 
   final String messageId;
+
+  /// The messages that were one with [messageId] as the place was left, in their
+  /// order: a place further down than its end is in them.
+  final List<String> continuesIn;
 
   /// Logical pixels from the viewport's top content inset to the top edge of
   /// [messageId]'s own content, under a line with its time: that can come or
@@ -61,6 +67,10 @@ final class ChatScrollAnchor {
   /// drawn at. A place carried from another rendering of the same message
   /// (the native chat page) lands at the same words this way, not points.
   final double? fractionWithinMessage;
+
+  /// The chat's last message as the place was left. A copy of the chat without
+  /// it is an older one, in which the place may not be there yet.
+  final String? lastMessageId;
 
   /// [offsetWithinMessage] for content drawn [height] tall.
   double offsetForContentHeight(double height) =>

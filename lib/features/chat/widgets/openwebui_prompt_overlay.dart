@@ -6,9 +6,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:conduit_core/features/chat/composer/openwebui_prompt_answers.dart';
 import 'package:conduit_core/models/openwebui_chat_prompt.dart';
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
+import 'package:conduit/shared/widgets/platform_ui/src/label_over.dart';
 
 import '../../../l10n/app_localizations.dart';
 import '../../../shared/theme/theme_extensions.dart';
+import '../../../shared/utils/ui_utils.dart';
+import '../../../shared/widgets/composer_prompt_column.dart';
 import '../../../shared/widgets/composer_prompt_surface.dart';
 import '../../../shared/widgets/conduit_components.dart';
 import 'openwebui_elicitation_card.dart';
@@ -79,12 +82,49 @@ class _OpenWebUiPromptOverlayState extends State<OpenWebUiPromptOverlay> {
   bool get _failed => _answers.failed;
   int get _questionIndex => _answers.questionIndex;
 
-  Future<void> _run(FutureOr<void> Function() action) => _answers.run(
-    action,
-    onChanged: () {
-      if (mounted) setState(() {});
-    },
-  );
+  /// The decision last pressed; null for answers.
+  bool? _decided;
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _run(FutureOr<void> Function() action, {bool? decided}) async {
+    _decided = decided;
+    if (await _answers.run(action, onChanged: _changed) && mounted) {
+      UiUtils.showMessage(
+        context,
+        AppLocalizations.of(context)!.hermesClarifyAlreadySettled,
+        isError: true,
+      );
+    }
+  }
+
+  Widget _buildAnswered(AppLocalizations l10n) {
+    final prompt = widget.prompt;
+    final approval = prompt.kind == OpenWebUiComposerPromptKind.toolApproval;
+    final title = prompt.questions.isNotEmpty
+        ? prompt.questions.first.header
+        : prompt.title.isNotEmpty
+        ? prompt.title
+        : approval
+        ? l10n.hermesApprovalRequired
+        : l10n.confirm;
+    return ComposerPromptAnswered(
+      title: title,
+      answer: switch (_decided) {
+        true => approval ? l10n.hermesApprovalApproveAction : l10n.confirm,
+        false => approval ? l10n.hermesApprovalDenyAction : l10n.cancel,
+        null => [
+          for (final answer in _answers.submission().values)
+            if (answer is Map) '${answer['label'] ?? answer['text']}',
+        ].join('\n'),
+      },
+      unsure: _answers.unsure,
+      failed: _failed ? l10n.libreChatAnswerFailed : null,
+      onSendAgain: () => _answers.sendAgain(onChanged: _changed),
+    );
+  }
 
   void _selectOption(
     OpenWebUiPromptQuestion question,
@@ -117,13 +157,10 @@ class _OpenWebUiPromptOverlayState extends State<OpenWebUiPromptOverlay> {
         onRespond: (response) => widget.onElicit?.call(response),
       );
     }
-    final l10n = AppLocalizations.of(context)!;
-    final semanticsLabel =
-        widget.prompt.kind == OpenWebUiComposerPromptKind.askUser
-        ? widget.prompt.questions[_questionIndex].header
-        : l10n.hermesApprovalRequired;
+    if (_busy || _answers.unsure) {
+      return _buildAnswered(AppLocalizations.of(context)!);
+    }
     return ComposerPromptSurface(
-      semanticsLabel: semanticsLabel,
       surfaceKey: const ValueKey('openwebui-prompt-overlay'),
       child: switch (widget.prompt.kind) {
         OpenWebUiComposerPromptKind.askUser => _buildQuestions(context),
@@ -145,21 +182,12 @@ class _OpenWebUiPromptOverlayState extends State<OpenWebUiPromptOverlay> {
     final l10n = AppLocalizations.of(context)!;
     final theme = context.conduitTheme;
     final question = widget.prompt.questions[_questionIndex];
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
+    return ComposerPromptColumn(
+      mostBody: math.min(320, MediaQuery.sizeOf(context).height * 0.36),
+      header: [
         Row(
           children: [
-            Expanded(
-              child: Text(
-                question.header,
-                style: AppTypography.standard.copyWith(
-                  color: theme.textPrimary,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
+            Expanded(child: ComposerPromptHeading(question.header)),
             if (_answers.progressLabel case final progress?)
               Text(
                 progress,
@@ -170,59 +198,60 @@ class _OpenWebUiPromptOverlayState extends State<OpenWebUiPromptOverlay> {
           ],
         ),
         const SizedBox(height: Spacing.xs),
-        Text(
-          question.question,
-          style: AppTypography.bodySmallStyle.copyWith(
-            color: theme.textSecondary,
-          ),
-        ),
-        const SizedBox(height: Spacing.sm),
-        ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: math.min(320, MediaQuery.sizeOf(context).height * 0.36),
-          ),
-          child: SingleChildScrollView(
-            child: Column(
-              children: [
-                for (var index = 0; index < question.options.length; index++)
-                  _buildOption(
-                    context,
-                    question,
-                    question.options[index],
-                    index,
-                    _answers.isOptionSelected(question.id, index),
-                  ),
-                if (question.allowOther) ...[
-                  const SizedBox(height: Spacing.xs),
-                  TextField(
-                    magnifierConfiguration: nativeIosTextMagnifierConfiguration,
-                    key: ValueKey('openwebui-other-${question.id}'),
-                    controller: _otherControllers[question.id],
-                    enabled: !_busy,
-                    maxLength: 500,
-                    minLines: 1,
-                    maxLines: 3,
-                    decoration: InputDecoration(
-                      labelText: l10n.openWebUiPromptOther,
-                      hintText: l10n.openWebUiPromptAnswerHint,
-                      counterText: '',
-                      isDense: true,
-                      border: const OutlineInputBorder(),
-                    ),
-                    onTap: () => _selectOther(question),
-                    onChanged: (value) => _updateOther(question, value),
-                  ),
-                ],
-              ],
+        ComposerPromptQuestion(
+          child: Text(
+            question.question,
+            style: AppTypography.bodySmallStyle.copyWith(
+              color: theme.textSecondary,
             ),
           ),
         ),
+        const SizedBox(height: Spacing.sm),
+      ],
+      body: [
+        for (var index = 0; index < question.options.length; index++)
+          _buildOption(
+            context,
+            question,
+            question.options[index],
+            index,
+            _answers.isOptionSelected(question.id, index),
+          ),
+        if (question.allowOther) ...[
+          const SizedBox(height: Spacing.xs),
+          LabelOver(
+            label: l10n.openWebUiPromptOther,
+            builder: (label) => TextField(
+              magnifierConfiguration: nativeIosTextMagnifierConfiguration,
+              key: ValueKey('openwebui-other-${question.id}'),
+              controller: _otherControllers[question.id],
+              enabled: !_busy,
+              maxLength: 500,
+              minLines: 1,
+              maxLines: 3,
+              decoration: InputDecoration(
+                labelText: label,
+                hintText: l10n.openWebUiPromptAnswerHint,
+                counterText: '',
+                isDense: true,
+                border: const OutlineInputBorder(),
+              ),
+              onTap: () => _selectOther(question),
+              onChanged: (value) => _updateOther(question, value),
+            ),
+          ),
+        ],
+      ],
+      footer: [
         if (_failed) ...[
           const SizedBox(height: Spacing.sm),
-          Text(
-            l10n.errorMessage,
-            key: const ValueKey('openwebui-prompt-error'),
-            style: AppTypography.bodySmallStyle.copyWith(color: theme.error),
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              l10n.errorMessage,
+              key: const ValueKey('openwebui-prompt-error'),
+              style: AppTypography.bodySmallStyle.copyWith(color: theme.error),
+            ),
           ),
         ],
         const SizedBox(height: Spacing.sm),
@@ -237,7 +266,7 @@ class _OpenWebUiPromptOverlayState extends State<OpenWebUiPromptOverlay> {
               isSecondary: true,
               onPressed: _busy || widget.onDecision == null
                   ? null
-                  : () => _run(() => widget.onDecision!(false)),
+                  : () => _run(() => widget.onDecision!(false), decided: false),
             ),
             if (_answers.canGoPrevious)
               ConduitButton(
@@ -279,10 +308,13 @@ class _OpenWebUiPromptOverlayState extends State<OpenWebUiPromptOverlay> {
     final theme = context.conduitTheme;
     return Semantics(
       button: true,
+      enabled: !_busy,
       selected: selected,
       label: option.description.isEmpty
           ? option.label
           : '${option.label}. ${option.description}',
+      onTap: _busy ? null : () => _selectOption(question, option, index),
+      excludeSemantics: true,
       child: InkWell(
         key: ValueKey('openwebui-option-${question.id}-$index'),
         onTap: _busy ? null : () => _selectOption(question, option, index),
@@ -335,44 +367,37 @@ class _OpenWebUiPromptOverlayState extends State<OpenWebUiPromptOverlay> {
               ? l10n.hermesApprovalRequired
               : l10n.confirm
         : widget.prompt.title;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          title,
-          style: AppTypography.standard.copyWith(
-            color: theme.textPrimary,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        if (widget.prompt.message.isNotEmpty) ...[
+    return ComposerPromptColumn(
+      mostBody: math.min(240, MediaQuery.sizeOf(context).height * 0.3),
+      header: [
+        ComposerPromptHeading(title),
+        if (widget.prompt.message.isNotEmpty)
           const SizedBox(height: Spacing.xs),
-          ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: math.min(240, MediaQuery.sizeOf(context).height * 0.3),
-            ),
-            child: SingleChildScrollView(
-              child: Text(
-                widget.prompt.message,
-                key: const ValueKey('openwebui-prompt-message'),
-                style: approval
-                    ? AppTypography.codeStyle.copyWith(
-                        color: theme.textSecondary,
-                      )
-                    : AppTypography.bodySmallStyle.copyWith(
-                        color: theme.textSecondary,
-                      ),
-              ),
+      ],
+      body: [
+        if (widget.prompt.message.isNotEmpty)
+          ComposerPromptQuestion(
+            child: Text(
+              widget.prompt.message,
+              key: const ValueKey('openwebui-prompt-message'),
+              style: approval
+                  ? AppTypography.codeStyle.copyWith(color: theme.textSecondary)
+                  : AppTypography.bodySmallStyle.copyWith(
+                      color: theme.textSecondary,
+                    ),
             ),
           ),
-        ],
+      ],
+      footer: [
         if (_failed) ...[
           const SizedBox(height: Spacing.sm),
-          Text(
-            l10n.errorMessage,
-            key: const ValueKey('openwebui-prompt-error'),
-            style: AppTypography.bodySmallStyle.copyWith(color: theme.error),
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              l10n.errorMessage,
+              key: const ValueKey('openwebui-prompt-error'),
+              style: AppTypography.bodySmallStyle.copyWith(color: theme.error),
+            ),
           ),
         ],
         const SizedBox(height: Spacing.md),
@@ -386,7 +411,7 @@ class _OpenWebUiPromptOverlayState extends State<OpenWebUiPromptOverlay> {
               isSecondary: true,
               onPressed: _busy || widget.onDecision == null
                   ? null
-                  : () => _run(() => widget.onDecision!(false)),
+                  : () => _run(() => widget.onDecision!(false), decided: false),
             ),
             ConduitButton(
               text: approval ? l10n.hermesApprovalApproveAction : l10n.confirm,
@@ -394,7 +419,7 @@ class _OpenWebUiPromptOverlayState extends State<OpenWebUiPromptOverlay> {
               isLoading: _busy,
               onPressed: _busy || widget.onDecision == null
                   ? null
-                  : () => _run(() => widget.onDecision!(true)),
+                  : () => _run(() => widget.onDecision!(true), decided: true),
             ),
           ],
         ),

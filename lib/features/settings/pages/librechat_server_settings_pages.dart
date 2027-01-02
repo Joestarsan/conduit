@@ -44,7 +44,7 @@ NativeSheetDetailConfig buildLibreChatServerPage(
   return NativeSheetDetailConfig(
     id: id,
     title: serverName ?? account.serverTitle ?? account.host,
-    announcement: notice,
+    announcement: busy ? l10n.connecting : notice,
     sections: [
       if (busy || notice != null)
         NativeSheetSectionConfig(
@@ -268,6 +268,7 @@ class LibreChatServerSettingsPages extends SettingsPageModule {
         notConnected: l10n.tailscaleAlwaysNotSavedNotConnected,
         notInBuild: l10n.tailscaleAlwaysNotSavedNotInBuild,
         noRoute: l10n.tailscaleAlwaysNotSavedNoRoute,
+        notAllowed: l10n.tailscaleNotAllowed,
         listUnread: l10n.savedServersUnread,
       );
       if (notice == null) {

@@ -11,6 +11,7 @@ import 'package:conduit/features/navigation/widgets/responsive_drawer_layout.dar
 import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit/l10n/app_localizations_en.dart';
 import 'package:conduit/l10n/conduit_localizations.dart';
+import 'package:conduit/shared/services/navigation_service.dart';
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 import 'package:conduit/shared/widgets/sheet_handle.dart';
 import 'package:conduit/shared/widgets/themed_sheets.dart';
@@ -75,9 +76,13 @@ void main() {
 
     final toggle = tester.widget<AdaptiveSwitch>(find.byType(AdaptiveSwitch));
     toggle.onChanged!(false);
+    toggle.onChanged!(true);
+    await tester.pump();
+    expect(find.byType(AdaptiveSwitch), findsOneWidget);
     await tester.pumpAndSettle();
 
-    check(controller.toggleCalls).deepEquals([('job-1', false)]);
+    check(controller.toggleCalls)
+        .deepEquals([('job-1', false), ('job-1', true)]);
   });
 
   testWidgets('jobs sheet says a schedule in the language of the app', (
@@ -126,6 +131,7 @@ void main() {
           ),
         ],
         child: MaterialApp(
+          navigatorKey: NavigationService.navigatorKey,
           localizationsDelegates: conduitLocalizationsDelegates,
           home: Builder(
             builder: (context) => Scaffold(
@@ -165,6 +171,43 @@ void main() {
     expect(find.text('Schedule 20').hitTestable(), findsOneWidget);
     check(tester.getRect(find.byType(HermesJobsSheet)).bottom)
         .isLessOrEqual(874 - 34);
+  });
+
+  testWidgets('the jobs sheet stays for a tapped notification until every job '
+      'being switched is, and says which could not be', (tester) async {
+    final jobs = _ManyJobsController();
+    await openJobsSheet(tester, () => jobs);
+    for (final id in ['job-1', 'job-2']) {
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(ValueKey('hermes-job-sheet-$id')),
+          matching: find.byType(AdaptiveSwitch),
+        ),
+      );
+      await tester.pump();
+    }
+    check(jobs.switching.keys).deepEquals(['job-1', 'job-2']);
+
+    // Out of sight, their rows are gone from the list.
+    await tester.drag(find.text('Schedule 3'), const Offset(0, -3000));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Schedule 1'), findsNothing);
+    check(NavigationService.closeOverChat()).isFalse();
+
+    jobs.switching['job-1']!.complete(true);
+    await tester.pump();
+    check(NavigationService.closeOverChat()).isFalse();
+    jobs.switching['job-2']!.completeError(StateError('not paused'));
+    await tester.pump();
+    await tester.pump();
+    expect(
+      find.text(AppLocalizationsEn().hermesJobPauseFailed),
+      findsOneWidget,
+    );
+    check(NavigationService.closeOverChat()).isTrue();
+    await tester.pumpAndSettle();
+    expect(find.byType(HermesJobsSheet), findsNothing);
   });
 
   testWidgets('the opened jobs sheet is no taller than one schedule needs', (
@@ -286,6 +329,23 @@ void main() {
       () => tester.binding.defaultBinaryMessenger
           .setMockDecodedMessageHandler<Object?>(channel, null),
     );
+    const alerts = BasicMessageChannel<Object?>(
+      'dev.flutter.pigeon.conduit.NativeSheetHostApi.presentAlert',
+      NativeSheetHostApi.pigeonChannelCodec,
+    );
+    final told = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockDecodedMessageHandler<Object?>(
+      alerts,
+      (message) async {
+        final alert = (message! as List<Object?>).single!;
+        told.add((alert as PlatformNativeSheetAlertRequest).title);
+        return <Object?>['ok'];
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger
+          .setMockDecodedMessageHandler<Object?>(alerts, null),
+    );
     final jobs = _UnreadJobsController();
     final capabilities = Completer<HermesCapabilities>();
     final container = ProviderContainer(
@@ -321,7 +381,7 @@ void main() {
         .contains('Daily summary');
     check(kind()).equals(NativeSheetItemKind.info);
 
-    // A switch drawn before the answer is drawn back, and nothing is sent.
+    // A switch drawn before the answer is drawn back and told, and nothing is sent.
     await toggleNativeJob(
       container,
       'job-1',
@@ -330,6 +390,7 @@ void main() {
     );
     check(jobs.changes).equals(0);
     check(patches).length.equals(2);
+    check(told).deepEquals([AppLocalizationsEn().hermesJobPauseFailed]);
     end();
     await tester.pump();
   });
@@ -409,8 +470,9 @@ class _PendingJobsController extends HermesJobsController {
   }
 
   @override
-  Future<void> setEnabled(String id, bool enabled) async {
+  Future<bool> setEnabled(String id, bool enabled) async {
     toggleCalls.add((id, enabled));
+    return true;
   }
 }
 
@@ -421,7 +483,10 @@ class _UnreadJobsController extends HermesJobsController {
   int changes = 0;
 
   @override
-  Future<void> setEnabled(String id, bool enabled) async => changes++;
+  Future<bool> setEnabled(String id, bool enabled) async {
+    changes++;
+    return true;
+  }
 
   @override
   Future<List<HermesJob>> build() {
@@ -442,6 +507,13 @@ class _UnreadJobsController extends HermesJobsController {
 }
 
 class _ManyJobsController extends HermesJobsController {
+  /// The jobs being switched, each until its own is completed.
+  final switching = <String, Completer<bool>>{};
+
+  @override
+  Future<bool> setEnabled(String id, bool enabled) =>
+      (switching[id] = Completer<bool>()).future;
+
   @override
   Future<List<HermesJob>> build() async => [
     for (var index = 1; index <= 20; index++)
@@ -476,7 +548,7 @@ class _FailingJobsController extends HermesJobsController {
   ];
 
   @override
-  Future<void> setEnabled(String id, bool enabled) => Future<void>.error(
+  Future<bool> setEnabled(String id, bool enabled) => Future<bool>.error(
     StateError('$errorSecret $id'),
     StackTrace.fromString(stackSecret),
   );

@@ -3,6 +3,27 @@ part of 'chat_providers.dart';
 /// The open chat's watch on the server's tasks: when it asks for them, and
 /// what it does once the task of the answer it follows is gone.
 extension _ChatMessagesTaskMonitor on ChatMessagesNotifier {
+  ActiveChatIds get _activeChats => _ref.read(activeChatIdsProvider.notifier);
+
+  /// Whether [chatId]'s answer ended after the server was [asked] what runs, and before
+  /// its words were listened to here, where nothing else says so. It is then over at
+  /// once, and the chat is read for the rest of it.
+  bool _endedUnheard(String chatId, int asked) {
+    if (!_activeChats.endedSince(chatId, asked) || !_hasStreamingAssistant) {
+      return false;
+    }
+    _cancelMessageStream();
+    _messages = [
+      ..._messages.sublist(0, _messages.length - 1),
+      _messages.last.copyWith(isStreaming: false),
+    ];
+    _scheduleConversationRefreshFromServer(
+      chatId,
+      source: 'an end before it was followed',
+    );
+    return true;
+  }
+
   void _ensureRemoteTaskMonitor() {
     if (!_hasOpenWebUiTaskRecoverableTail(
       _ref.read(activeConversationProvider),
@@ -94,6 +115,8 @@ extension _ChatMessagesTaskMonitor on ChatMessagesNotifier {
     _observedRemoteTask = false;
     _tasksDoneGracePolls = 0;
     _unobservedReopenedEmptyPolls = 0;
+    _sameCopyReads = 0;
+    _lastReadCopy = null;
     _reopenedStreamingMessageId = null;
     _reopenedSocketCatchUpPollsRemaining = 0;
     _awaitingFirstReopenedSocketActivity = false;
@@ -258,6 +281,47 @@ extension _ChatMessagesTaskMonitor on ChatMessagesNotifier {
     }());
   }
 
+  /// Follows another person's newer reply, still running, that the copy just
+  /// taken ends on.
+  void _followOthersNewerReply() {
+    if (_tailIsAnotherPersons &&
+        _remoteTaskMonitorMessageId != _messages.last.id) {
+      _engageReopenedTailMonitor(_messages.last.id);
+    }
+  }
+
+  /// Whether the followed answer has ended is read from the chat itself, as
+  /// its task list keeps failing.
+  Future<void> _endByServerCopyAlone(
+    ApiService api,
+    OpenWebUiCompletionOwner owner,
+  ) async {
+    final generation = _taskStatusGeneration;
+    final read = await _refreshReopenedStreamFromServer(
+      api: api,
+      owner: owner,
+      expectedLocalMessageId: _reopenedStreamingMessageId ?? _messages.last.id,
+      streaming: null,
+      source: 'poll without a task list',
+      onlyOnceStill: true,
+      persist: true,
+    );
+    if (!read ||
+        _disposed ||
+        generation != _taskStatusGeneration ||
+        activeOpenWebUiChatIdForMutation(_ref, owner) == null) {
+      return;
+    }
+    if (_hasStreamingAssistant) {
+      _followOthersNewerReply();
+      return;
+    }
+    _cancelMessageStream();
+    _activeChats.answerEnded(owner.chatId);
+    _recheckEarlierAnswers();
+    unawaited(_takeStoredCopyThatGoesOn(owner));
+  }
+
   Future<void> _syncRemoteTaskStatus({bool scheduleNext = true}) async {
     if (_taskStatusCheckInFlight) {
       return;
@@ -289,6 +353,7 @@ extension _ChatMessagesTaskMonitor on ChatMessagesNotifier {
     try {
       // The answers this lookup is for, before it is answered.
       final answersBeforeLookup = _answersThisAccountRuns();
+      final activation = _activeChats.activationToken(activeConversation.id);
       // Check both task status and server message state
       final taskIds = await api.getTaskIdsByChat(activeConversation.id);
       taskLookupSucceeded = true;
@@ -351,7 +416,7 @@ extension _ChatMessagesTaskMonitor on ChatMessagesNotifier {
           _tasksDoneGracePolls <=
               ChatMessagesNotifier._tasksDoneSocketGracePolls;
       completionGraceActive = socketResumeGraceActive;
-      final now = DateTime.now();
+      final now = clock.now();
       final protectedResumeNeedsSnapshot =
           reopenedTail &&
           this._shouldProtectLocalStreamingState &&
@@ -426,15 +491,12 @@ extension _ChatMessagesTaskMonitor on ChatMessagesNotifier {
         }
         if (followed && !_hasStreamingAssistant) {
           _cancelMessageStream();
+          _activeChats.answerEnded(owner.chatId);
           schedulePullChatNow(_ref, owner.chatId);
           _recheckEarlierAnswers();
           unawaited(_takeStoredCopyThatGoesOn(owner));
-        } else if (followed &&
-            _tailIsAnotherPersons &&
-            _remoteTaskMonitorMessageId != _messages.last.id) {
-          // The copy ends on a newer reply of theirs, still running: it is
-          // followed in its turn.
-          _engageReopenedTailMonitor(_messages.last.id);
+        } else if (followed) {
+          _followOthersNewerReply();
         }
       }
 
@@ -472,6 +534,7 @@ extension _ChatMessagesTaskMonitor on ChatMessagesNotifier {
           // stream's binding holds until it is cancelled.
           final polledRemoteId = _boundRemoteMessageId;
           _cancelMessageStream();
+          _activeChats.setInactiveIfUnchanged(owner.chatId, activation);
           // The account runs no task in the chat any more: answers a server
           // restart cut off are finished, as on open. Only those the lookup
           // was made for and the polled answer itself; the rest of the final
@@ -489,6 +552,7 @@ extension _ChatMessagesTaskMonitor on ChatMessagesNotifier {
         }
       }
     } catch (err, stack) {
+      final lookupFailed = !taskLookupSucceeded;
       // Any failure in the iteration, including authoritative transcript
       // reconciliation after a successful task lookup, should cool the monitor
       // down rather than re-entering the steady cadence.
@@ -499,6 +563,13 @@ extension _ChatMessagesTaskMonitor on ChatMessagesNotifier {
         error: err,
         stackTrace: stack,
       );
+      if (lookupFailed &&
+          _remoteTaskConsecutiveFailures >= 2 &&
+          _isReopenedStreamingTail &&
+          generation == _taskStatusGeneration &&
+          activeOpenWebUiChatIdForMutation(_ref, owner) != null) {
+        await _endByServerCopyAlone(api, owner);
+      }
     } finally {
       if (generation == _taskStatusGeneration) {
         _taskStatusCheckInFlight = false;

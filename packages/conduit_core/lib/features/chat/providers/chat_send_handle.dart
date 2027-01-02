@@ -12,6 +12,7 @@ final class ChatSendPlaceholderHandle {
        _openWebUiDatabase = mutationOwner.openWebUiDatabase,
        _openWebUiApi = mutationOwner.openWebUiApi,
        _openWebUiAuthSessionEpoch = mutationOwner.openWebUiAuthSessionEpoch,
+       _draft = mutationOwner.draft,
        _regenerationAttemptId = regenerationAttemptId;
 
   /// The optimistic user row that owns this send.
@@ -28,6 +29,20 @@ final class ChatSendPlaceholderHandle {
   final Object? _openWebUiApi;
   final Object? _openWebUiAuthSessionEpoch;
   final String? _regenerationAttemptId;
+
+  /// The empty draft it was sent from, for a new chat's.
+  final Object? _draft;
+
+  /// Whether a Stop has reached it, while its request hasn't gone out.
+  SendUnderWay? _sending;
+
+  ApiService? _sendsOn;
+
+  SendUnderWay? _beginSending(ApiService? api) =>
+      _sending = (_sendsOn = api)?.beginSend(assistantMessageId, adopt: true);
+
+  /// It went out, or never will.
+  void _endSending() => _sendsOn?.endSend(assistantMessageId, only: _sending);
 
   /// The chat this send went into; null while a new chat's has made none.
   String? get chatId => switch (_ownerConversationId) {
@@ -68,6 +83,16 @@ final class ChatSendPlaceholderHandle {
   /// The question as it goes out, with what its files are.
   ChatMessage? _question;
 
+  /// Whether it failed and can't be sent again from its chat: the message box it
+  /// was sent from shows it again.
+  bool get backInBox => _backInBox;
+  bool _backInBox = false;
+
+  /// Whether the chat has it: for good, or as failed, to be sent again from there.
+  /// Not one that was taken off the chat again.
+  bool get isInChat => _accepted || _stands;
+  bool _stands = false;
+
   /// Completes once the message will not be lost: [accepted], or handed to a
   /// Hermes or Direct run.
   Future<void> get whenTaken => _taken.future;
@@ -75,6 +100,15 @@ final class ChatSendPlaceholderHandle {
   final Completer<void> _taken = Completer<void>();
   bool _storing = false;
   bool _withdrawn = false;
+
+  /// Completes once a Direct answer is stored on this device. The send itself
+  /// lasts on, until the chat is on its server.
+  Future<void> get whenAnswerStored => _answerStored.future;
+  final Completer<void> _answerStored = Completer<void>();
+
+  void _noteAnswerStored() {
+    if (!_answerStored.isCompleted) _answerStored.complete();
+  }
 
   void _take() {
     if (!_taken.isCompleted) _taken.complete();
@@ -187,4 +221,105 @@ final class ChatSendPlaceholderHandle {
     return conversation != null &&
         chatMutationOwnerScopeForConversation(conversation) == owner;
   }
+}
+
+/// Recovers only the optimistic assistant created by one send. Conversation
+/// scope is part of the handle so a late failure cannot target a colliding
+/// message id in another backend or database.
+void recoverFailedChatSend(
+  dynamic ref,
+  Object error,
+  ChatSendPlaceholderHandle? handle,
+) {
+  handle?.failure ??= error;
+  if (handle == null ||
+      !handle.ownsActiveChat(ref) && !_standsInChatOfDraft(ref, handle)) {
+    return;
+  }
+  final notifier =
+      ref.read(chatMessagesProvider.notifier) as ChatMessagesNotifier;
+  notifier.failLastStreamingAssistant(
+    error,
+    assistantMessageId: handle.assistantMessageId,
+    persistTurn: handle._storesFailure,
+  );
+}
+
+/// Whether [handle]'s new chat never came to be, as another message sent from the same
+/// empty draft made the open one: its rows stand there all the same.
+bool _standsInChatOfDraft(dynamic ref, ChatSendPlaceholderHandle handle) {
+  final session =
+      ref.read(chatPicksSessionProvider.notifier) as ChatPicksSession;
+  return handle.chatId == null &&
+      handle._draft != null &&
+      session.draftIsOpenChat &&
+      identical(session.conversation, handle._draft) &&
+      identical(_readApiServiceOrNull(ref), handle._openWebUiApi);
+}
+
+/// Removes the optimistic rows of a send that never committed, for a caller
+/// that keeps the content to send again. Marking the assistant failed instead
+/// would leave a turn on screen that the retry then sends a second time.
+void discardUncommittedChatSend(
+  dynamic ref,
+  ChatSendPlaceholderHandle? handle,
+) {
+  if (handle == null) return;
+  final active = ref.read(activeConversationProvider) as Conversation?;
+  handle._followOpenWebUiRemap(
+    ref.read(activeConversationInPlaceRemapProvider),
+    active,
+  );
+  if (!handle._owns(ref, active)) return;
+  final notifier =
+      ref.read(chatMessagesProvider.notifier) as ChatMessagesNotifier;
+  notifier.removeMessageById(handle.assistantMessageId);
+  final userMessageId = handle.userMessageId;
+  if (userMessageId != null) notifier.removeMessageById(userMessageId);
+}
+
+@visibleForTesting
+ChatSendPlaceholderHandle chatSendPlaceholderHandleForTest({
+  required dynamic ref,
+  required String assistantMessageId,
+  String? userMessageId,
+  required Conversation? owner,
+  bool storing = false,
+}) => ChatSendPlaceholderHandle._(
+  userMessageId: userMessageId,
+  assistantMessageId: assistantMessageId,
+  mutationOwner: captureChatMutationOwner(ref, owner),
+).._storing = storing;
+
+/// Whether the message of [handle] is over by a Stop, before its request went out:
+/// its chat, [owner]'s, was left since, or another message was sent from the same empty
+/// draft. That one makes the chat then, which it would take for another's otherwise,
+/// or has made it.
+bool _endsStopped(
+  dynamic ref,
+  ChatSendPlaceholderHandle handle,
+  ChatMutationOwnerToken owner,
+) {
+  if (handle._sending?.stopped != true) return false;
+  final isLast =
+      (ref.read(chatMessagesProvider) as List<ChatMessage>).lastOrNull?.id ==
+      handle.assistantMessageId;
+  if (chatMutationTokenStillActive(ref, owner) &&
+      (isLast || ref.read(activeConversationProvider) != null)) {
+    return false;
+  }
+  handle
+    ..failure ??= ChatCompletionStopped(RequestOptions())
+    .._endSending();
+  return true;
+}
+
+/// [turn], for the chat that is made for it, as the page shows it by now: an answer
+/// that was stopped before there was a chat would run again in it.
+List<ChatMessage> _asShown(dynamic ref, List<ChatMessage> turn) {
+  final shown = {
+    for (final message in ref.read(chatMessagesProvider) as List<ChatMessage>)
+      message.id: message,
+  };
+  return [for (final message in turn) shown[message.id] ?? message];
 }

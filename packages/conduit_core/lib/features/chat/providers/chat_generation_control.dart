@@ -170,6 +170,7 @@ Future<void> Function() _regenerateLastMessage(Ref ref) {
           notifier.updateLastMessageWithFunction(
             (_) => lastAssistantMessage!.copyWith(isStreaming: false),
           );
+          keepHermesChatAsShown(ref);
         }
       }
     });
@@ -311,6 +312,40 @@ Future<void> _stopRequestTasksQuietly(
   }
 }
 
+/// The answers that were stopped and still run here: what arrived of them is
+/// shown at once.
+final stoppedAnswersProvider =
+    NotifierProvider<StoppedAnswers, Set<String>>(StoppedAnswers.new);
+
+class StoppedAnswers extends Notifier<Set<String>> {
+  ProviderSubscription<List<ChatMessage>>? _ends;
+
+  @override
+  Set<String> build() {
+    ref.onDispose(() {
+      _ends?.close();
+      _ends = null;
+    });
+    return const {};
+  }
+
+  void add(Set<String> ids) {
+    state = {...state, ...ids};
+    // Not by [ref], whose own stay silent while no row looks.
+    _ends ??= ref.container.listen(chatMessagesProvider, (_, messages) {
+      final running = {
+        for (final message in messages)
+          if (message.isStreaming && state.contains(message.id)) message.id,
+      };
+      if (running.length < state.length) state = running;
+      if (running.isEmpty) {
+        _ends?.close();
+        _ends = null;
+      }
+    });
+  }
+}
+
 // Stop generation provider
 final stopGenerationProvider = Provider<void Function()>(_stopGenerationAction);
 
@@ -382,7 +417,7 @@ Future<T> _byOutboxNow<T>(
 }) async {
   final db = _readAppDatabaseOrNull(ref);
   final chat = ref.read(activeConversationProvider);
-  if (db == null || chat == null || !conversationUsesOpenWebUiStorage(chat)) {
+  if (db == null || chat == null || !isKeptInOpenWebUi(chat)) {
     return act(const {});
   }
   final owner = captureChatMutationOwner(ref, chat);
@@ -573,6 +608,7 @@ Future<bool> _stopAnswers(
     ].every((ok) => ok);
   }
 
+  Future<bool>? sessionTurnStopped;
   var stoppedClientOwnedRun = false;
   var stoppedOpenWebUiRun = false;
   var hadStreamingAssistant = false;
@@ -623,6 +659,7 @@ Future<bool> _stopAnswers(
       ...notifier._answersThisAccountRuns(inMessage: answer.id),
     ],
   };
+  ref.read(stoppedAnswersProvider.notifier).add(stoppedIds);
   // Another person's goes on, and can still be read.
   ref.read(finishedAnswerReadersProvider).answersStopped({
     for (final answer in stopping)
@@ -700,12 +737,13 @@ Future<bool> _stopAnswers(
                 persistTurn: false,
               );
         }
-      } else if (last.metadata?['transport'] == kHermesTransport) {
+      } else if (last.metadata?['transport'] == kHermesTransport ||
+          isRestoredHermesDesktopRunningMessage(last)) {
         stoppedClientOwnedRun = true;
         // The registry owns the service/origin that created this run.
         final Conversation? active = ref.read(activeConversationProvider);
         final registry = ref.read(hermesRunRegistryProvider);
-        final stop = active == null
+        Future<void>? stopRun() => active == null
             ? registry.cancelMessage(last.id)
             : registry.cancel(
                 hermesRunKeyForConversation(
@@ -714,9 +752,38 @@ Future<bool> _stopAnswers(
                   assistantMessageId: last.id,
                 ),
               );
+        // One that something else began is only followed here, by a run or by its
+        // session. It is over once Hermes says so, and goes on where that refuses.
+        final follows = ref
+            .read(followedHermesAnswersProvider)
+            .containsKey(last.id);
+        final stop = follows ? null : stopRun();
         ownRunStopped = stop?.then((_) => true);
         _observeDetachedCancellation(stop, scope: 'hermes/cancel');
-        if (stop == null) {
+        final session = stop == null
+            ? _stopHermesSessionTurn(ref, active, last)
+            : null;
+        if (session != null) {
+          sessionTurnStopped = session.then((stopped) {
+            if (stopped && ref.mounted) {
+              // Its run settles the answer itself, with the words it has.
+              if (stopRun() case final run?) {
+                _observeDetachedCancellation(run, scope: 'hermes/cancel');
+                return stopped;
+              }
+              ref
+                  .read(chatMessagesProvider.notifier)
+                  .finishStreamingMessage(
+                    last.id,
+                    ownerConversationId: chatMutationOwnerScopeForConversation(
+                      active!,
+                    ),
+                    requireConversationOwner: true,
+                  );
+            }
+            return stopped;
+          });
+        } else if (stop == null) {
           // A restored placeholder may outlive its registry generation (for
           // example after process death or a provenance/key migration). It
           // still belongs to the client transport, so settle only this exact
@@ -835,10 +902,15 @@ Future<bool> _stopAnswers(
   // completion task or requestCompletion outbox operation. Do not send a
   // broad server-side stop (or delete a queued completion) for an unrelated
   // OpenWebUI generation that happens to share the transcript.
+  if (sessionTurnStopped != null) return sessionTurnStopped;
   if (stoppedClientOwnedRun) {
     if (named == null || ownRunStopped == null) {
       ownRunStopped?.ignore();
-      return Future<bool>.value(true);
+      final hermes = notifier._hermesStopStored;
+      // Read again before it is stored, the answer would be going on.
+      return hermes != null && stoppedIds.contains(hermes.answer)
+          ? hermes.stored.then((_) => true)
+          : Future<bool>.value(true);
     }
     return ownRunStopped.catchError((Object _) => false);
   }

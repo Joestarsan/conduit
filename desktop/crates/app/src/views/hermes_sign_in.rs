@@ -18,7 +18,7 @@ use crate::shell::sso::attempt::{Attempt, InCharge};
 use crate::shell::sso::{self, DashboardOutcome};
 use crate::stores::Stores;
 use crate::stores::chat::ChatStore;
-use crate::stores::hermes_admin::{HermesAdminEvent, HermesAdminStore, Loaded};
+use crate::stores::hermes_admin::{HermesAdminEvent, HermesAdminStore, Loaded, follow};
 use crate::stores::navigation::Area;
 use crate::stores::rpc::Rpc;
 use crate::stores::toasts::Retry;
@@ -106,6 +106,7 @@ fn dashboard_ended(outcome: DashboardOutcome, cx: &App) -> Result<(), Refused> {
         DashboardOutcome::Cancelled => None,
         DashboardOutcome::TimedOut => Some(l.desktop_hermes_dashboard_timed_out()),
         DashboardOutcome::ServersUnread => Some(l.desktop_embed_servers_unread()),
+        DashboardOutcome::Blocked(host) => Some(l.desktop_sign_in_page_blocked(&host)),
         DashboardOutcome::Failed(e) => {
             log::info!("hermes dashboard: {e}");
             Some(l.desktop_hermes_dashboard_failed())
@@ -151,7 +152,7 @@ pub fn again(stores: &Stores, card: Option<Card>, cx: &mut App) {
     let (Some(way), Some(id)) = (way(admin), admin.active().map(|c| c.id.clone())) else {
         return crate::open_settings(Some(crate::views::settings::Tab::Hermes), cx);
     };
-    let connection = admin.connection();
+    let (connection, opened) = (admin.connection(), admin.opened());
     let rpc = stores.connection.read(cx).rpc();
     let attempt = Attempt::default();
     if way == Auth::Dashboard {
@@ -195,9 +196,7 @@ pub fn again(stores: &Stores, card: Option<Card>, cx: &mut App) {
                         card.send_again(cx);
                     }
                 }
-                Err(Some(why)) => stores
-                    .toasts
-                    .update(cx, |t, cx| t.show(NoticeLevel::Error, why, cx)),
+                Err(Some(why)) => follow::tell(&stores, &opened, NoticeLevel::Error, why, cx),
                 Err(None) => {}
             }
         });
@@ -309,7 +308,7 @@ pub fn signed_in_again(stores: &Stores, cx: &mut App) {
         a.refresh_connections(cx);
         cx.emit(HermesAdminEvent::SignedIn);
     });
-    stores.look_at_hermes(cx);
+    stores.read_hermes_again(cx);
     stores
         .hermes_rooms
         .update(cx, |h, cx| h.read_failed_room_again(cx));

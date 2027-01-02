@@ -5,14 +5,21 @@ import 'dart:typed_data';
 
 import 'package:checks/checks.dart';
 import 'package:conduit_core/database/app_database.dart';
+import 'package:conduit_core/database/local_conversation_loader.dart'
+    show readStoredConversation;
 import 'package:conduit_core/database/database_provider.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
 import 'package:conduit_core/features/chat/providers/chat_providers.dart';
+import 'package:conduit_core/features/chat/voice_mode/chat_voice_send.dart';
 import 'package:conduit_core/features/librechat/models/librechat_server.dart';
 import 'package:conduit_core/features/librechat/providers/librechat_model_providers.dart';
 import 'package:conduit_core/features/librechat/providers/librechat_providers.dart';
 import 'package:conduit_core/features/librechat/providers/librechat_server_routing.dart';
+import 'package:conduit_core/features/librechat/providers/librechat_sync_providers.dart'
+    show libreChatSyncEngineProvider;
 import 'package:conduit_core/features/librechat/services/librechat_auth_service.dart';
+import 'package:conduit_core/features/librechat/services/librechat_errors.dart'
+    show LibreChatApiException;
 import 'package:conduit_core/features/tailscale/models/tailscale_models.dart';
 import 'package:conduit_core/models/chat_message.dart';
 import 'package:conduit_core/models/conversation.dart';
@@ -28,6 +35,7 @@ import 'package:conduit_core/services/connectivity_service.dart';
 import 'package:conduit_core/testing.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:riverpod/riverpod.dart';
 import 'package:test/test.dart';
 
@@ -69,6 +77,12 @@ void main() {
   late bool lostAtStream;
   late bool warned;
 
+  /// What a turn waited between two tries.
+  late List<int> waits;
+
+  /// Whether it takes as long, for a test on fake time.
+  late bool realWaits;
+
   setUpAll(() {
     warned = driftRuntimeOptions.dontWarnAboutMultipleDatabases;
     driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
@@ -85,6 +99,8 @@ void main() {
     stopWait = Duration.zero;
     resumeState = {};
     lostAtStream = false;
+    waits = [];
+    realWaits = false;
     streams = [];
     following = Completer<void>();
     screen = StreamController<bool>();
@@ -154,9 +170,10 @@ void main() {
         reviewerModeProvider.overrideWithValue(false),
         socketServiceProvider.overrideWithValue(null),
         apiServiceProvider.overrideWithValue(null),
-        libreChatTurnSleepProvider.overrideWithValue(
-          (_) => Future<void>.delayed(Duration.zero),
-        ),
+        libreChatTurnSleepProvider.overrideWithValue((wait) {
+          waits.add(wait.inSeconds);
+          return Future<void>.delayed(realWaits ? wait : Duration.zero);
+        }),
         libreChatStopFallbackProvider.overrideWith((_) => stopWait),
         chatWakelockToggleProvider.overrideWithValue(({
           required bool enable,
@@ -189,6 +206,127 @@ void main() {
     final catalog = await container.read(libreChatModelCatalogProvider.future);
     container.read(selectedModelProvider.notifier).set(catalog.single);
   });
+
+  for (final (moment, status) in [
+    ('the server puts its start off', 503),
+    ('the server refuses it', 403),
+    ('the server doesn\'t answer', null),
+  ]) {
+    test('a message that is stopped as $moment goes out no more, and stands in the '
+        'chat to be sent again', () async {
+      stopWait = status == null ? Duration.zero : const Duration(seconds: 8);
+      fake
+        ..addConversation(
+          'c1',
+          messageList: [
+            {
+              'messageId': 'u1',
+              'parentMessageId': '00000000-0000-0000-0000-000000000000',
+              'isCreatedByUser': true,
+              'text': 'Which bird?',
+              'createdAt': '2026-10-18T10:00:00.000Z',
+            },
+            {
+              'messageId': 'a1',
+              'parentMessageId': 'u1',
+              'isCreatedByUser': false,
+              'text': 'A heron.',
+              'createdAt': '2026-10-18T10:00:01.000Z',
+            },
+          ],
+        )
+        ..on('GET', '/api/agents/chat/status/c1', (_, _) => _json({'active': false}));
+      final open = container.read(activeConversationProvider.notifier);
+      open.set(await container.read(loadConversationProvider('c1').future));
+      await pumpEventQueue();
+      var starts = 0;
+      fake.on('POST', '/api/agents/chat/([^/]+)', (request, match) {
+        // The Stop asks there, too.
+        if (match.group(1) == 'abort') return _json({'success': false}, 404);
+        starts++;
+        container.read(stopGenerationProvider)();
+        return status == null
+            ? Completer<FakeLibreChatResponse>().future
+            : _json({'message': 'Not now.'}, status);
+      });
+      late ChatSendPlaceholderHandle sent;
+      await durableSend(
+        container,
+        'And its nest?',
+        null,
+        onAssistantPlaceholderCreated: (handle) => sent = handle,
+      );
+      await pumpEventQueue();
+      check(starts).equals(1);
+      // Nobody has it: its words are not let go of.
+      check((sent.accepted, sent.isInChat)).equals((false, true));
+      for (final again in [false, true]) {
+        if (again) {
+          open.set(await container.refresh(loadConversationProvider('c1').future));
+          await pumpEventQueue();
+        }
+        check([
+          for (final it in container.read(chatMessagesProvider))
+            (it.content, it.isStreaming, it.error),
+        ]).deepEquals([
+          ('Which bird?', false, null),
+          ('A heron.', false, null),
+          ('And its nest?', false, null),
+          ('', false, null),
+        ]);
+      }
+    });
+  }
+
+  for (final onItsWay in [true, false]) {
+    test('a message that the server puts off is over at the press of Stop, '
+        '${onItsWay ? 'pressed before its answer' : 'in the wait before it is tried again'}',
+        () {
+      stopWait = const Duration(seconds: 8);
+      realWaits = true;
+      fakeAsync((async) {
+        final said = <bool?>[];
+        void stop() => unawaited(
+          // As a call's cancel, which is told what came of it.
+          container
+              .read(stopOneAnswerProvider)(
+                container.read(chatMessagesProvider).last.id,
+              )
+              .then(said.add),
+        );
+        var starts = 0;
+        fake.on('POST', '/api/agents/chat/([^/]+)', (request, match) {
+          starts++;
+          if (onItsWay) stop();
+          return FakeLibreChatResponse(
+            503,
+            body: jsonEncode({'code': 'SERVER_NOT_READY'}),
+            headers: {'retry-after': '20'},
+          );
+        });
+        var over = false;
+        sendMessageWithContainer(
+          container,
+          'Herons?',
+          null,
+        ).then((_) => over = true).ignore();
+        async.elapse(const Duration(seconds: 1));
+        if (!onItsWay) {
+          check(waits).deepEquals([20]);
+          check(over).isFalse();
+          stop();
+          async.elapse(Duration.zero);
+        }
+        check(over).isTrue();
+        // The server never had it, so nobody writes it.
+        check(said).deepEquals([true]);
+        check(container.read(chatMessagesProvider).last.isStreaming).isFalse();
+        check(waits).length.equals(onItsWay ? 0 : 1);
+        async.elapse(const Duration(hours: 1));
+        check(starts).equals(1);
+      });
+    });
+  }
 
   /// What the screen is told next: to stay awake, or that it may sleep.
   Future<bool> told() async {
@@ -385,6 +523,64 @@ void main() {
     check(running()).isFalse();
   });
 
+  for (final named in [false, true]) {
+    test("Stop in a call ends its answer ${named ? 'under the id the server gave it' : 'before the server has named it'}",
+        () async {
+      var aborts = 0;
+      fake.on('POST', '/api/agents/chat/abort', (request, match) {
+        aborts++;
+        return _json({'success': true});
+      });
+      ChatSendPlaceholderHandle? sent;
+      await container.read(chatVoiceSendProvider)(
+        container,
+        'Herons?',
+        isVoiceMode: true,
+        onAssistantPlaceholderCreated: (it) => sent = it,
+      );
+      await following.future;
+      for (final event in [
+        if (named) ...[
+          {
+            'event': 'on_run_step',
+            'data': {
+              'id': 'step-1',
+              'runId': 'server-answer',
+              'index': 0,
+              'type': 'message_creation',
+              'stepDetails': {
+                'type': 'message_creation',
+                'message_creation': {'message_id': 'm1'},
+              },
+            },
+          },
+          {
+            'event': 'on_message_delta',
+            'data': {
+              'id': 'step-1',
+              'delta': {
+                'content': [
+                  {'type': 'text', 'text': 'A heron is'},
+                ],
+              },
+            },
+          },
+        ],
+      ]) {
+        streams.last.add(utf8.encode('data: ${jsonEncode(event)}\n\n'));
+      }
+      await pumpEventQueue(times: 200);
+      final answer = container.read(chatMessagesProvider).last;
+      check(answer.isStreaming).isTrue();
+      check(answer.id == sent!.assistantMessageId).equals(!named);
+
+      endCallAnswer(container, sent);
+      await pumpEventQueue(times: 200);
+      check(container.read(chatMessagesProvider).last.isStreaming).isFalse();
+      check(aborts).equals(1);
+    });
+  }
+
   test('stopping the replies on some accounts leaves one on another account '
       'running', () async {
     await sendMessageWithContainer(container, 'Hi', null);
@@ -416,6 +612,124 @@ void main() {
     unawaited(screen.close());
     check(await told()).isFalse();
     check(await awake.moveNext()).isFalse();
+  });
+
+  for (final back in [true, false]) {
+    test('a new chat that can\'t be read after its reply is asked for again, '
+        '${back ? 'and kept on this device once it can' : 'but not without end'}',
+        () async {
+      await sendMessageWithContainer(container, 'Hi', null);
+      await following.future;
+      fake.addConversation(
+        'c1',
+        messageList: [
+          {
+            'messageId': 'a1',
+            'parentMessageId': '00000000-0000-0000-0000-000000000000',
+            'isCreatedByUser': false,
+            'text': 'Hello.',
+            'createdAt': '2026-10-18T10:00:01.000Z',
+          },
+        ],
+      );
+      var down = true;
+      fake.on('GET', '/api/messages/c1', (request, match) =>
+          down
+              ? _json({}, 500)
+              : FakeLibreChatResponse.json(fake.messages['c1']));
+      final run = container
+          .read(libreChatRunRegistryProvider)
+          .forConversation('c1')!;
+      streams.last.add(
+        utf8.encode(
+          'data: ${jsonEncode({
+            'final': true,
+            'conversation': {'conversationId': 'c1'},
+            'responseMessage': {'messageId': 'a1', 'text': 'Hello.'},
+          })}\n\n',
+        ),
+      );
+      if (back) {
+        await run.done;
+        for (var i = 0; i < 400 && waits.length < 2; i++) {
+          await pumpEventQueue(times: 1);
+        }
+        down = false;
+      }
+      await pumpEventQueue(times: 400);
+
+      check(waits).deepEquals(back ? [1, 2] : [1, 2, 4, 8]);
+      final kept = await readStoredConversation(container, 'c1');
+      check([
+        for (final message in kept?.messages ?? const <ChatMessage>[])
+          message.content,
+      ]).deepEquals([if (back) 'Hello.']);
+    });
+  }
+
+  test('a chat whose account is left while it is read after its reply is not '
+      'asked for again', () async {
+    await sendMessageWithContainer(container, 'Hi', null);
+    await following.future;
+    final held = Completer<void>();
+    final asked = Completer<void>();
+    fake.on('GET', '/api/messages/c1', (request, match) async {
+      if (!asked.isCompleted) asked.complete();
+      await held.future;
+      return _json({}, 500);
+    });
+    fake.addConversation('c1', messageList: const []);
+    final run = container
+        .read(libreChatRunRegistryProvider)
+        .forConversation('c1')!;
+    streams.last.add(
+      utf8.encode(
+        'data: ${jsonEncode({
+          'final': true,
+          'conversation': {'conversationId': 'c1'},
+          'responseMessage': {'messageId': 'a1', 'text': 'Hello.'},
+        })}\n\n',
+      ),
+    );
+    await run.done;
+    await asked.future;
+    container.invalidate(libreChatSyncEngineProvider);
+    await pumpEventQueue();
+    held.complete();
+    await pumpEventQueue(times: 200);
+    check(waits).isEmpty();
+  });
+
+  test('a chat whose next message the server refuses is not asked for again '
+      'where it can\'t be read', () async {
+    fake
+      ..addConversation(
+        'c1',
+        messageList: [
+          {
+            'messageId': 'a1',
+            'parentMessageId': '00000000-0000-0000-0000-000000000000',
+            'isCreatedByUser': false,
+            'text': 'Hello.',
+            'createdAt': '2026-10-18T10:00:01.000Z',
+          },
+        ],
+      )
+      ..on('GET', '/api/agents/chat/status/c1', (request, match) =>
+          _json({'active': false}));
+    container
+        .read(activeConversationProvider.notifier)
+        .set(await container.read(loadConversationProvider('c1').future));
+    await pumpEventQueue();
+    fake
+      ..on('POST', '/api/agents/chat/([^/]+)', (request, match) =>
+          _json({'message': 'You have hit your message limit.'}, 403))
+      ..on('GET', '/api/messages/c1', (request, match) => _json({}, 500));
+    await check(
+      sendMessageWithContainer(container, 'And now?', null),
+    ).throws<LibreChatApiException>();
+    await pumpEventQueue(times: 200);
+    check(waits).isEmpty();
   });
 
   /// Opens a chat whose reply still runs, and loses its server before the
@@ -483,6 +797,8 @@ void main() {
     await openThenOffline(saved: 'Partial');
     check(shown()).deepEquals(['u1', 'a1']);
     check(running()).isTrue();
+    final notifier = container.read(chatMessagesProvider.notifier);
+    check(notifier.wasAskedHere('a1')).isFalse();
 
     container.read(stopGenerationProvider)();
     final run = container.read(libreChatRunRegistryProvider);

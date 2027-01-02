@@ -7,13 +7,19 @@ import 'package:conduit_core/features/hermes/models/hermes_room.dart';
 import 'package:conduit_core/features/hermes/models/hermes_room_log.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_list_reads.dart'
     show doNotRetryHermesListRead;
+import 'package:conduit_core/features/hermes/providers/hermes_gone_drafts.dart'
+    show hermesDraftOwnerProvider;
 import 'package:conduit_core/features/hermes/providers/hermes_list_rows.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_providers.dart';
+import 'package:conduit_core/features/hermes/providers/hermes_room_names.dart';
+import 'package:conduit_core/features/hermes/providers/hermes_room_drafts.dart';
+import 'package:conduit_core/features/hermes/providers/hermes_room_sends.dart';
 import 'package:conduit_core/features/hermes/services/hermes_desktop_api_service.dart';
 import 'package:conduit_core/features/hermes/services/hermes_desktop_transport.dart';
-import 'package:conduit_core/features/hermes/services/hermes_room_projection.dart';
 import 'package:conduit_core/persistence/persistence_keys.dart';
 import 'package:conduit_core/persistence/preferences_store.dart';
+import 'package:conduit_core/providers/refused_drafts.dart';
+import 'package:conduit_core/providers/unanswered_changes.dart';
 
 /// The most events a room keeps on screen; older ones drop off the top.
 const int kMaxHermesRoomEventsShown = 2000;
@@ -57,7 +63,7 @@ class HermesShowRoomsNotifier extends Notifier<bool> {
   Future<void> set(bool value) async {
     state = value;
     try {
-      await PreferencesStore.put(PreferenceKeys.hermesShowRooms, value);
+      await PreferencesStore.putOrKeep(PreferenceKeys.hermesShowRooms, value);
     } catch (_) {
       if (ref.mounted) state = build();
       rethrow;
@@ -93,12 +99,44 @@ final hermesRoomsProvider = FutureProvider<List<HermesRoom>>((ref) async {
   final service = ref.watch(hermesApiServiceProvider);
   if (service is! HermesDesktopApiService) return const [];
   ref.watch(hermesDesktopContractProvider);
-  final rooms = await service.listRooms();
+  final rooms = await readHermesRooms(ref, service);
   return hermesReadFrom(service, [
     for (final room in rooms)
       if (!room.disbanded) room,
   ]);
 }, retry: doNotRetryHermesListRead);
+
+/// The rooms disbanded here, by id: gone from the list with the press, whatever a
+/// read says meanwhile.
+final hermesRoomsLeavingProvider =
+    NotifierProvider<HermesRoomsLeaving, Set<String>>(HermesRoomsLeaving.new);
+
+class HermesRoomsLeaving extends Notifier<Set<String>> {
+  @override
+  Set<String> build() {
+    ref.watch(hermesApiServiceProvider);
+    return const {};
+  }
+
+  /// Ends room [roomId] of the connection in use for good. Refused, it is in the
+  /// list again, and this throws.
+  Future<void> disband(String roomId) async {
+    final service = ref.read(hermesApiServiceProvider);
+    if (service is! HermesDesktopApiService) {
+      throw StateError('Group Chats need a Desktop Gateway.');
+    }
+    bool still() =>
+        ref.mounted && identical(service, ref.read(hermesApiServiceProvider));
+    state = {...state, roomId};
+    try {
+      await service.disbandRoom(roomId);
+    } catch (_) {
+      if (still()) state = {...state}..remove(roomId);
+      rethrow;
+    }
+    if (still()) ref.invalidate(hermesRoomsProvider);
+  }
+}
 
 /// An open room: what Hermes last reported, and its log so far.
 class HermesRoomView {
@@ -108,8 +146,8 @@ class HermesRoomView {
     this.loaded = false,
     this.readError,
     this.gone = false,
-    this.sending = false,
-    this.unsentText,
+    this.unsent = const [],
+    this.unsaved,
   });
 
   final HermesRoomState? snapshot;
@@ -123,11 +161,13 @@ class HermesRoomView {
 
   /// The room is no longer on the gateway (disbanded, or not this user's).
   final bool gone;
-  final bool sending;
 
-  /// A message Hermes may or may not have; sending the same words again
-  /// sends this same message, which Hermes posts at most once.
-  final String? unsentText;
+  /// The messages written here that [events] doesn't show yet.
+  final List<HermesRoomUnsent> unsent;
+
+  /// What was typed for its [context] last and refused, and why. [context] is without
+  /// it again.
+  final ({HermesRoomContext context, Object error})? unsaved;
 
   HermesRoom? get room => snapshot?.room;
   HermesRoomContext? get context => snapshot?.context;
@@ -147,22 +187,30 @@ class HermesRoomView {
     bool? loaded,
     Object? readError = _keep,
     bool? gone,
-    bool? sending,
-    Object? unsentText = _keep,
+    List<HermesRoomUnsent>? unsent,
+    ({HermesRoomContext context, Object error})? Function()? unsaved,
   }) => HermesRoomView(
     snapshot: snapshot ?? this.snapshot,
     events: events ?? this.events,
     loaded: loaded ?? this.loaded,
     readError: identical(readError, _keep) ? this.readError : readError,
     gone: gone ?? this.gone,
-    sending: sending ?? this.sending,
-    unsentText: identical(unsentText, _keep)
-        ? this.unsentText
-        : unsentText as String?,
+    unsent: unsent ?? this.unsent,
+    unsaved: unsaved == null ? this.unsaved : unsaved(),
   );
 }
 
 const Object _keep = Object();
+
+typedef _RefusedContexts =
+    RefusedDrafts<String, ({HermesRoomContext context, Object error})>;
+
+/// By room, for as long as the connection is in use: the room may have been left
+/// before its save is answered, and opened again.
+final _refusedContextsProvider = Provider<_RefusedContexts>((ref) {
+  ref.watch(hermesApiServiceProvider);
+  return RefusedDrafts(onKept: ref.notifyListeners);
+});
 
 /// Reads one room and acts in it. The room's page polls [refresh] while it
 /// is on screen.
@@ -172,10 +220,19 @@ class HermesRoomController extends Notifier<HermesRoomView> {
   final String roomId;
 
   HermesDesktopApiService? _service;
+
+  /// The room as it was read or saved last.
+  HermesRoomState? _said;
+
+  /// What it is for and who answers, as saved here and not answered yet.
+  var _contexts = UnansweredChanges<HermesRoomContext>();
+
+  /// What was typed of that and refused ([HermesRoomView.unsaved]).
+  late _RefusedContexts _refused;
   Future<void>? _refreshing;
   int? _epoch;
   int _seq = 0;
-  HermesRoomSend? _unsent;
+  late HermesRoomPlace _place;
   String? _stopId;
   DateTime? _listRefreshedAt;
 
@@ -183,16 +240,48 @@ class HermesRoomController extends Notifier<HermesRoomView> {
   HermesRoomView build() {
     final service = ref.watch(hermesApiServiceProvider);
     _service = service is HermesDesktopApiService ? service : null;
+    _said = null;
+    _contexts = UnansweredChanges();
+    _refused = ref.read(_refusedContextsProvider);
+    ref.listen(_refusedContextsProvider, (_, refused) {
+      // One saved from here comes with what the room shows again.
+      if (_contexts.isWaiting) return;
+      state = state.copyWith(unsaved: () => refused[roomId]);
+    });
     _refreshing = null;
     _epoch = null;
     _seq = 0;
     _stopId = null;
     _listRefreshedAt = null;
-    // A message Hermes may have keeps its id across a connection switch:
-    // the composer keeps its words, and sending them again on the way back
-    // must not post them twice.
-    return HermesRoomView(unsentText: _unsent?.text);
+    final place = _place = (
+      owner: ref.watch(hermesDraftOwnerProvider) ?? '',
+      roomId: roomId,
+    );
+    ref.listen(
+      hermesRoomSendsProvider.select((sends) => sends[place]),
+      (_, unsent) => state = state.copyWith(unsent: unsent ?? const []),
+    );
+    ref.listen(hermesRoomNamesProvider, (_, _) {
+      if (_said case final said?) {
+        state = state.copyWith(snapshot: _named(said));
+      }
+    });
+    unawaited(_sends.open(place));
+    return HermesRoomView(
+      unsent: _sends.of(place),
+      unsaved: _refused[roomId],
+    );
   }
+
+  HermesRoomState _named(HermesRoomState said) => HermesRoomState(
+    room: hermesRoomNamed(said.room, ref.read(hermesRoomNamesProvider)),
+    context: _contexts.shown ?? said.context,
+    driver: said.driver,
+  );
+
+  HermesRoomNames get _names => ref.read(hermesRoomNamesProvider.notifier);
+
+  HermesRoomSends get _sends => ref.read(hermesRoomSendsProvider.notifier);
 
   HermesDesktopApiService get _api =>
       _service ?? (throw StateError('Group Chats need a Desktop Gateway.'));
@@ -212,7 +301,13 @@ class HermesRoomController extends Notifier<HermesRoomView> {
       return;
     }
     try {
-      final snapshot = await service.roomState(roomId);
+      // Theirs is a place in the log, and the log tells which of them arrived.
+      await _sends.open(_place);
+      if (!_current(service)) return;
+      final snapshot = await _names.reading(
+        () => service.roomState(roomId),
+        (snapshot) => [snapshot.room],
+      );
       if (!_current(service)) return;
       final room = snapshot.room;
       final latest = room.latestSeq;
@@ -239,18 +334,11 @@ class HermesRoomController extends Notifier<HermesRoomView> {
       }
       _epoch = room.authorityEpoch;
       _seq = merged.isEmpty ? since : merged.last.seq;
-      // A message whose answer was unclear is settled once the log shows
-      // it: the next words start a message of their own. Words edited since
-      // then were refused, never posted: they stay, as a new message.
-      final unsent = _unsent;
-      final posted = unsent == null || state.sending
-          ? null
-          : _postedText(unsent, merged);
-      if (posted != null) {
-        _unsent = posted == unsent!.text ? null : unsent.asNewMessage();
-      }
+      _sends.logged(_place, merged);
+      _said = snapshot;
+      if (snapshot.context case final context?) _contexts.read(context);
       state = state.copyWith(
-        snapshot: snapshot,
+        snapshot: _named(snapshot),
         // An unchanged log keeps its identity, so nothing re-projects it.
         events: identical(merged, state.events)
             ? state.events
@@ -258,7 +346,6 @@ class HermesRoomController extends Notifier<HermesRoomView> {
         loaded: true,
         readError: null,
         gone: room.disbanded,
-        unsentText: state.sending ? state.unsentText : _unsent?.text,
       );
       _refreshListIfStale(room);
     } catch (error) {
@@ -294,62 +381,29 @@ class HermesRoomController extends Notifier<HermesRoomView> {
   /// after a disband from another app.
   Future<bool> _roomGone(HermesDesktopApiService service) async {
     try {
-      final rooms = await service.listRooms();
+      final rooms = await readHermesRooms(ref, service);
       return rooms.every((room) => room.id != roomId);
     } catch (_) {
       return false;
     }
   }
 
-  /// The words the log shows under [send]'s id; null before Hermes posted
-  /// anything under it.
-  static String? _postedText(
-    HermesRoomSend send,
-    List<HermesRoomEvent> events,
-  ) {
-    final id = send.logEventId;
-    for (final event in events.reversed) {
-      if (event.eventId == id) return event.text;
-    }
-    return null;
-  }
+  /// Sends [text], which stands in the room from now on. It throws when Hermes
+  /// doesn't have it: it stands there as not sent then.
+  Future<void> send(String text) => _reading(
+    _sends.send(_place, text, service: _api, after: state.room == null ? null : _seq),
+  );
 
-  /// Posts [text]. Words Hermes refused before posting anything come back
-  /// for editing. After an unclear answer the message is kept until the
-  /// log shows it, and whatever is sent next goes under the same id, so
-  /// Hermes posts at most one of them.
-  Future<void> send(String text) async {
-    final unsent = _unsent;
-    final send = unsent == null
-        ? HermesRoomSend(text: text)
-        : unsent.text == text
-        ? unsent
-        : unsent.withText(text);
-    _unsent = send;
-    state = state.copyWith(sending: true, unsentText: text);
-    try {
-      await _api.sendRoomMessage(roomId, send);
-      if (identical(_unsent, send)) _unsent = null;
-    } catch (error) {
-      final posted = _postedText(send, state.events);
-      if (identical(_unsent, send)) {
-        if (posted != null) {
-          // Hermes has a message under the id; words other than it posted
-          // stay, as a new message.
-          _unsent = posted == send.text ? null : send.asNewMessage();
-        } else if (hermesRoomSendAdmittedNothing(error)) {
-          _unsent = null;
-        }
-      }
-      // The log already shows these very words: Hermes has them. Other
-      // words under the id are what it refused this send for.
-      if (posted != send.text) rethrow;
-    } finally {
-      if (ref.mounted) {
-        state = state.copyWith(sending: false, unsentText: _unsent?.text);
-      }
-    }
-    unawaited(refresh());
+  /// Sends the message [id] that wasn't sent once more.
+  Future<void> sendAgain(String id) =>
+      _reading(_sends.again(_place, id, service: _api));
+
+  /// Lets go of the message [id] that wasn't sent.
+  Future<void> dropUnsent(String id) => _sends.drop(_place, id);
+
+  Future<void> _reading(Future<void> sent) async {
+    await sent;
+    if (ref.mounted) unawaited(refresh());
   }
 
   /// Stops the room's work; how many tasks stopped. A stop whose answer
@@ -382,39 +436,60 @@ class HermesRoomController extends Notifier<HermesRoomView> {
 
   Future<void> rename(String name) async {
     final service = _api;
-    await service.renameRoom(roomId, name);
+    await _names.rename(
+      roomId,
+      name,
+      before: _said?.room.name,
+      service: service,
+    );
     if (!ref.mounted) return;
     ref.invalidate(hermesRoomsProvider);
     await _settleReads();
     if (_current(service)) await refresh();
   }
 
-  /// Saves [context]; returns what Hermes saved, or [context] when it did
-  /// not say. The room shows it even when the read after the save fails.
+  /// Saves [context], which the room shows at once; returns what Hermes saved, or
+  /// [context] when it did not say. The room shows it even when the read after the
+  /// save fails. Refused, it is as it was, [context] is [HermesRoomView.unsaved] unless
+  /// something newer was saved since, and this throws.
   Future<HermesRoomContext> saveContext(HermesRoomContext context) async {
     final service = _api;
-    final saved = await service.setRoomContext(roomId, context) ?? context;
-    if (!ref.mounted) return saved;
-    await _settleReads();
-    if (!_current(service)) return saved;
-    final snapshot = state.snapshot;
-    if (snapshot != null) {
-      state = state.copyWith(
-        snapshot: HermesRoomState(
-          room: snapshot.room,
-          context: saved,
-          driver: snapshot.driver,
-        ),
-      );
-    }
-    await refresh();
+    final contexts = _contexts;
+    final drafts = _refused;
+    final keep = drafts.ask(roomId);
+    final saved = await contexts.change(
+      over: (_) => context,
+      send: () async {
+        final HermesRoomContext saved;
+        try {
+          saved = await service.setRoomContext(roomId, context) ?? context;
+        } catch (error) {
+          keep((context: context, error: error));
+          rethrow;
+        }
+        // A read under way can be from before.
+        if (ref.mounted) await _settleReads();
+        return saved;
+      },
+      taken: (_, saved) => saved,
+      shows: () {
+        if (!_current(service)) return;
+        final said = _said;
+        state = state.copyWith(
+          snapshot: said == null ? null : _named(said),
+          unsaved: () => drafts[roomId],
+        );
+      },
+    );
+    if (_current(service)) await refresh();
     return saved;
   }
 
-  /// Ends the room for good.
+  /// Ends the room for good: gone at once ([HermesRoomsLeaving]).
   Future<void> disband() async {
-    await _api.disbandRoom(roomId);
-    ref.invalidate(hermesRoomsProvider);
+    final (place, drafts) = (_place, ref.read(hermesRoomDraftsProvider));
+    await ref.read(hermesRoomsLeavingProvider.notifier).disband(roomId);
+    drafts.type(place, '');
     if (ref.mounted) state = state.copyWith(gone: true);
   }
 }

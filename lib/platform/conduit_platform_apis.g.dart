@@ -200,8 +200,7 @@ enum PlatformNativeScreen {
 
 /// How a native screen ended.
 enum PlatformNativeScreenExit {
-  /// Not shown: this build or platform has no such screen, or another native
-  /// screen is up.
+  /// Not shown: no such screen here, or another native screen is up.
   unavailable,
   /// The person went back.
   closed,
@@ -271,8 +270,6 @@ enum PlatformNativeChatTemporaryAction {
   save,
 }
 
-/// What the native chat page shows of the app's open chat: what Flutter's
-/// top bar works out, and how the page looks.
 /// What Flutter's composer knows of the draft it names
 /// ([PlatformNativeChatPageState.draftChatId]).
 enum PlatformNativeChatDraftRead {
@@ -1917,8 +1914,7 @@ class PlatformNativeSheetItem {
   /// Draws the row in the accent color, as an action.
   bool? accent;
 
-  /// Draws the row as the sheet's profile summary: its large avatar beside
-  /// the row's own title and subtitle.
+  /// The sheet's profile summary: a large avatar beside title and subtitle.
   bool? usesProfileAvatar;
 
   String? filterAllLabel;
@@ -2522,6 +2518,7 @@ class PlatformNativeSheetDetail {
     this.discardCancelLabel,
     this.busy,
     this.announcement,
+    this.notice,
     this.edited,
     this.search,
     this.calendar,
@@ -2548,8 +2545,7 @@ class PlatformNativeSheetDetail {
 
   String? trailingActionSfSymbol;
 
-  /// With it, the bar button pushes this page, as a row leading to it
-  /// would, rather than sending [trailingActionId].
+  /// With it, the bar button pushes this page and sends no action.
   String? trailingActionDetailId;
 
   /// What the page asks before its unsaved changes are dropped, by Back,
@@ -2567,6 +2563,9 @@ class PlatformNativeSheetDetail {
 
   /// Read out by assistive technology as the page is described with it.
   String? announcement;
+
+  /// The row that says [announcement], shown over the page, not in its list.
+  PlatformNativeSheetItem? notice;
 
   /// Holds changes not yet saved, made on this page or on the pages it
   /// leads to: leaving asks the discard question.
@@ -2597,6 +2596,7 @@ class PlatformNativeSheetDetail {
       discardCancelLabel,
       busy,
       announcement,
+      notice,
       edited,
       search,
       calendar,
@@ -2626,9 +2626,10 @@ class PlatformNativeSheetDetail {
       discardCancelLabel: result[14] as String?,
       busy: result[15] as bool?,
       announcement: result[16] as String?,
-      edited: result[17] as bool?,
-      search: result[18] as PlatformNativeSheetSearch?,
-      calendar: result[19] as PlatformNativeSheetMonthCalendar?,
+      notice: result[17] as PlatformNativeSheetItem?,
+      edited: result[18] as bool?,
+      search: result[19] as PlatformNativeSheetSearch?,
+      calendar: result[20] as PlatformNativeSheetMonthCalendar?,
     );
   }
 
@@ -2641,7 +2642,7 @@ class PlatformNativeSheetDetail {
     if (identical(this, other)) {
       return true;
     }
-    return _deepEquals(id, other.id) && _deepEquals(title, other.title) && _deepEquals(subtitle, other.subtitle) && _deepEquals(items, other.items) && _deepEquals(sections, other.sections) && _deepEquals(confirmActionId, other.confirmActionId) && _deepEquals(confirmActionLabel, other.confirmActionLabel) && _deepEquals(maxHeightFraction, other.maxHeightFraction) && _deepEquals(trailingActionId, other.trailingActionId) && _deepEquals(trailingActionSfSymbol, other.trailingActionSfSymbol) && _deepEquals(trailingActionDetailId, other.trailingActionDetailId) && _deepEquals(discardTitle, other.discardTitle) && _deepEquals(discardMessage, other.discardMessage) && _deepEquals(discardConfirmLabel, other.discardConfirmLabel) && _deepEquals(discardCancelLabel, other.discardCancelLabel) && _deepEquals(busy, other.busy) && _deepEquals(announcement, other.announcement) && _deepEquals(edited, other.edited) && _deepEquals(search, other.search) && _deepEquals(calendar, other.calendar);
+    return _deepEquals(id, other.id) && _deepEquals(title, other.title) && _deepEquals(subtitle, other.subtitle) && _deepEquals(items, other.items) && _deepEquals(sections, other.sections) && _deepEquals(confirmActionId, other.confirmActionId) && _deepEquals(confirmActionLabel, other.confirmActionLabel) && _deepEquals(maxHeightFraction, other.maxHeightFraction) && _deepEquals(trailingActionId, other.trailingActionId) && _deepEquals(trailingActionSfSymbol, other.trailingActionSfSymbol) && _deepEquals(trailingActionDetailId, other.trailingActionDetailId) && _deepEquals(discardTitle, other.discardTitle) && _deepEquals(discardMessage, other.discardMessage) && _deepEquals(discardConfirmLabel, other.discardConfirmLabel) && _deepEquals(discardCancelLabel, other.discardCancelLabel) && _deepEquals(busy, other.busy) && _deepEquals(announcement, other.announcement) && _deepEquals(notice, other.notice) && _deepEquals(edited, other.edited) && _deepEquals(search, other.search) && _deepEquals(calendar, other.calendar);
   }
 
   @override
@@ -2650,7 +2651,7 @@ class PlatformNativeSheetDetail {
 
   @override
   String toString() {
-    return 'PlatformNativeSheetDetail(id: $id, title: $title, subtitle: $subtitle, items: $items, sections: $sections, confirmActionId: $confirmActionId, confirmActionLabel: $confirmActionLabel, maxHeightFraction: $maxHeightFraction, trailingActionId: $trailingActionId, trailingActionSfSymbol: $trailingActionSfSymbol, trailingActionDetailId: $trailingActionDetailId, discardTitle: $discardTitle, discardMessage: $discardMessage, discardConfirmLabel: $discardConfirmLabel, discardCancelLabel: $discardCancelLabel, busy: $busy, announcement: $announcement, edited: $edited, search: $search, calendar: $calendar)';
+    return 'PlatformNativeSheetDetail(id: $id, title: $title, subtitle: $subtitle, items: $items, sections: $sections, confirmActionId: $confirmActionId, confirmActionLabel: $confirmActionLabel, maxHeightFraction: $maxHeightFraction, trailingActionId: $trailingActionId, trailingActionSfSymbol: $trailingActionSfSymbol, trailingActionDetailId: $trailingActionDetailId, discardTitle: $discardTitle, discardMessage: $discardMessage, discardConfirmLabel: $discardConfirmLabel, discardCancelLabel: $discardCancelLabel, busy: $busy, announcement: $announcement, notice: $notice, edited: $edited, search: $search, calendar: $calendar)';
   }
 }
 
@@ -2795,8 +2796,7 @@ class PlatformNativeSheetSearch {
 
   String? placeholder;
 
-  /// The query the page's rows answer; the field keeps text being typed
-  /// unless this changes.
+  /// The query the page's rows answer; typing stays unless this changes.
   String value;
 
   List<Object?> _toList() {
@@ -3071,8 +3071,7 @@ class PlatformNativeSheetModelSelectorRequest {
 
   String customReasoningEffortHint;
 
-  /// The selected model's own settings (a coding agent's effort or service
-  /// tier), one row each.
+  /// The selected model's own settings (effort, service tier), a row each.
   List<PlatformNativeSheetModelControl> modelControls;
 
   /// What a control's row says while nothing is picked and it has no default.
@@ -5074,6 +5073,7 @@ class PlatformNativeChatTrayItem {
   }
 }
 
+/// What the native chat page shows of the app's open chat, and how it looks.
 class PlatformNativeChatPageState {
   PlatformNativeChatPageState({
     this.chatId,
@@ -5145,8 +5145,7 @@ class PlatformNativeChatPageState {
 
   bool temporaryActionEnabled;
 
-  /// The top bar offers Computer: the chosen terminal has a desktop or a
-  /// browser.
+  /// The top bar offers Computer: the terminal has a desktop or a browser.
   bool computer;
 
   /// The top bar offers New Chat: there is a chat or a message to leave.
@@ -7354,14 +7353,14 @@ class NativeDropdownHostApi {
     return pigeonVar_replyValue! as bool;
   }
 
-  Future<String?> showContextMenu(int requestId, PlatformDropdownRequest request, Uint8List previewPng) async {
+  Future<String?> showContextMenu(int id, PlatformDropdownRequest menu, Uint8List png) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.conduit.NativeDropdownHostApi.showContextMenu$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[requestId, request, previewPng]);
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[id, menu, png]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
 
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
@@ -7371,6 +7370,25 @@ class NativeDropdownHostApi {
     )
     ;
     return pigeonVar_replyValue as String?;
+  }
+
+  /// Answers as that menu starts to close, or with [gone] once it is gone.
+  Future<void> contextMenuCloses(int id, bool gone) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.conduit.NativeDropdownHostApi.contextMenuCloses$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[id, gone]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
   }
 
   Future<void> cancelContextMenu(int requestId) async {
@@ -7441,8 +7459,7 @@ class NativeScreenHostApi {
 
   final String pigeonVar_messageChannelSuffix;
 
-  /// Completes once the screen has gone, saying how, so Flutter acts after
-  /// it is off screen.
+  /// Completes once the screen is off, saying how: Flutter acts after that.
   Future<PlatformNativeScreenResult> present(PlatformNativeScreenRequest request) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.conduit.NativeScreenHostApi.present$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
@@ -8457,6 +8474,8 @@ abstract class NativeSheetFlutterApi {
 
   void onControlChanged(PlatformNativeSheetControlChangedEvent event);
 
+  void onQuestionShown(String id);
+
   void onDetailAppeared(PlatformNativeSheetDetailAppearedEvent event);
 
   /// Page [event]'s detail is gone: popped, or its sheet closed.
@@ -8470,11 +8489,13 @@ abstract class NativeSheetFlutterApi {
 
   void commitEditProfile(PlatformNativeEditProfileCommittedEvent event);
 
+  /// Whether the open result sheet closes with [result]; else its rows say why.
+  Future<bool> mayConfirmSheet(PlatformNativeSheetActionResult result);
+
   /// Whether sign-in [sessionId]'s main frame may load [url]; null ends it.
   Future<bool?> webSignInAllowsNavigation(String sessionId, String url);
 
-  /// Whether sign-in [sessionId]'s web view, having loaded [url], should
-  /// run its check.
+  /// Whether sign-in [sessionId] should run its check on the loaded [url].
   Future<bool> webSignInChecksPage(String sessionId, String url);
 
   static void setUp(NativeSheetFlutterApi? api, {BinaryMessenger? binaryMessenger, String messageChannelSuffix = '',}) {
@@ -8529,6 +8550,27 @@ abstract class NativeSheetFlutterApi {
           final PlatformNativeSheetControlChangedEvent arg_event = args[0]! as PlatformNativeSheetControlChangedEvent;
           try {
             api.onControlChanged(arg_event);
+            return wrapResponse(empty: true);
+          } on PlatformException catch (e) {
+            return wrapResponse(error: e);
+          }          catch (e) {
+            return wrapResponse(error: PlatformException(code: 'error', message: e.toString()));
+          }
+        });
+      }
+    }
+    {
+      final pigeonVar_channel = BasicMessageChannel<Object?>(
+          'dev.flutter.pigeon.conduit.NativeSheetFlutterApi.onQuestionShown$messageChannelSuffix', pigeonChannelCodec,
+          binaryMessenger: binaryMessenger);
+      if (api == null) {
+        pigeonVar_channel.setMessageHandler(null);
+      } else {
+        pigeonVar_channel.setMessageHandler((Object? message) async {
+          final List<Object?> args = message! as List<Object?>;
+          final String arg_id = args[0]! as String;
+          try {
+            api.onQuestionShown(arg_id);
             return wrapResponse(empty: true);
           } on PlatformException catch (e) {
             return wrapResponse(error: e);
@@ -8656,6 +8698,27 @@ abstract class NativeSheetFlutterApi {
           try {
             api.commitEditProfile(arg_event);
             return wrapResponse(empty: true);
+          } on PlatformException catch (e) {
+            return wrapResponse(error: e);
+          }          catch (e) {
+            return wrapResponse(error: PlatformException(code: 'error', message: e.toString()));
+          }
+        });
+      }
+    }
+    {
+      final pigeonVar_channel = BasicMessageChannel<Object?>(
+          'dev.flutter.pigeon.conduit.NativeSheetFlutterApi.mayConfirmSheet$messageChannelSuffix', pigeonChannelCodec,
+          binaryMessenger: binaryMessenger);
+      if (api == null) {
+        pigeonVar_channel.setMessageHandler(null);
+      } else {
+        pigeonVar_channel.setMessageHandler((Object? message) async {
+          final List<Object?> args = message! as List<Object?>;
+          final PlatformNativeSheetActionResult arg_result = args[0]! as PlatformNativeSheetActionResult;
+          try {
+            final bool output = await api.mayConfirmSheet(arg_result);
+            return wrapResponse(result: output);
           } on PlatformException catch (e) {
             return wrapResponse(error: e);
           }          catch (e) {

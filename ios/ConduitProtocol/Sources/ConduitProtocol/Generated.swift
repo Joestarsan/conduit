@@ -431,6 +431,9 @@ public struct AccessPrincipals: Codable, Equatable, Sendable {
 public struct AccountUser: Codable, Equatable, Sendable {
   public var name: String?
   public var email: String?
+  /// What an empty chat greets with, by the core's rule (`deriveGreetingName`):
+  /// the first name, where it can tell it. Null without any name.
+  public var greetingName: String?
   /// As the server reported it: usually a server-relative path, which the
   /// window loads through `/files` like any other server image.
   public var avatarUrl: String?
@@ -438,16 +441,19 @@ public struct AccountUser: Codable, Equatable, Sendable {
   public init(
     name: String? = nil,
     email: String? = nil,
+    greetingName: String? = nil,
     avatarUrl: String? = nil
   ) {
     self.name = name
     self.email = email
+    self.greetingName = greetingName
     self.avatarUrl = avatarUrl
   }
 
   private enum CodingKeys: String, CodingKey {
     case name
     case email
+    case greetingName
     case avatarUrl
   }
 
@@ -455,6 +461,7 @@ public struct AccountUser: Codable, Equatable, Sendable {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.name = try container.decodeIfPresent(String.self, forKey: .name)
     self.email = try container.decodeIfPresent(String.self, forKey: .email)
+    self.greetingName = try container.decodeIfPresent(String.self, forKey: .greetingName)
     self.avatarUrl = try container.decodeIfPresent(String.self, forKey: .avatarUrl)
   }
 
@@ -462,6 +469,7 @@ public struct AccountUser: Codable, Equatable, Sendable {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encodeIfPresent(self.name, forKey: .name)
     try container.encodeIfPresent(self.email, forKey: .email)
+    try container.encodeIfPresent(self.greetingName, forKey: .greetingName)
     try container.encodeIfPresent(self.avatarUrl, forKey: .avatarUrl)
   }
 }
@@ -4178,6 +4186,11 @@ public struct AnswerPresentationDto: Codable, Equatable, Sendable {
   public var inlineActionIds: [String]?
   /// The More menu in display order. See [inlineActionIds].
   public var moreActionIds: [String]?
+  /// What this answer asks that a button can answer, while it is the chat's
+  /// last message. Draw a button for each answer: pressed, its words go as a
+  /// message of their own, unless it takes [AnswerQuestionDto.several]. Hosts offer none while another message follows or
+  /// waits to be sent.
+  public var question: AnswerQuestionDto?
 
   public init(
     displayName: String? = nil,
@@ -4185,7 +4198,8 @@ public struct AnswerPresentationDto: Codable, Equatable, Sendable {
     canRegenerate: Bool,
     footerActions: [AnswerFooterActionDto],
     inlineActionIds: [String]? = nil,
-    moreActionIds: [String]? = nil
+    moreActionIds: [String]? = nil,
+    question: AnswerQuestionDto? = nil
   ) {
     self.displayName = displayName
     self.matchedModelId = matchedModelId
@@ -4193,6 +4207,7 @@ public struct AnswerPresentationDto: Codable, Equatable, Sendable {
     self.footerActions = footerActions
     self.inlineActionIds = inlineActionIds
     self.moreActionIds = moreActionIds
+    self.question = question
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -4202,6 +4217,7 @@ public struct AnswerPresentationDto: Codable, Equatable, Sendable {
     case footerActions
     case inlineActionIds
     case moreActionIds
+    case question
   }
 
   public init(from decoder: Decoder) throws {
@@ -4212,6 +4228,7 @@ public struct AnswerPresentationDto: Codable, Equatable, Sendable {
     self.footerActions = try container.decode([AnswerFooterActionDto].self, forKey: .footerActions)
     self.inlineActionIds = try container.decodeIfPresent([String].self, forKey: .inlineActionIds)
     self.moreActionIds = try container.decodeIfPresent([String].self, forKey: .moreActionIds)
+    self.question = try container.decodeIfPresent(AnswerQuestionDto.self, forKey: .question)
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -4222,6 +4239,48 @@ public struct AnswerPresentationDto: Codable, Equatable, Sendable {
     try container.encode(self.footerActions, forKey: .footerActions)
     try container.encodeIfPresent(self.inlineActionIds, forKey: .inlineActionIds)
     try container.encodeIfPresent(self.moreActionIds, forKey: .moreActionIds)
+    try container.encodeIfPresent(self.question, forKey: .question)
+  }
+}
+
+/// A question an answer asks. Its words are a model's: plain text.
+public struct AnswerQuestionDto: Codable, Equatable, Sendable {
+  /// Empty for a yes or a no, which the host says in its language.
+  public var options: [String]
+  /// A yes does harm.
+  public var danger: Bool
+  /// It takes more than one of [options], which go in one message: the ones
+  /// chosen in their order, a line each.
+  public var several: Bool
+
+  public init(
+    options: [String],
+    danger: Bool = false,
+    several: Bool = false
+  ) {
+    self.options = options
+    self.danger = danger
+    self.several = several
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case options
+    case danger
+    case several
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.options = try container.decode([String].self, forKey: .options)
+    self.danger = try container.decodeIfPresent(Bool.self, forKey: .danger) ?? false
+    self.several = try container.decodeIfPresent(Bool.self, forKey: .several) ?? false
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(self.options, forKey: .options)
+    try container.encode(self.danger, forKey: .danger)
+    try container.encode(self.several, forKey: .several)
   }
 }
 
@@ -7128,7 +7187,7 @@ public struct AutomationDraftState: Codable, Equatable, Sendable {
 ///    [reasoning], [toolCalls], [codeInterpreter] and [details], any number
 ///    of each; reasoning, tool calls and code-interpreter runs with nothing
 ///    between them may show as one group ([MessageBlockDto.group]);
-/// 5. [madeArtifacts], then [madeItems] -- at most one of each;
+/// 5. [madeArtifacts], [madeItems], then [hermesShown] -- at most one of each;
 /// 6. [error] -- at most one;
 /// 7. [codeExecution] -- one per execution;
 /// 8. [sources] -- at most one;
@@ -7205,6 +7264,11 @@ public enum MessageBlockKind: Codable, Hashable, Sendable {
   /// [MessageBlockDto.summary] (plain text, the model's own words; absent
   /// without one). Hosts word each state themselves.
   case compaction
+  /// A drawing that Open WebUI's plugin "Inline Visualizer" has in the answer's
+  /// text, in its place among the content: only the web client can draw it. It
+  /// has no fields; hosts say so in words of their own, and link to the chat's
+  /// page where it has one.
+  case pluginDrawing
   /// The artifacts the answer made or changed with Open WebUI's
   /// `manage_artifact` tool, which its server keeps
   /// ([MessageBlockDto.madeArtifacts]): one chip each, which opens its page
@@ -7216,6 +7280,10 @@ public enum MessageBlockKind: Codable, Hashable, Sendable {
   /// ([MessageBlockDto.madeItems]): one chip each, under those of
   /// [madeArtifacts].
   case madeItems
+  /// What a Hermes agent asked its own desktop app to show beside the chat
+  /// ([MessageBlockDto.hermesShown]). The model was told that it is open: a
+  /// line for each says what it was.
+  case hermesShown
   /// A value this build does not know, from a newer core, kept as it came.
   case unknown(String)
 
@@ -7236,8 +7304,10 @@ public enum MessageBlockKind: Codable, Hashable, Sendable {
     case "embeds": self = .embeds
     case "changedFiles": self = .changedFiles
     case "compaction": self = .compaction
+    case "pluginDrawing": self = .pluginDrawing
     case "madeArtifacts": self = .madeArtifacts
     case "madeItems": self = .madeItems
+    case "hermesShown": self = .hermesShown
     default: self = .unknown(rawValue)
     }
   }
@@ -7260,8 +7330,10 @@ public enum MessageBlockKind: Codable, Hashable, Sendable {
     case .embeds: return "embeds"
     case .changedFiles: return "changedFiles"
     case .compaction: return "compaction"
+    case .pluginDrawing: return "pluginDrawing"
     case .madeArtifacts: return "madeArtifacts"
     case .madeItems: return "madeItems"
+    case .hermesShown: return "hermesShown"
     case .unknown(let raw): return raw
     }
   }
@@ -7273,6 +7345,90 @@ public enum MessageBlockKind: Codable, Hashable, Sendable {
   public func encode(to encoder: Encoder) throws {
     var container = encoder.singleValueContainer()
     try container.encode(rawValue)
+  }
+}
+
+/// Where a [HermesShownDto] is.
+public enum HermesShownPlaceDto: Codable, Hashable, Sendable {
+  /// A web page: a press opens [HermesShownDto.target] as it would a link in
+  /// the answer, through the same check.
+  case web
+  /// On the computer Hermes runs on: offer to copy it, and open nothing. The
+  /// same name here is another file, or another server.
+  case hermesComputer
+  /// Nothing that may be opened: offer to copy it.
+  case other
+  /// A value this build does not know, from a newer core, kept as it came.
+  case unknown(String)
+
+  public init(rawValue: String) {
+    switch rawValue {
+    case "web": self = .web
+    case "hermesComputer": self = .hermesComputer
+    case "other": self = .other
+    default: self = .unknown(rawValue)
+    }
+  }
+
+  /// The value as it goes on the wire.
+  public var rawValue: String {
+    switch self {
+    case .web: return "web"
+    case .hermesComputer: return "hermesComputer"
+    case .other: return "other"
+    case .unknown(let raw): return raw
+    }
+  }
+
+  public init(from decoder: Decoder) throws {
+    self.init(rawValue: try decoder.singleValueContainer().decode(String.self))
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(rawValue)
+  }
+}
+
+/// An address or a file a Hermes agent asked to have shown. Never opened by
+/// itself.
+public struct HermesShownDto: Codable, Equatable, Sendable {
+  /// The address or the path, always shown whole.
+  public var target: String
+  /// The model's words for it: plain text on one line, never markdown, and
+  /// shown and read out after [target]. Null when it gave none, or some that
+  /// could pass for an address.
+  public var label: String?
+  public var place: HermesShownPlaceDto
+
+  public init(
+    target: String,
+    label: String? = nil,
+    place: HermesShownPlaceDto
+  ) {
+    self.target = target
+    self.label = label
+    self.place = place
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case target
+    case label
+    case place
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.target = try container.decode(String.self, forKey: .target)
+    self.label = try container.decodeIfPresent(String.self, forKey: .label)
+    self.place = try container.decode(HermesShownPlaceDto.self, forKey: .place)
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(self.target, forKey: .target)
+    try container.encodeIfPresent(self.label, forKey: .label)
+    try container.encode(self.place, forKey: .place)
   }
 }
 
@@ -7703,6 +7859,9 @@ public struct MessageBlockDto: Codable, Equatable, Sendable {
   public var madeArtifacts: [MadeArtifactDto]?
   /// `madeItems`: in the order the answer last changed them.
   public var madeItems: [MadeItemDto]?
+  /// `hermesShown`: each target once, in the order they were asked for, the
+  /// last five.
+  public var hermesShown: [HermesShownDto]?
   /// `changedFiles`: each changed file, in the order the tools changed
   /// them.
   public var changedFiles: [ChangedFileDto]?
@@ -7741,6 +7900,7 @@ public struct MessageBlockDto: Codable, Equatable, Sendable {
     embeds: [EmbedDto]? = nil,
     madeArtifacts: [MadeArtifactDto]? = nil,
     madeItems: [MadeItemDto]? = nil,
+    hermesShown: [HermesShownDto]? = nil,
     changedFiles: [ChangedFileDto]? = nil,
     hermesError: HermesErrorDto? = nil,
     group: SectionGroupDto? = nil
@@ -7772,6 +7932,7 @@ public struct MessageBlockDto: Codable, Equatable, Sendable {
     self.embeds = embeds
     self.madeArtifacts = madeArtifacts
     self.madeItems = madeItems
+    self.hermesShown = hermesShown
     self.changedFiles = changedFiles
     self.hermesError = hermesError
     self.group = group
@@ -7805,6 +7966,7 @@ public struct MessageBlockDto: Codable, Equatable, Sendable {
     case embeds
     case madeArtifacts
     case madeItems
+    case hermesShown
     case changedFiles
     case hermesError
     case group
@@ -7839,6 +8001,7 @@ public struct MessageBlockDto: Codable, Equatable, Sendable {
     self.embeds = try container.decodeIfPresent([EmbedDto].self, forKey: .embeds)
     self.madeArtifacts = try container.decodeIfPresent([MadeArtifactDto].self, forKey: .madeArtifacts)
     self.madeItems = try container.decodeIfPresent([MadeItemDto].self, forKey: .madeItems)
+    self.hermesShown = try container.decodeIfPresent([HermesShownDto].self, forKey: .hermesShown)
     self.changedFiles = try container.decodeIfPresent([ChangedFileDto].self, forKey: .changedFiles)
     self.hermesError = try container.decodeIfPresent(HermesErrorDto.self, forKey: .hermesError)
     self.group = try container.decodeIfPresent(SectionGroupDto.self, forKey: .group)
@@ -7873,6 +8036,7 @@ public struct MessageBlockDto: Codable, Equatable, Sendable {
     try container.encodeIfPresent(self.embeds, forKey: .embeds)
     try container.encodeIfPresent(self.madeArtifacts, forKey: .madeArtifacts)
     try container.encodeIfPresent(self.madeItems, forKey: .madeItems)
+    try container.encodeIfPresent(self.hermesShown, forKey: .hermesShown)
     try container.encodeIfPresent(self.changedFiles, forKey: .changedFiles)
     try container.encodeIfPresent(self.hermesError, forKey: .hermesError)
     try container.encodeIfPresent(self.group, forKey: .group)
@@ -8233,6 +8397,12 @@ public enum StatusPhrase: Codable, Hashable, Sendable {
   /// with ": " and the error, for a window that doesn't draw the details.
   case hermesToolFailed
   case processing
+  /// The answer went without [MessageStatusDto.tool], which the user is not
+  /// signed in to. The description is the server's own line for it.
+  case toolLeftOut
+  /// The same once the user has signed in to [MessageStatusDto.tool], in an answer
+  /// told as [toolLeftOut] before.
+  case sentWithoutTool
   /// A value this build does not know, from a newer core, kept as it came.
   case unknown(String)
 
@@ -8245,6 +8415,8 @@ public enum StatusPhrase: Codable, Hashable, Sendable {
     case "hermesSavedMessage": self = .hermesSavedMessage
     case "hermesToolFailed": self = .hermesToolFailed
     case "processing": self = .processing
+    case "toolLeftOut": self = .toolLeftOut
+    case "sentWithoutTool": self = .sentWithoutTool
     default: self = .unknown(rawValue)
     }
   }
@@ -8259,6 +8431,8 @@ public enum StatusPhrase: Codable, Hashable, Sendable {
     case .hermesSavedMessage: return "hermesSavedMessage"
     case .hermesToolFailed: return "hermesToolFailed"
     case .processing: return "processing"
+    case .toolLeftOut: return "toolLeftOut"
+    case .sentWithoutTool: return "sentWithoutTool"
     case .unknown(let raw): return raw
     }
   }
@@ -8277,10 +8451,11 @@ public enum StatusPhrase: Codable, Hashable, Sendable {
 public struct MessageStatusDto: Codable, Equatable, Sendable {
   /// What the line reads, worded as Open WebUI's client words it.
   public var description: String
-  /// When [description] is core's own wording rather than Open WebUI's:
-  /// which, for the window to word in its own language.
+  /// When [description] is core's own wording rather than Open WebUI's, or
+  /// core has better words than the server's: which, for the window to word in
+  /// its own language.
   public var phrase: StatusPhrase?
-  /// The tool `hermesToolFailed` names.
+  /// The tool `hermesToolFailed`, `toolLeftOut` or `sentWithoutTool` names.
   public var tool: String?
   /// How many sources `sourcesRetrieved` found.
   public var count: Int?
@@ -9553,6 +9728,13 @@ public enum CallNotice: Codable, Hashable, Sendable {
   case transcriptionFailed
   case replyIncomplete
   case transcriptNotSaved
+  /// The call was held to talk, and no words were heard.
+  case nothingHeard
+  /// It was held as long as it can be: what was said by then went.
+  case holdTooLong
+  /// What was said over an answer didn't go out, and waits unsent in the
+  /// call's chat.
+  case wordsWait
   /// A value this build does not know, from a newer core, kept as it came.
   case unknown(String)
 
@@ -9561,6 +9743,9 @@ public enum CallNotice: Codable, Hashable, Sendable {
     case "transcriptionFailed": self = .transcriptionFailed
     case "replyIncomplete": self = .replyIncomplete
     case "transcriptNotSaved": self = .transcriptNotSaved
+    case "nothingHeard": self = .nothingHeard
+    case "holdTooLong": self = .holdTooLong
+    case "wordsWait": self = .wordsWait
     default: self = .unknown(rawValue)
     }
   }
@@ -9571,6 +9756,54 @@ public enum CallNotice: Codable, Hashable, Sendable {
     case .transcriptionFailed: return "transcriptionFailed"
     case .replyIncomplete: return "replyIncomplete"
     case .transcriptNotSaved: return "transcriptNotSaved"
+    case .nothingHeard: return "nothingHeard"
+    case .holdTooLong: return "holdTooLong"
+    case .wordsWait: return "wordsWait"
+    case .unknown(let raw): return raw
+    }
+  }
+
+  public init(from decoder: Decoder) throws {
+    self.init(rawValue: try decoder.singleValueContainer().decode(String.self))
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(rawValue)
+  }
+}
+
+/// What the end of a press on the microphone, by its button or its key, means:
+/// the core's `HoldToTalkEnd`, by the cases of its `hold_to_talk.json`.
+public enum CallHoldEnd: Codable, Hashable, Sendable {
+  /// A tap: the call mutes, or listens on.
+  case tap
+  /// What was said goes.
+  case send
+  /// What was said is thrown away.
+  case discard
+  /// As [discard], too short to have been a hold: all is as before.
+  case undo
+  /// A value this build does not know, from a newer core, kept as it came.
+  case unknown(String)
+
+  public init(rawValue: String) {
+    switch rawValue {
+    case "tap": self = .tap
+    case "send": self = .send
+    case "discard": self = .discard
+    case "undo": self = .undo
+    default: self = .unknown(rawValue)
+    }
+  }
+
+  /// The value as it goes on the wire.
+  public var rawValue: String {
+    switch self {
+    case .tap: return "tap"
+    case .send: return "send"
+    case .discard: return "discard"
+    case .undo: return "undo"
     case .unknown(let raw): return raw
     }
   }
@@ -9726,10 +9959,19 @@ public struct CallState: Codable, Equatable, Sendable {
   public var canStopWork: Bool
   /// The request [canStopWork] is about ([CallStopWork.request]).
   public var workRequest: Int?
+  /// Whether the answer waits for an approval or an answer, which the
+  /// person gives in the chat. The state line says so in place of [phase],
+  /// and opens the chat.
+  public var waitsInChat: Bool
   /// The meter, 0 to 1: the microphone while listening, the voice while
   /// it speaks (realtime).
   public var level: Double
   public var muted: Bool
+  /// Whether the call rests muted and listens while it is held
+  /// (`calls.beginTalking`), and whether it is [held] now: letting go still
+  /// decides something.
+  public var holdToTalk: Bool
+  public var held: Bool
   public var canPause: Bool
   public var canResume: Bool
   /// When the call started, in milliseconds since the epoch.
@@ -9761,8 +10003,11 @@ public struct CallState: Codable, Equatable, Sendable {
     modelMissedWords: Bool = false,
     canStopWork: Bool = false,
     workRequest: Int? = nil,
+    waitsInChat: Bool = false,
     level: Double = 0.0,
     muted: Bool = false,
+    holdToTalk: Bool = false,
+    held: Bool = false,
     canPause: Bool = false,
     canResume: Bool = false,
     startedAtMs: Int? = nil,
@@ -9785,8 +10030,11 @@ public struct CallState: Codable, Equatable, Sendable {
     self.modelMissedWords = modelMissedWords
     self.canStopWork = canStopWork
     self.workRequest = workRequest
+    self.waitsInChat = waitsInChat
     self.level = level
     self.muted = muted
+    self.holdToTalk = holdToTalk
+    self.held = held
     self.canPause = canPause
     self.canResume = canResume
     self.startedAtMs = startedAtMs
@@ -9811,8 +10059,11 @@ public struct CallState: Codable, Equatable, Sendable {
     case modelMissedWords
     case canStopWork
     case workRequest
+    case waitsInChat
     case level
     case muted
+    case holdToTalk
+    case held
     case canPause
     case canResume
     case startedAtMs
@@ -9838,8 +10089,11 @@ public struct CallState: Codable, Equatable, Sendable {
     self.modelMissedWords = try container.decodeIfPresent(Bool.self, forKey: .modelMissedWords) ?? false
     self.canStopWork = try container.decodeIfPresent(Bool.self, forKey: .canStopWork) ?? false
     self.workRequest = try container.decodeIfPresent(Int.self, forKey: .workRequest)
+    self.waitsInChat = try container.decodeIfPresent(Bool.self, forKey: .waitsInChat) ?? false
     self.level = try container.decodeIfPresent(Double.self, forKey: .level) ?? 0.0
     self.muted = try container.decodeIfPresent(Bool.self, forKey: .muted) ?? false
+    self.holdToTalk = try container.decodeIfPresent(Bool.self, forKey: .holdToTalk) ?? false
+    self.held = try container.decodeIfPresent(Bool.self, forKey: .held) ?? false
     self.canPause = try container.decodeIfPresent(Bool.self, forKey: .canPause) ?? false
     self.canResume = try container.decodeIfPresent(Bool.self, forKey: .canResume) ?? false
     self.startedAtMs = try container.decodeIfPresent(Int.self, forKey: .startedAtMs)
@@ -9865,8 +10119,11 @@ public struct CallState: Codable, Equatable, Sendable {
     try container.encode(self.modelMissedWords, forKey: .modelMissedWords)
     try container.encode(self.canStopWork, forKey: .canStopWork)
     try container.encodeIfPresent(self.workRequest, forKey: .workRequest)
+    try container.encode(self.waitsInChat, forKey: .waitsInChat)
     try container.encode(self.level, forKey: .level)
     try container.encode(self.muted, forKey: .muted)
+    try container.encode(self.holdToTalk, forKey: .holdToTalk)
+    try container.encode(self.held, forKey: .held)
     try container.encode(self.canPause, forKey: .canPause)
     try container.encode(self.canResume, forKey: .canResume)
     try container.encodeIfPresent(self.startedAtMs, forKey: .startedAtMs)
@@ -9902,6 +10159,31 @@ public struct CallStopWork: Codable, Equatable, Sendable {
   public func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(self.request, forKey: .request)
+  }
+}
+
+/// Params for `calls.endTalking`.
+public struct CallEndTalking: Codable, Equatable, Sendable {
+  public var end: CallHoldEnd
+
+  public init(
+    end: CallHoldEnd
+  ) {
+    self.end = end
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case end
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.end = try container.decode(CallHoldEnd.self, forKey: .end)
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(self.end, forKey: .end)
   }
 }
 
@@ -9972,6 +10254,10 @@ public enum CallCommandKind: Codable, Hashable, Sendable {
   /// Stop listen [CallCommand.listen] at a mute, and still report the words
   /// said in it, then its end. Another listen may begin before they come.
   case finishListen
+  /// From now on [CallCommand.throughPauses] says whether a pause ends an
+  /// utterance of listen [CallCommand.listen]. Once it does again, a pause is
+  /// counted from there.
+  case listenThrough
   /// Open the realtime audio: the microphone and the speaker on one
   /// echo-cancelled engine, over `WS` [CallCommand.path]. Answered once
   /// the audio runs, or with why it cannot.
@@ -9992,6 +10278,7 @@ public enum CallCommandKind: Codable, Hashable, Sendable {
     case "listen": self = .listen
     case "stopListen": self = .stopListen
     case "finishListen": self = .finishListen
+    case "listenThrough": self = .listenThrough
     case "audioStart": self = .audioStart
     case "audioStop": self = .audioStop
     case "webRtcStart": self = .webRtcStart
@@ -10006,6 +10293,7 @@ public enum CallCommandKind: Codable, Hashable, Sendable {
     case .listen: return "listen"
     case .stopListen: return "stopListen"
     case .finishListen: return "finishListen"
+    case .listenThrough: return "listenThrough"
     case .audioStart: return "audioStart"
     case .audioStop: return "audioStop"
     case .webRtcStart: return "webRtcStart"
@@ -10031,6 +10319,10 @@ public struct CallCommand: Codable, Equatable, Sendable {
   /// late reports are told apart.
   public var listen: Int
   public var continuous: Bool
+  /// With [CallCommandKind.listen] and [CallCommandKind.listenThrough]: no
+  /// pause, and no wait for the first word, ends an utterance, as the call is
+  /// held to talk. It goes on until the listen is stopped or finished.
+  public var throughPauses: Bool
   /// The model whose backend transcribes (server speech).
   public var modelId: String?
   /// The realtime audio's (or WebRTC peer's) WebSocket path on the daemon.
@@ -10041,6 +10333,7 @@ public struct CallCommand: Codable, Equatable, Sendable {
     kind: CallCommandKind,
     listen: Int = 0,
     continuous: Bool = false,
+    throughPauses: Bool = false,
     modelId: String? = nil,
     path: String? = nil
   ) {
@@ -10048,6 +10341,7 @@ public struct CallCommand: Codable, Equatable, Sendable {
     self.kind = kind
     self.listen = listen
     self.continuous = continuous
+    self.throughPauses = throughPauses
     self.modelId = modelId
     self.path = path
   }
@@ -10057,6 +10351,7 @@ public struct CallCommand: Codable, Equatable, Sendable {
     case kind
     case listen
     case continuous
+    case throughPauses
     case modelId
     case path
   }
@@ -10067,6 +10362,7 @@ public struct CallCommand: Codable, Equatable, Sendable {
     self.kind = try container.decode(CallCommandKind.self, forKey: .kind)
     self.listen = try container.decodeIfPresent(Int.self, forKey: .listen) ?? 0
     self.continuous = try container.decodeIfPresent(Bool.self, forKey: .continuous) ?? false
+    self.throughPauses = try container.decodeIfPresent(Bool.self, forKey: .throughPauses) ?? false
     self.modelId = try container.decodeIfPresent(String.self, forKey: .modelId)
     self.path = try container.decodeIfPresent(String.self, forKey: .path)
   }
@@ -10077,6 +10373,7 @@ public struct CallCommand: Codable, Equatable, Sendable {
     try container.encode(self.kind, forKey: .kind)
     try container.encode(self.listen, forKey: .listen)
     try container.encode(self.continuous, forKey: .continuous)
+    try container.encode(self.throughPauses, forKey: .throughPauses)
     try container.encodeIfPresent(self.modelId, forKey: .modelId)
     try container.encodeIfPresent(self.path, forKey: .path)
   }
@@ -10997,7 +11294,8 @@ public struct ChannelMessageDto: Codable, Equatable, Sendable {
   /// Set when edited after it was posted.
   public var editedAtMs: Int?
   public var reactions: [ChannelReaction]
-  /// Whether the signed-in user wrote it, and so may edit or delete it.
+  /// Whether the signed-in user wrote it. Whether they may edit or delete it is
+  /// [ChannelDetails.changesOwn].
   public var mine: Bool
   /// Who is speaking, for grouping a run of messages under one name: a
   /// user's id, `model:<id>` or `app:<id>` (the core's
@@ -11175,19 +11473,27 @@ public struct ChannelMessages: Codable, Equatable, Sendable {
   /// A thread's newest page: the message it hangs off, which can be older
   /// than the channel's page. Null when it could not be read.
   public var parent: ChannelMessageDto?
+  /// With the newest page: what was written here and wasn't sent, in the
+  /// order written. Nothing of it goes out by itself. `channels.post` with the
+  /// same words, files and place sends one once more, and asks the server for
+  /// it first; `channels.dropUnsent` lets go of it. One the server turns out to
+  /// have is told as removed.
+  public var unsent: [ChannelUnsentDto]
 
   public init(
     channelId: String,
     parentId: String? = nil,
     messages: [ChannelMessageDto] = [],
     hasOlder: Bool = false,
-    parent: ChannelMessageDto? = nil
+    parent: ChannelMessageDto? = nil,
+    unsent: [ChannelUnsentDto] = []
   ) {
     self.channelId = channelId
     self.parentId = parentId
     self.messages = messages
     self.hasOlder = hasOlder
     self.parent = parent
+    self.unsent = unsent
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -11196,6 +11502,7 @@ public struct ChannelMessages: Codable, Equatable, Sendable {
     case messages
     case hasOlder
     case parent
+    case unsent
   }
 
   public init(from decoder: Decoder) throws {
@@ -11205,6 +11512,7 @@ public struct ChannelMessages: Codable, Equatable, Sendable {
     self.messages = try container.decodeIfPresent([ChannelMessageDto].self, forKey: .messages) ?? []
     self.hasOlder = try container.decodeIfPresent(Bool.self, forKey: .hasOlder) ?? false
     self.parent = try container.decodeIfPresent(ChannelMessageDto.self, forKey: .parent)
+    self.unsent = try container.decodeIfPresent([ChannelUnsentDto].self, forKey: .unsent) ?? []
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -11214,6 +11522,69 @@ public struct ChannelMessages: Codable, Equatable, Sendable {
     try container.encode(self.messages, forKey: .messages)
     try container.encode(self.hasOlder, forKey: .hasOlder)
     try container.encodeIfPresent(self.parent, forKey: .parent)
+    try container.encode(self.unsent, forKey: .unsent)
+  }
+}
+
+/// A message that wasn't sent, kept on the device until it is or is let go of.
+public struct ChannelUnsentDto: Codable, Equatable, Sendable {
+  /// As it is shown. Its id is this device's.
+  public var message: ChannelMessageDto
+  /// The server's time of the newest message there was as it was written: it
+  /// stands behind that. 0 where there was none, and null where none was known.
+  public var afterMs: Int?
+
+  public init(
+    message: ChannelMessageDto,
+    afterMs: Int? = nil
+  ) {
+    self.message = message
+    self.afterMs = afterMs
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case message
+    case afterMs
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.message = try container.decode(ChannelMessageDto.self, forKey: .message)
+    self.afterMs = try container.decodeIfPresent(Int.self, forKey: .afterMs)
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(self.message, forKey: .message)
+    try container.encodeIfPresent(self.afterMs, forKey: .afterMs)
+  }
+}
+
+/// Reply to `channels.restoreUnsent`.
+public struct ChannelUnsentRestored: Codable, Equatable, Sendable {
+  /// The message, there again as it was. None when there was nothing to undo any more:
+  /// another was let go of since, its channel was left, the account changed, or the
+  /// server has it after all.
+  public var unsent: ChannelUnsentDto?
+
+  public init(
+    unsent: ChannelUnsentDto? = nil
+  ) {
+    self.unsent = unsent
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case unsent
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.unsent = try container.decodeIfPresent(ChannelUnsentDto.self, forKey: .unsent)
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encodeIfPresent(self.unsent, forKey: .unsent)
   }
 }
 
@@ -12176,21 +12547,26 @@ public struct ChannelDetails: Codable, Equatable, Sendable {
   public var canManageMembers: Bool
   /// An admin: may delete anyone's message, not only their own.
   public var moderator: Bool
+  /// May edit and delete their own messages (the core's `channelMessageActions`).
+  public var changesOwn: Bool
 
   public init(
     channel: ChannelSummary,
     canManageMembers: Bool = false,
-    moderator: Bool = false
+    moderator: Bool = false,
+    changesOwn: Bool = true
   ) {
     self.channel = channel
     self.canManageMembers = canManageMembers
     self.moderator = moderator
+    self.changesOwn = changesOwn
   }
 
   private enum CodingKeys: String, CodingKey {
     case channel
     case canManageMembers
     case moderator
+    case changesOwn
   }
 
   public init(from decoder: Decoder) throws {
@@ -12198,6 +12574,7 @@ public struct ChannelDetails: Codable, Equatable, Sendable {
     self.channel = try container.decode(ChannelSummary.self, forKey: .channel)
     self.canManageMembers = try container.decodeIfPresent(Bool.self, forKey: .canManageMembers) ?? false
     self.moderator = try container.decodeIfPresent(Bool.self, forKey: .moderator) ?? false
+    self.changesOwn = try container.decodeIfPresent(Bool.self, forKey: .changesOwn) ?? true
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -12205,6 +12582,7 @@ public struct ChannelDetails: Codable, Equatable, Sendable {
     try container.encode(self.channel, forKey: .channel)
     try container.encode(self.canManageMembers, forKey: .canManageMembers)
     try container.encode(self.moderator, forKey: .moderator)
+    try container.encode(self.changesOwn, forKey: .changesOwn)
   }
 }
 
@@ -12231,6 +12609,76 @@ public struct ChannelFocus: Codable, Equatable, Sendable {
   public func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encodeIfPresent(self.id, forKey: .id)
+  }
+}
+
+/// Params for `channels.answering`: the message that this window's next one in the
+/// channel answers, or none.
+public struct ChannelAnswering: Codable, Equatable, Sendable {
+  public var channelId: String
+  public var messageId: String?
+
+  public init(
+    channelId: String,
+    messageId: String? = nil
+  ) {
+    self.channelId = channelId
+    self.messageId = messageId
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case channelId
+    case messageId
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.channelId = try container.decode(String.self, forKey: .channelId)
+    self.messageId = try container.decodeIfPresent(String.self, forKey: .messageId)
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(self.channelId, forKey: .channelId)
+    try container.encodeIfPresent(self.messageId, forKey: .messageId)
+  }
+}
+
+/// Payload of `channels.answerGone`: whether message [messageId], which the next
+/// one in the channel was to answer, or one on its way, is [gone].
+public struct ChannelAnswerChanged: Codable, Equatable, Sendable {
+  public var channelId: String
+  public var messageId: String
+  public var gone: Bool
+
+  public init(
+    channelId: String,
+    messageId: String,
+    gone: Bool
+  ) {
+    self.channelId = channelId
+    self.messageId = messageId
+    self.gone = gone
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case channelId
+    case messageId
+    case gone
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.channelId = try container.decode(String.self, forKey: .channelId)
+    self.messageId = try container.decode(String.self, forKey: .messageId)
+    self.gone = try container.decode(Bool.self, forKey: .gone)
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(self.channelId, forKey: .channelId)
+    try container.encode(self.messageId, forKey: .messageId)
+    try container.encode(self.gone, forKey: .gone)
   }
 }
 
@@ -13741,6 +14189,8 @@ public enum ChatRefusalKind: Codable, Hashable, Sendable {
   case changed
   /// Its move: it is in the folder it was in.
   case moved
+  /// Its delete: it is back.
+  case deleted
   /// Any change: the server no longer has it.
   case gone
   /// A value this build does not know, from a newer core, kept as it came.
@@ -13750,6 +14200,7 @@ public enum ChatRefusalKind: Codable, Hashable, Sendable {
     switch rawValue {
     case "changed": self = .changed
     case "moved": self = .moved
+    case "deleted": self = .deleted
     case "gone": self = .gone
     default: self = .unknown(rawValue)
     }
@@ -13760,6 +14211,7 @@ public enum ChatRefusalKind: Codable, Hashable, Sendable {
     switch self {
     case .changed: return "changed"
     case .moved: return "moved"
+    case .deleted: return "deleted"
     case .gone: return "gone"
     case .unknown(let raw): return raw
     }
@@ -13781,30 +14233,38 @@ public struct ChatChangeRefused: Codable, Equatable, Sendable {
   public var refusal: ChatRefusalKind
   /// The chat's title. Empty when it has none.
   public var title: String
+  /// The chat, where its own settings weren't taken. Null where they were, as
+  /// its pin, archive, folder or name was refused alone, or its delete.
+  public var settingsOf: String?
 
   public init(
     refusal: ChatRefusalKind,
-    title: String
+    title: String,
+    settingsOf: String? = nil
   ) {
     self.refusal = refusal
     self.title = title
+    self.settingsOf = settingsOf
   }
 
   private enum CodingKeys: String, CodingKey {
     case refusal
     case title
+    case settingsOf
   }
 
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.refusal = try container.decode(ChatRefusalKind.self, forKey: .refusal)
     self.title = try container.decode(String.self, forKey: .title)
+    self.settingsOf = try container.decodeIfPresent(String.self, forKey: .settingsOf)
   }
 
   public func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(self.refusal, forKey: .refusal)
     try container.encode(self.title, forKey: .title)
+    try container.encodeIfPresent(self.settingsOf, forKey: .settingsOf)
   }
 }
 
@@ -16193,9 +16653,10 @@ public struct QueuedCompletionDto: Codable, Equatable, Sendable {
   /// again, so only Remove is offered.
   public var parentGone: Bool
   /// Why it waits, when that is its server being set to always use
-  /// Tailscale while Tailscale can't reach it, or a list of saved servers
-  /// that could not be read: the refusal's `reason` (`off`, `needsLogin`,
-  /// `notInBuild`, `noRoute`, `savedServersUnread`, …), as an `RpcError` of
+  /// Tailscale while Tailscale can't reach it, its device turning this one
+  /// away on the tailnet, or a list of saved servers that could not be read:
+  /// the refusal's `reason` (`off`, `needsLogin`, `notInBuild`, `noRoute`,
+  /// `notAllowed`, `savedServersUnread`, …), as an `RpcError` of
   /// `net.tailscaleNotConnected` names it. A screen then says that instead
   /// of waiting for the server to be reachable. Null otherwise, and while
   /// the refusal is still pending (the node starting).
@@ -18074,6 +18535,11 @@ public struct ComposerOptions: Codable, Equatable, Sendable {
   /// model is a direct connection's: the server's tools run on the
   /// server, and a direct model never reaches it.
   public var mcpTools: [ToolSummary]
+  /// What a message to this model can't have beside [mcpTools]: `webSearch`, where
+  /// its provider does the search, and `imageGeneration`. While one of these is on, the
+  /// servers that were turned on rest: they show as off, with why, and don't go with a
+  /// message. They stay chosen. Turning one on turns these off.
+  public var mcpRestsBeside: [String]
   /// Open WebUI's toggle filters (the server's `toggle` functions), as
   /// mobile's + panel lists them under Filters.
   public var filters: [ToolSummary]
@@ -18105,11 +18571,13 @@ public struct ComposerOptions: Codable, Equatable, Sendable {
   public var notes: Bool
   /// `@` lists the server's users and channels besides the models.
   public var mentions: Bool
-  /// The selected model is Hermes on a Desktop Gateway: a message typed
-  /// while it answers goes to the running turn (`turns.steer`).
+  /// The selected model is Hermes on a Desktop Gateway, in a new chat or a
+  /// Hermes session's own: a message typed while it answers goes to the
+  /// running turn (`turns.steer`). In an Open WebUI chat it is queued.
   public var steer: Bool
   /// The gateway can also redirect a running turn (`turns.steer` with
-  /// `redirect`): a Desktop Gateway of contract 4 or later.
+  /// `redirect`): where [steer] is, on a Desktop Gateway of contract 4 or
+  /// later.
   public var redirect: Bool
   /// `@` completes the gateway's paths and references
   /// (`hermes.completePath`) instead of naming a model.
@@ -18183,10 +18651,16 @@ public struct ComposerOptions: Codable, Equatable, Sendable {
   /// it is sent with. False where chats have none: one kept on this device,
   /// a Hermes or a LibreChat one, and for a chat that is open already.
   public var chatInFolder: Bool
-  /// The machine the chat's folder holds every chat in it to (Open WebUI
-  /// 0.13.5), which its turns run on whatever the account selects: the
-  /// Terminal section offers no other. Null when the folder fixes none.
+  /// The machine the chat's turns run on whatever the account selects, so the
+  /// Terminal section offers no other: a coding agent's own, or the one that the
+  /// chat's folder holds every chat in it to (Open WebUI 0.13.5). Null where a
+  /// terminal can be chosen, as in a new chat in which an agent was only picked.
   public var folderTerminal: FolderTerminal?
+  /// The terminal the saved chat is on where each chat has its own (Open WebUI
+  /// 0.13.4 and later): the Terminal section ticks it, and `terminal.select` from
+  /// the chat changes that chat's alone. Null where `terminal.servers` says it
+  /// for all: in a new chat, on an older server, and under [folderTerminal].
+  public var chatTerminal: ChatTerminal?
 
   public init(
     placeholderName: String? = nil,
@@ -18194,6 +18668,7 @@ public struct ComposerOptions: Codable, Equatable, Sendable {
     imageGeneration: Bool = false,
     tools: [ToolSummary] = [],
     mcpTools: [ToolSummary] = [],
+    mcpRestsBeside: [String] = [],
     filters: [ToolSummary] = [],
     filterDefaults: [String] = [],
     codeInterpreter: Bool = false,
@@ -18220,13 +18695,15 @@ public struct ComposerOptions: Codable, Equatable, Sendable {
     agentChat: Bool = false,
     ownEffortControl: Bool = false,
     chatInFolder: Bool = false,
-    folderTerminal: FolderTerminal? = nil
+    folderTerminal: FolderTerminal? = nil,
+    chatTerminal: ChatTerminal? = nil
   ) {
     self.placeholderName = placeholderName
     self.webSearch = webSearch
     self.imageGeneration = imageGeneration
     self.tools = tools
     self.mcpTools = mcpTools
+    self.mcpRestsBeside = mcpRestsBeside
     self.filters = filters
     self.filterDefaults = filterDefaults
     self.codeInterpreter = codeInterpreter
@@ -18254,6 +18731,7 @@ public struct ComposerOptions: Codable, Equatable, Sendable {
     self.ownEffortControl = ownEffortControl
     self.chatInFolder = chatInFolder
     self.folderTerminal = folderTerminal
+    self.chatTerminal = chatTerminal
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -18262,6 +18740,7 @@ public struct ComposerOptions: Codable, Equatable, Sendable {
     case imageGeneration
     case tools
     case mcpTools
+    case mcpRestsBeside
     case filters
     case filterDefaults
     case codeInterpreter
@@ -18289,6 +18768,7 @@ public struct ComposerOptions: Codable, Equatable, Sendable {
     case ownEffortControl
     case chatInFolder
     case folderTerminal
+    case chatTerminal
   }
 
   public init(from decoder: Decoder) throws {
@@ -18298,6 +18778,7 @@ public struct ComposerOptions: Codable, Equatable, Sendable {
     self.imageGeneration = try container.decodeIfPresent(Bool.self, forKey: .imageGeneration) ?? false
     self.tools = try container.decodeIfPresent([ToolSummary].self, forKey: .tools) ?? []
     self.mcpTools = try container.decodeIfPresent([ToolSummary].self, forKey: .mcpTools) ?? []
+    self.mcpRestsBeside = try container.decodeIfPresent([String].self, forKey: .mcpRestsBeside) ?? []
     self.filters = try container.decodeIfPresent([ToolSummary].self, forKey: .filters) ?? []
     self.filterDefaults = try container.decodeIfPresent([String].self, forKey: .filterDefaults) ?? []
     self.codeInterpreter = try container.decodeIfPresent(Bool.self, forKey: .codeInterpreter) ?? false
@@ -18325,6 +18806,7 @@ public struct ComposerOptions: Codable, Equatable, Sendable {
     self.ownEffortControl = try container.decodeIfPresent(Bool.self, forKey: .ownEffortControl) ?? false
     self.chatInFolder = try container.decodeIfPresent(Bool.self, forKey: .chatInFolder) ?? false
     self.folderTerminal = try container.decodeIfPresent(FolderTerminal.self, forKey: .folderTerminal)
+    self.chatTerminal = try container.decodeIfPresent(ChatTerminal.self, forKey: .chatTerminal)
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -18334,6 +18816,7 @@ public struct ComposerOptions: Codable, Equatable, Sendable {
     try container.encode(self.imageGeneration, forKey: .imageGeneration)
     try container.encode(self.tools, forKey: .tools)
     try container.encode(self.mcpTools, forKey: .mcpTools)
+    try container.encode(self.mcpRestsBeside, forKey: .mcpRestsBeside)
     try container.encode(self.filters, forKey: .filters)
     try container.encode(self.filterDefaults, forKey: .filterDefaults)
     try container.encode(self.codeInterpreter, forKey: .codeInterpreter)
@@ -18361,6 +18844,7 @@ public struct ComposerOptions: Codable, Equatable, Sendable {
     try container.encode(self.ownEffortControl, forKey: .ownEffortControl)
     try container.encode(self.chatInFolder, forKey: .chatInFolder)
     try container.encodeIfPresent(self.folderTerminal, forKey: .folderTerminal)
+    try container.encodeIfPresent(self.chatTerminal, forKey: .chatTerminal)
   }
 }
 
@@ -18503,38 +18987,73 @@ public struct ComparisonFeaturesDto: Codable, Equatable, Sendable {
   }
 }
 
-/// A folder's machine, which every chat in the folder runs on.
+/// The terminal a chat is on ([ComposerOptions.chatTerminal]).
+public struct ChatTerminal: Codable, Equatable, Sendable {
+  /// As `terminal.select` names it; null for none, and for one that the account
+  /// can't use or that is gone: its turns name none then.
+  public var id: String?
+
+  public init(
+    id: String? = nil
+  ) {
+    self.id = id
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.id = try container.decodeIfPresent(String.self, forKey: .id)
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encodeIfPresent(self.id, forKey: .id)
+  }
+}
+
+/// The one machine a chat's turns run on: the one its folder fixes, or its coding
+/// agent's own.
 public struct FolderTerminal: Codable, Equatable, Sendable {
   /// The terminal (as `terminal.select` names it) the chat runs on; null
-  /// when the account cannot use the folder's machine, so its turns run on
-  /// none.
+  /// when the account cannot use the machine, so its turns run on none.
   public var id: String?
   /// The machine's name, else its id.
   public var name: String
+  /// It is the coding agent's own, whatever the folder fixes: say that the agent
+  /// runs there, and not that the folder allows no other.
+  public var ofAgent: Bool
 
   public init(
     id: String? = nil,
-    name: String
+    name: String,
+    ofAgent: Bool = false
   ) {
     self.id = id
     self.name = name
+    self.ofAgent = ofAgent
   }
 
   private enum CodingKeys: String, CodingKey {
     case id
     case name
+    case ofAgent
   }
 
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.id = try container.decodeIfPresent(String.self, forKey: .id)
     self.name = try container.decode(String.self, forKey: .name)
+    self.ofAgent = try container.decodeIfPresent(Bool.self, forKey: .ofAgent) ?? false
   }
 
   public func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encodeIfPresent(self.id, forKey: .id)
     try container.encode(self.name, forKey: .name)
+    try container.encode(self.ofAgent, forKey: .ofAgent)
   }
 }
 
@@ -18823,25 +19342,34 @@ public struct AttachmentAvailability: Codable, Equatable, Sendable {
 /// `context.search` and `files.list`.
 public struct ComposerSearch: Codable, Equatable, Sendable {
   public var query: String
+  /// For `skills.search`: asks for the skills on this chat's Open Terminal
+  /// alone, each marked [SkillSummary.onTerminal]. A search without it lists
+  /// the server's.
+  public var onTerminalOf: ComposerOptionsQuery?
 
   public init(
-    query: String = ""
+    query: String = "",
+    onTerminalOf: ComposerOptionsQuery? = nil
   ) {
     self.query = query
+    self.onTerminalOf = onTerminalOf
   }
 
   private enum CodingKeys: String, CodingKey {
     case query
+    case onTerminalOf
   }
 
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.query = try container.decodeIfPresent(String.self, forKey: .query) ?? ""
+    self.onTerminalOf = try container.decodeIfPresent(ComposerOptionsQuery.self, forKey: .onTerminalOf)
   }
 
   public func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(self.query, forKey: .query)
+    try container.encodeIfPresent(self.onTerminalOf, forKey: .onTerminalOf)
   }
 }
 
@@ -18919,21 +19447,26 @@ public struct SkillSummary: Codable, Equatable, Sendable {
   public var id: String
   public var name: String
   public var description: String?
+  /// It is on the chat's Open Terminal, not on the server.
+  public var onTerminal: Bool
 
   public init(
     id: String,
     name: String,
-    description: String? = nil
+    description: String? = nil,
+    onTerminal: Bool = false
   ) {
     self.id = id
     self.name = name
     self.description = description
+    self.onTerminal = onTerminal
   }
 
   private enum CodingKeys: String, CodingKey {
     case id
     case name
     case description
+    case onTerminal
   }
 
   public init(from decoder: Decoder) throws {
@@ -18941,6 +19474,7 @@ public struct SkillSummary: Codable, Equatable, Sendable {
     self.id = try container.decode(String.self, forKey: .id)
     self.name = try container.decode(String.self, forKey: .name)
     self.description = try container.decodeIfPresent(String.self, forKey: .description)
+    self.onTerminal = try container.decodeIfPresent(Bool.self, forKey: .onTerminal) ?? false
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -18948,6 +19482,7 @@ public struct SkillSummary: Codable, Equatable, Sendable {
     try container.encode(self.id, forKey: .id)
     try container.encode(self.name, forKey: .name)
     try container.encodeIfPresent(self.description, forKey: .description)
+    try container.encode(self.onTerminal, forKey: .onTerminal)
   }
 }
 
@@ -21749,21 +22284,29 @@ public struct EmbedDocumentQuery: Codable, Equatable, Sendable {
   /// for one in a chat that isn't that server's: a Direct connection's, an
   /// Apple model's, Hermes's or LibreChat's.
   public var underServerRule: Bool
+  /// Whether an HTML page may ask to send a message, for a window that puts
+  /// it to the person by the core's rule (`page_messages.json`): it posts
+  /// `{"type":"sendMessage","text":"…"}` to `conduitHost`, from its main
+  /// frame. Never for a web page's address.
+  public var asksToSend: Bool
 
   public init(
     embed: EmbedDto,
     reportsHeight: Bool = false,
-    underServerRule: Bool = true
+    underServerRule: Bool = true,
+    asksToSend: Bool = false
   ) {
     self.embed = embed
     self.reportsHeight = reportsHeight
     self.underServerRule = underServerRule
+    self.asksToSend = asksToSend
   }
 
   private enum CodingKeys: String, CodingKey {
     case embed
     case reportsHeight
     case underServerRule
+    case asksToSend
   }
 
   public init(from decoder: Decoder) throws {
@@ -21771,6 +22314,7 @@ public struct EmbedDocumentQuery: Codable, Equatable, Sendable {
     self.embed = try container.decode(EmbedDto.self, forKey: .embed)
     self.reportsHeight = try container.decodeIfPresent(Bool.self, forKey: .reportsHeight) ?? false
     self.underServerRule = try container.decodeIfPresent(Bool.self, forKey: .underServerRule) ?? true
+    self.asksToSend = try container.decodeIfPresent(Bool.self, forKey: .asksToSend) ?? false
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -21778,6 +22322,7 @@ public struct EmbedDocumentQuery: Codable, Equatable, Sendable {
     try container.encode(self.embed, forKey: .embed)
     try container.encode(self.reportsHeight, forKey: .reportsHeight)
     try container.encode(self.underServerRule, forKey: .underServerRule)
+    try container.encode(self.asksToSend, forKey: .asksToSend)
   }
 }
 
@@ -23077,7 +23622,8 @@ public struct FolderSettings: Codable, Equatable, Sendable {
 public struct FolderUpdate: Codable, Equatable, Sendable {
   public var id: String
   public var name: String?
-  /// An empty alias clears the icon.
+  /// An alias of [FolderSettings.iconChoices], or any one emoji, which is
+  /// saved as Open WebUI's own picker saves it. An empty one clears the icon.
   public var icon: String?
   public var systemPrompt: String?
   public var modelIds: [String]?
@@ -23129,11 +23675,50 @@ public struct FolderUpdate: Codable, Equatable, Sendable {
   }
 }
 
+/// Payload of `folders.changeRefused`: a change of a folder that the server
+/// refused after it was answered as saved. The folder is as the server has it
+/// again, and [change] is what was asked for, kept nowhere else: a window says
+/// so and offers it again.
+public struct FolderChangeRefused: Codable, Equatable, Sendable {
+  /// The folder's name.
+  public var name: String
+  public var change: FolderUpdate
+
+  public init(
+    name: String,
+    change: FolderUpdate
+  ) {
+    self.name = name
+    self.change = change
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case name
+    case change
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.name = try container.decode(String.self, forKey: .name)
+    self.change = try container.decode(FolderUpdate.self, forKey: .change)
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(self.name, forKey: .name)
+    try container.encode(self.change, forKey: .change)
+  }
+}
+
 /// Reply to `folders.draftModel`: what a new chat in the folder starts on.
 public struct FolderDraftModel: Codable, Equatable, Sendable {
   public var folderId: String
-  /// Available slots in order. Use the first or the account default if empty.
+  /// Available slots in order; the first is the chat's. Empty while no model of the
+  /// account is known: the chat then has none, whatever is selected elsewhere.
   public var modelIds: [String]
+  /// The folder has no model of its own: [modelIds] is the account's, which changes
+  /// with the Default Model and the selection. Ask again on `models.changed`.
+  public var fromAccount: Bool
   /// The folder saved models, but the server offers none of them.
   public var missing: Bool
   /// Start a stored draft with both slots, even with Advanced off.
@@ -23144,12 +23729,14 @@ public struct FolderDraftModel: Codable, Equatable, Sendable {
   public init(
     folderId: String,
     modelIds: [String] = [],
+    fromAccount: Bool = false,
     missing: Bool = false,
     compare: Bool = false,
     comparisonFallback: Bool = false
   ) {
     self.folderId = folderId
     self.modelIds = modelIds
+    self.fromAccount = fromAccount
     self.missing = missing
     self.compare = compare
     self.comparisonFallback = comparisonFallback
@@ -23158,6 +23745,7 @@ public struct FolderDraftModel: Codable, Equatable, Sendable {
   private enum CodingKeys: String, CodingKey {
     case folderId
     case modelIds
+    case fromAccount
     case missing
     case compare
     case comparisonFallback
@@ -23167,6 +23755,7 @@ public struct FolderDraftModel: Codable, Equatable, Sendable {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.folderId = try container.decode(String.self, forKey: .folderId)
     self.modelIds = try container.decodeIfPresent([String].self, forKey: .modelIds) ?? []
+    self.fromAccount = try container.decodeIfPresent(Bool.self, forKey: .fromAccount) ?? false
     self.missing = try container.decodeIfPresent(Bool.self, forKey: .missing) ?? false
     self.compare = try container.decodeIfPresent(Bool.self, forKey: .compare) ?? false
     self.comparisonFallback = try container.decodeIfPresent(Bool.self, forKey: .comparisonFallback) ?? false
@@ -23176,6 +23765,7 @@ public struct FolderDraftModel: Codable, Equatable, Sendable {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(self.folderId, forKey: .folderId)
     try container.encode(self.modelIds, forKey: .modelIds)
+    try container.encode(self.fromAccount, forKey: .fromAccount)
     try container.encode(self.missing, forKey: .missing)
     try container.encode(self.compare, forKey: .compare)
     try container.encode(self.comparisonFallback, forKey: .comparisonFallback)
@@ -24315,17 +24905,32 @@ public struct HermesSessions: Codable, Equatable, Sendable {
   /// Scheduled Runs is off (pinned ones are listed): the list says so,
   /// with Show.
   public var hiddenScheduledRuns: Int
+  /// The conversations that are not pinned, by project, in the order to show
+  /// them in. Any in no group here stand above them: nobody knows yet where they
+  /// belong. Null: the list is not grouped.
+  public var projects: [HermesProjectGroupDto]?
+  /// Group by Project (`AppSettings.hermesGroupByProject`) can be offered: the
+  /// connection is a Desktop Gateway.
+  public var canGroupByProject: Bool
+  /// It is on, and this gateway is too old to say which project a chat is in.
+  public var projectsTooOld: Bool
 
   public init(
     sessions: [HermesSessionDto] = [],
     archived: [HermesSessionDto] = [],
     archivedFailed: Bool = false,
-    hiddenScheduledRuns: Int = 0
+    hiddenScheduledRuns: Int = 0,
+    projects: [HermesProjectGroupDto]? = nil,
+    canGroupByProject: Bool = false,
+    projectsTooOld: Bool = false
   ) {
     self.sessions = sessions
     self.archived = archived
     self.archivedFailed = archivedFailed
     self.hiddenScheduledRuns = hiddenScheduledRuns
+    self.projects = projects
+    self.canGroupByProject = canGroupByProject
+    self.projectsTooOld = projectsTooOld
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -24333,6 +24938,9 @@ public struct HermesSessions: Codable, Equatable, Sendable {
     case archived
     case archivedFailed
     case hiddenScheduledRuns
+    case projects
+    case canGroupByProject
+    case projectsTooOld
   }
 
   public init(from decoder: Decoder) throws {
@@ -24341,6 +24949,9 @@ public struct HermesSessions: Codable, Equatable, Sendable {
     self.archived = try container.decodeIfPresent([HermesSessionDto].self, forKey: .archived) ?? []
     self.archivedFailed = try container.decodeIfPresent(Bool.self, forKey: .archivedFailed) ?? false
     self.hiddenScheduledRuns = try container.decodeIfPresent(Int.self, forKey: .hiddenScheduledRuns) ?? 0
+    self.projects = try container.decodeIfPresent([HermesProjectGroupDto].self, forKey: .projects)
+    self.canGroupByProject = try container.decodeIfPresent(Bool.self, forKey: .canGroupByProject) ?? false
+    self.projectsTooOld = try container.decodeIfPresent(Bool.self, forKey: .projectsTooOld) ?? false
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -24349,6 +24960,64 @@ public struct HermesSessions: Codable, Equatable, Sendable {
     try container.encode(self.archived, forKey: .archived)
     try container.encode(self.archivedFailed, forKey: .archivedFailed)
     try container.encode(self.hiddenScheduledRuns, forKey: .hiddenScheduledRuns)
+    try container.encodeIfPresent(self.projects, forKey: .projects)
+    try container.encode(self.canGroupByProject, forKey: .canGroupByProject)
+    try container.encode(self.projectsTooOld, forKey: .projectsTooOld)
+  }
+}
+
+/// One project's conversations in the Hermes list.
+public struct HermesProjectGroupDto: Codable, Equatable, Sendable {
+  /// Hermes's id, by which a window keeps the group closed. Null for the
+  /// conversations in no project.
+  public var id: String?
+  /// Its name; empty for the conversations in none, which the window names.
+  public var name: String
+  /// `#rrggbb`, where somebody chose one.
+  public var color: String?
+  /// One of its conversations is unread.
+  public var unread: Bool
+  /// Its conversations, newest first ([HermesSessionDto.id]).
+  public var sessionIds: [String]
+
+  public init(
+    id: String? = nil,
+    name: String = "",
+    color: String? = nil,
+    unread: Bool = false,
+    sessionIds: [String] = []
+  ) {
+    self.id = id
+    self.name = name
+    self.color = color
+    self.unread = unread
+    self.sessionIds = sessionIds
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id
+    case name
+    case color
+    case unread
+    case sessionIds
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.id = try container.decodeIfPresent(String.self, forKey: .id)
+    self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+    self.color = try container.decodeIfPresent(String.self, forKey: .color)
+    self.unread = try container.decodeIfPresent(Bool.self, forKey: .unread) ?? false
+    self.sessionIds = try container.decodeIfPresent([String].self, forKey: .sessionIds) ?? []
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encodeIfPresent(self.id, forKey: .id)
+    try container.encode(self.name, forKey: .name)
+    try container.encodeIfPresent(self.color, forKey: .color)
+    try container.encode(self.unread, forKey: .unread)
+    try container.encode(self.sessionIds, forKey: .sessionIds)
   }
 }
 
@@ -29196,46 +29865,43 @@ public struct HermesRoomMessage: Codable, Equatable, Sendable {
   }
 }
 
-/// Reply to `hermes.rooms.send`.
-///
-/// Sent: Hermes has the words (the field clears). Otherwise the words stay
-/// in the field: refused before Hermes posted anything (with Hermes's
-/// [detail] when it gave one), or unclear -- Hermes may have them, and
-/// sending again posts them at most once (the room's view keeps
-/// [HermesRoomView.unsentText] until its log settles it).
-public struct HermesRoomSendResult: Codable, Equatable, Sendable {
-  public var sent: Bool
-  public var refused: Bool
-  public var detail: String?
+/// Params for `hermes.rooms.sendAgain` and `hermes.rooms.dropUnsent`.
+public struct HermesRoomUnsentRef: Codable, Equatable, Sendable {
+  public var roomId: String
+  /// The message's row ([HermesRoomItemDto.key]).
+  public var key: String
+  /// The Hermes connection this was asked under (`HermesChanged.connection`):
+  /// refused (`sessionExpired`) once another connection is in use.
+  public var connection: String?
 
   public init(
-    sent: Bool = false,
-    refused: Bool = false,
-    detail: String? = nil
+    roomId: String,
+    key: String,
+    connection: String? = nil
   ) {
-    self.sent = sent
-    self.refused = refused
-    self.detail = detail
+    self.roomId = roomId
+    self.key = key
+    self.connection = connection
   }
 
   private enum CodingKeys: String, CodingKey {
-    case sent
-    case refused
-    case detail
+    case roomId
+    case key
+    case connection
   }
 
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
-    self.sent = try container.decodeIfPresent(Bool.self, forKey: .sent) ?? false
-    self.refused = try container.decodeIfPresent(Bool.self, forKey: .refused) ?? false
-    self.detail = try container.decodeIfPresent(String.self, forKey: .detail)
+    self.roomId = try container.decode(String.self, forKey: .roomId)
+    self.key = try container.decode(String.self, forKey: .key)
+    self.connection = try container.decodeIfPresent(String.self, forKey: .connection)
   }
 
   public func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
-    try container.encode(self.sent, forKey: .sent)
-    try container.encode(self.refused, forKey: .refused)
-    try container.encodeIfPresent(self.detail, forKey: .detail)
+    try container.encode(self.roomId, forKey: .roomId)
+    try container.encode(self.key, forKey: .key)
+    try container.encodeIfPresent(self.connection, forKey: .connection)
   }
 }
 
@@ -29402,6 +30068,43 @@ public enum HermesRoomItemKind: Codable, Hashable, Sendable {
   }
 }
 
+/// What became of a message written here that Hermes doesn't have.
+public enum HermesRoomSendState: Codable, Hashable, Sendable {
+  /// On its way.
+  case sending
+  /// Not sent: it waits for `hermes.rooms.sendAgain` or
+  /// `hermes.rooms.dropUnsent`.
+  case failed
+  /// A value this build does not know, from a newer core, kept as it came.
+  case unknown(String)
+
+  public init(rawValue: String) {
+    switch rawValue {
+    case "sending": self = .sending
+    case "failed": self = .failed
+    default: self = .unknown(rawValue)
+    }
+  }
+
+  /// The value as it goes on the wire.
+  public var rawValue: String {
+    switch self {
+    case .sending: return "sending"
+    case .failed: return "failed"
+    case .unknown(let raw): return raw
+    }
+  }
+
+  public init(from decoder: Decoder) throws {
+    self.init(rawValue: try decoder.singleValueContainer().decode(String.self))
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(rawValue)
+  }
+}
+
 /// What a notice line says.
 public enum HermesRoomNoticeKind: Codable, Hashable, Sendable {
   case turnFailed
@@ -29530,10 +30233,13 @@ public struct HermesRoomItemDto: Codable, Equatable, Sendable {
   /// `message`: the same author wrote the row before (no name or face).
   public var continued: Bool
   public var createdAtMs: Int?
+  /// `message`: null once Hermes has it.
+  public var send: HermesRoomSendState?
   /// `notice`.
   public var notice: HermesRoomNoticeKind?
-  /// `notice`: the bot it is about, by name; and Hermes's reason.
+  /// `notice`: the bot it is about, by name.
   public var memberName: String?
+  /// Hermes's reason for a `notice`, or for a `message` that isn't sent.
   public var detail: String?
   /// `route`.
   public var route: HermesRoomRouteKind?
@@ -29556,6 +30262,7 @@ public struct HermesRoomItemDto: Codable, Equatable, Sendable {
     text: String = "",
     continued: Bool = false,
     createdAtMs: Int? = nil,
+    send: HermesRoomSendState? = nil,
     notice: HermesRoomNoticeKind? = nil,
     memberName: String? = nil,
     detail: String? = nil,
@@ -29576,6 +30283,7 @@ public struct HermesRoomItemDto: Codable, Equatable, Sendable {
     self.text = text
     self.continued = continued
     self.createdAtMs = createdAtMs
+    self.send = send
     self.notice = notice
     self.memberName = memberName
     self.detail = detail
@@ -29598,6 +30306,7 @@ public struct HermesRoomItemDto: Codable, Equatable, Sendable {
     case text
     case continued
     case createdAtMs
+    case send
     case notice
     case memberName
     case detail
@@ -29621,6 +30330,7 @@ public struct HermesRoomItemDto: Codable, Equatable, Sendable {
     self.text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
     self.continued = try container.decodeIfPresent(Bool.self, forKey: .continued) ?? false
     self.createdAtMs = try container.decodeIfPresent(Int.self, forKey: .createdAtMs)
+    self.send = try container.decodeIfPresent(HermesRoomSendState.self, forKey: .send)
     self.notice = try container.decodeIfPresent(HermesRoomNoticeKind.self, forKey: .notice)
     self.memberName = try container.decodeIfPresent(String.self, forKey: .memberName)
     self.detail = try container.decodeIfPresent(String.self, forKey: .detail)
@@ -29644,6 +30354,7 @@ public struct HermesRoomItemDto: Codable, Equatable, Sendable {
     try container.encode(self.text, forKey: .text)
     try container.encode(self.continued, forKey: .continued)
     try container.encodeIfPresent(self.createdAtMs, forKey: .createdAtMs)
+    try container.encodeIfPresent(self.send, forKey: .send)
     try container.encodeIfPresent(self.notice, forKey: .notice)
     try container.encodeIfPresent(self.memberName, forKey: .memberName)
     try container.encodeIfPresent(self.detail, forKey: .detail)
@@ -29842,10 +30553,6 @@ public struct HermesRoomView: Codable, Equatable, Sendable {
   public var running: Bool
   /// Its bots are at work: Stop applies.
   public var working: Bool
-  public var sending: Bool
-  /// Words Hermes may or may not have; sending them again posts them at
-  /// most once.
-  public var unsentText: String?
   /// Who-answers modes Hermes offers (none: Hermes cannot choose).
   public var routingModes: [HermesRoomRouting]
   public var items: [HermesRoomItemDto]
@@ -29863,8 +30570,6 @@ public struct HermesRoomView: Codable, Equatable, Sendable {
     readFailed: Bool = false,
     running: Bool = false,
     working: Bool = false,
-    sending: Bool = false,
-    unsentText: String? = nil,
     routingModes: [HermesRoomRouting] = [],
     items: [HermesRoomItemDto] = [],
     members: [HermesRoomMemberStatusDto] = [],
@@ -29879,8 +30584,6 @@ public struct HermesRoomView: Codable, Equatable, Sendable {
     self.readFailed = readFailed
     self.running = running
     self.working = working
-    self.sending = sending
-    self.unsentText = unsentText
     self.routingModes = routingModes
     self.items = items
     self.members = members
@@ -29897,8 +30600,6 @@ public struct HermesRoomView: Codable, Equatable, Sendable {
     case readFailed
     case running
     case working
-    case sending
-    case unsentText
     case routingModes
     case items
     case members
@@ -29916,8 +30617,6 @@ public struct HermesRoomView: Codable, Equatable, Sendable {
     self.readFailed = try container.decodeIfPresent(Bool.self, forKey: .readFailed) ?? false
     self.running = try container.decodeIfPresent(Bool.self, forKey: .running) ?? false
     self.working = try container.decodeIfPresent(Bool.self, forKey: .working) ?? false
-    self.sending = try container.decodeIfPresent(Bool.self, forKey: .sending) ?? false
-    self.unsentText = try container.decodeIfPresent(String.self, forKey: .unsentText)
     self.routingModes = try container.decodeIfPresent([HermesRoomRouting].self, forKey: .routingModes) ?? []
     self.items = try container.decodeIfPresent([HermesRoomItemDto].self, forKey: .items) ?? []
     self.members = try container.decodeIfPresent([HermesRoomMemberStatusDto].self, forKey: .members) ?? []
@@ -29935,8 +30634,6 @@ public struct HermesRoomView: Codable, Equatable, Sendable {
     try container.encode(self.readFailed, forKey: .readFailed)
     try container.encode(self.running, forKey: .running)
     try container.encode(self.working, forKey: .working)
-    try container.encode(self.sending, forKey: .sending)
-    try container.encodeIfPresent(self.unsentText, forKey: .unsentText)
     try container.encode(self.routingModes, forKey: .routingModes)
     try container.encode(self.items, forKey: .items)
     try container.encode(self.members, forKey: .members)
@@ -30467,21 +31164,26 @@ public struct HermesSideTaskStart: Codable, Equatable, Sendable {
   /// `btw` or `background`.
   public var kind: String
   public var text: String
+  /// The command as it stood in the message box (`/bg Which tide?`).
+  public var typed: String?
 
   public init(
     chatId: String,
     kind: String,
-    text: String
+    text: String,
+    typed: String? = nil
   ) {
     self.chatId = chatId
     self.kind = kind
     self.text = text
+    self.typed = typed
   }
 
   private enum CodingKeys: String, CodingKey {
     case chatId
     case kind
     case text
+    case typed
   }
 
   public init(from decoder: Decoder) throws {
@@ -30489,6 +31191,7 @@ public struct HermesSideTaskStart: Codable, Equatable, Sendable {
     self.chatId = try container.decode(String.self, forKey: .chatId)
     self.kind = try container.decode(String.self, forKey: .kind)
     self.text = try container.decode(String.self, forKey: .text)
+    self.typed = try container.decodeIfPresent(String.self, forKey: .typed)
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -30496,6 +31199,7 @@ public struct HermesSideTaskStart: Codable, Equatable, Sendable {
     try container.encode(self.chatId, forKey: .chatId)
     try container.encode(self.kind, forKey: .kind)
     try container.encode(self.text, forKey: .text)
+    try container.encodeIfPresent(self.typed, forKey: .typed)
   }
 }
 
@@ -30686,6 +31390,44 @@ public struct HermesQueuedTurnRef: Codable, Equatable, Sendable {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(self.chatId, forKey: .chatId)
     try container.encode(self.turnId, forKey: .turnId)
+    try container.encodeIfPresent(self.connection, forKey: .connection)
+  }
+}
+
+/// Params for `hermes.work.queueAgain`: the words of a turn just removed.
+public struct HermesQueuedAgain: Codable, Equatable, Sendable {
+  public var chatId: String
+  public var text: String
+  /// [HermesWork.connection] as the turn was removed.
+  public var connection: String?
+
+  public init(
+    chatId: String,
+    text: String,
+    connection: String? = nil
+  ) {
+    self.chatId = chatId
+    self.text = text
+    self.connection = connection
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case chatId
+    case text
+    case connection
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.chatId = try container.decode(String.self, forKey: .chatId)
+    self.text = try container.decode(String.self, forKey: .text)
+    self.connection = try container.decodeIfPresent(String.self, forKey: .connection)
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(self.chatId, forKey: .chatId)
+    try container.encode(self.text, forKey: .text)
     try container.encodeIfPresent(self.connection, forKey: .connection)
   }
 }
@@ -31443,30 +32185,38 @@ public struct HermesCompact: Codable, Equatable, Sendable {
   public var chatId: String
   /// What the summary should keep in view.
   public var focus: String?
+  /// The command as it stood in the message box. Null for a compaction asked for
+  /// elsewhere, whose [focus] is none of the chat's draft.
+  public var typed: String?
 
   public init(
     chatId: String,
-    focus: String? = nil
+    focus: String? = nil,
+    typed: String? = nil
   ) {
     self.chatId = chatId
     self.focus = focus
+    self.typed = typed
   }
 
   private enum CodingKeys: String, CodingKey {
     case chatId
     case focus
+    case typed
   }
 
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.chatId = try container.decode(String.self, forKey: .chatId)
     self.focus = try container.decodeIfPresent(String.self, forKey: .focus)
+    self.typed = try container.decodeIfPresent(String.self, forKey: .typed)
   }
 
   public func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(self.chatId, forKey: .chatId)
     try container.encodeIfPresent(self.focus, forKey: .focus)
+    try container.encodeIfPresent(self.typed, forKey: .typed)
   }
 }
 
@@ -36022,6 +36772,10 @@ public struct ModelSummary: Codable, Equatable, Sendable {
   /// say nothing about it (`Capabilities.temporaryChatsOff`). False for a
   /// Direct connection the server keeps, though that has a [connection].
   public var fromDevice: Bool
+  /// It is not the account's own, but of another service: a Direct connection,
+  /// also one kept in the account, Apple's model, or Hermes's. Picked last in some
+  /// chat, it is no choice for a new one in an account's folder.
+  public var otherService: Bool
   /// Absent for Ollama Cloud, server-relayed and non-Ollama models.
   public var ollama: OllamaModelRef?
   /// A direct model's maker (or provider): the id of a logo in the
@@ -36048,6 +36802,7 @@ public struct ModelSummary: Codable, Equatable, Sendable {
     capabilities: [String] = [],
     connection: String? = nil,
     fromDevice: Bool = false,
+    otherService: Bool = false,
     ollama: OllamaModelRef? = nil,
     logo: String? = nil,
     agent: TerminalAgentDto? = nil,
@@ -36061,6 +36816,7 @@ public struct ModelSummary: Codable, Equatable, Sendable {
     self.capabilities = capabilities
     self.connection = connection
     self.fromDevice = fromDevice
+    self.otherService = otherService
     self.ollama = ollama
     self.logo = logo
     self.agent = agent
@@ -36076,6 +36832,7 @@ public struct ModelSummary: Codable, Equatable, Sendable {
     case capabilities
     case connection
     case fromDevice
+    case otherService
     case ollama
     case logo
     case agent
@@ -36092,6 +36849,7 @@ public struct ModelSummary: Codable, Equatable, Sendable {
     self.capabilities = try container.decodeIfPresent([String].self, forKey: .capabilities) ?? []
     self.connection = try container.decodeIfPresent(String.self, forKey: .connection)
     self.fromDevice = try container.decodeIfPresent(Bool.self, forKey: .fromDevice) ?? false
+    self.otherService = try container.decodeIfPresent(Bool.self, forKey: .otherService) ?? false
     self.ollama = try container.decodeIfPresent(OllamaModelRef.self, forKey: .ollama)
     self.logo = try container.decodeIfPresent(String.self, forKey: .logo)
     self.agent = try container.decodeIfPresent(TerminalAgentDto.self, forKey: .agent)
@@ -36108,6 +36866,7 @@ public struct ModelSummary: Codable, Equatable, Sendable {
     try container.encode(self.capabilities, forKey: .capabilities)
     try container.encodeIfPresent(self.connection, forKey: .connection)
     try container.encode(self.fromDevice, forKey: .fromDevice)
+    try container.encode(self.otherService, forKey: .otherService)
     try container.encodeIfPresent(self.ollama, forKey: .ollama)
     try container.encodeIfPresent(self.logo, forKey: .logo)
     try container.encodeIfPresent(self.agent, forKey: .agent)
@@ -36127,6 +36886,13 @@ public struct ModelList: Codable, Equatable, Sendable {
   /// when the server offers none, which the composer shows rather than
   /// discovering at send time.
   public var selectedId: String?
+  /// What [selectedId] is called in this chat, where [models] names another:
+  /// the chat is on a saved Hermes connection that is not the one in use,
+  /// whose agent has the same id. A message there asks whether to switch.
+  public var selectedName: String?
+  /// The account's own models couldn't be read, and no other service offers
+  /// one: trying again may help, choosing can't.
+  public var accountUnread: Bool
   /// The picker's first list, as mobile's: the pinned models, or with
   /// none pinned the first few, the default and the selected one.
   public var featuredIds: [String]
@@ -36137,6 +36903,10 @@ public struct ModelList: Codable, Equatable, Sendable {
   public var canPin: Bool
   /// The account's default model (Settings › Personalization).
   public var defaultId: String?
+  /// The service of the Default Model in Settings has yet to say what it
+  /// offers: that [models] lacks the model doesn't mean it is gone.
+  /// `models.changed` comes as that ends.
+  public var defaultUnread: Bool
   /// The selected terminal's coding agents, listed after the account's
   /// models under "Coding Agents" (core's `terminalAgentModelsProvider`):
   /// only the server's own terminals offer them, only in a saved chat
@@ -36166,10 +36936,13 @@ public struct ModelList: Codable, Equatable, Sendable {
     models: [ModelSummary] = [],
     showImageGenerationModel: Bool = false,
     selectedId: String? = nil,
+    selectedName: String? = nil,
+    accountUnread: Bool = false,
     featuredIds: [String] = [],
     moreSections: [ModelSection] = [],
     canPin: Bool = false,
     defaultId: String? = nil,
+    defaultUnread: Bool = false,
     agents: [ModelSummary] = [],
     agentNames: [String: String] = [:],
     chatAgent: String? = nil,
@@ -36178,10 +36951,13 @@ public struct ModelList: Codable, Equatable, Sendable {
     self.models = models
     self.showImageGenerationModel = showImageGenerationModel
     self.selectedId = selectedId
+    self.selectedName = selectedName
+    self.accountUnread = accountUnread
     self.featuredIds = featuredIds
     self.moreSections = moreSections
     self.canPin = canPin
     self.defaultId = defaultId
+    self.defaultUnread = defaultUnread
     self.agents = agents
     self.agentNames = agentNames
     self.chatAgent = chatAgent
@@ -36192,10 +36968,13 @@ public struct ModelList: Codable, Equatable, Sendable {
     case models
     case showImageGenerationModel
     case selectedId
+    case selectedName
+    case accountUnread
     case featuredIds
     case moreSections
     case canPin
     case defaultId
+    case defaultUnread
     case agents
     case agentNames
     case chatAgent
@@ -36207,10 +36986,13 @@ public struct ModelList: Codable, Equatable, Sendable {
     self.models = try container.decodeIfPresent([ModelSummary].self, forKey: .models) ?? []
     self.showImageGenerationModel = try container.decodeIfPresent(Bool.self, forKey: .showImageGenerationModel) ?? false
     self.selectedId = try container.decodeIfPresent(String.self, forKey: .selectedId)
+    self.selectedName = try container.decodeIfPresent(String.self, forKey: .selectedName)
+    self.accountUnread = try container.decodeIfPresent(Bool.self, forKey: .accountUnread) ?? false
     self.featuredIds = try container.decodeIfPresent([String].self, forKey: .featuredIds) ?? []
     self.moreSections = try container.decodeIfPresent([ModelSection].self, forKey: .moreSections) ?? []
     self.canPin = try container.decodeIfPresent(Bool.self, forKey: .canPin) ?? false
     self.defaultId = try container.decodeIfPresent(String.self, forKey: .defaultId)
+    self.defaultUnread = try container.decodeIfPresent(Bool.self, forKey: .defaultUnread) ?? false
     self.agents = try container.decodeIfPresent([ModelSummary].self, forKey: .agents) ?? []
     self.agentNames = try container.decodeIfPresent([String: String].self, forKey: .agentNames) ?? [:]
     self.chatAgent = try container.decodeIfPresent(String.self, forKey: .chatAgent)
@@ -36222,10 +37004,13 @@ public struct ModelList: Codable, Equatable, Sendable {
     try container.encode(self.models, forKey: .models)
     try container.encode(self.showImageGenerationModel, forKey: .showImageGenerationModel)
     try container.encodeIfPresent(self.selectedId, forKey: .selectedId)
+    try container.encodeIfPresent(self.selectedName, forKey: .selectedName)
+    try container.encode(self.accountUnread, forKey: .accountUnread)
     try container.encode(self.featuredIds, forKey: .featuredIds)
     try container.encode(self.moreSections, forKey: .moreSections)
     try container.encode(self.canPin, forKey: .canPin)
     try container.encodeIfPresent(self.defaultId, forKey: .defaultId)
+    try container.encode(self.defaultUnread, forKey: .defaultUnread)
     try container.encode(self.agents, forKey: .agents)
     try container.encode(self.agentNames, forKey: .agentNames)
     try container.encodeIfPresent(self.chatAgent, forKey: .chatAgent)
@@ -36396,31 +37181,48 @@ public struct ModelSection: Codable, Equatable, Sendable {
   }
 }
 
-/// Params for `models.refresh`, for a picker that opens and for Sync Now. Its
-/// answer waits for no list: `models.changed` tells what the reading brought.
+/// Params for `models.refresh`, for a picker that opens, for Sync Now, for New Chat and
+/// for a message without a model. `models.changed` tells what the reading brought.
 public struct RefreshModels: Codable, Equatable, Sendable {
   /// The person asked for it (Sync Now): read now, not only once the list is
   /// a minute old, as for a picker that opens.
   public var asked: Bool
+  /// Answered once the lists are read and the default is worked out, or can't
+  /// be, five seconds later at most; otherwise at once.
+  public var wait: Bool
+  /// A new chat starts: only the account's server is asked, and only for its default
+  /// model. Nothing is, where a Default Model is set. Answered at once, also with
+  /// [wait].
+  public var newChat: Bool
 
   public init(
-    asked: Bool = false
+    asked: Bool = false,
+    wait: Bool = false,
+    newChat: Bool = false
   ) {
     self.asked = asked
+    self.wait = wait
+    self.newChat = newChat
   }
 
   private enum CodingKeys: String, CodingKey {
     case asked
+    case wait
+    case newChat
   }
 
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.asked = try container.decodeIfPresent(Bool.self, forKey: .asked) ?? false
+    self.wait = try container.decodeIfPresent(Bool.self, forKey: .wait) ?? false
+    self.newChat = try container.decodeIfPresent(Bool.self, forKey: .newChat) ?? false
   }
 
   public func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(self.asked, forKey: .asked)
+    try container.encode(self.wait, forKey: .wait)
+    try container.encode(self.newChat, forKey: .newChat)
   }
 }
 
@@ -37244,35 +38046,48 @@ public struct NotePageDto: Codable, Equatable, Sendable {
   }
 }
 
-/// Params for `notes.get`: the note, and the page to read (by default the
-/// main page).
+/// Params for `notes.get` and `notes.discardDraft`: the note, and the page (by
+/// default the main page). [accountId]: as in [NoteRef]. With [newest] `notes.get`
+/// asks the server before it takes the note stored here.
 public struct NoteOpen: Codable, Equatable, Sendable {
   public var id: String
   public var pageId: String?
+  public var newest: Bool
+  public var accountId: String?
 
   public init(
     id: String,
-    pageId: String? = nil
+    pageId: String? = nil,
+    newest: Bool = false,
+    accountId: String? = nil
   ) {
     self.id = id
     self.pageId = pageId
+    self.newest = newest
+    self.accountId = accountId
   }
 
   private enum CodingKeys: String, CodingKey {
     case id
     case pageId
+    case newest
+    case accountId
   }
 
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.id = try container.decode(String.self, forKey: .id)
     self.pageId = try container.decodeIfPresent(String.self, forKey: .pageId)
+    self.newest = try container.decodeIfPresent(Bool.self, forKey: .newest) ?? false
+    self.accountId = try container.decodeIfPresent(String.self, forKey: .accountId)
   }
 
   public func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(self.id, forKey: .id)
     try container.encodeIfPresent(self.pageId, forKey: .pageId)
+    try container.encode(self.newest, forKey: .newest)
+    try container.encodeIfPresent(self.accountId, forKey: .accountId)
   }
 }
 
@@ -37416,25 +38231,30 @@ public struct NoteRecordings: Codable, Equatable, Sendable {
 /// Params for `notes.addRecording`: an audio file the window recorded, which
 /// the daemon moves into the account's storage before anything else, then
 /// uploads and attaches to page [pageId] (by default the main page).
+/// [accountId]: the one the recording was made under, as in [NoteRef].
 public struct NoteRecordingAdd: Codable, Equatable, Sendable {
   public var noteId: String
   public var path: String
   public var pageId: String?
+  public var accountId: String?
 
   public init(
     noteId: String,
     path: String,
-    pageId: String? = nil
+    pageId: String? = nil,
+    accountId: String? = nil
   ) {
     self.noteId = noteId
     self.path = path
     self.pageId = pageId
+    self.accountId = accountId
   }
 
   private enum CodingKeys: String, CodingKey {
     case noteId
     case path
     case pageId
+    case accountId
   }
 
   public init(from decoder: Decoder) throws {
@@ -37442,6 +38262,7 @@ public struct NoteRecordingAdd: Codable, Equatable, Sendable {
     self.noteId = try container.decode(String.self, forKey: .noteId)
     self.path = try container.decode(String.self, forKey: .path)
     self.pageId = try container.decodeIfPresent(String.self, forKey: .pageId)
+    self.accountId = try container.decodeIfPresent(String.self, forKey: .accountId)
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -37449,37 +38270,44 @@ public struct NoteRecordingAdd: Codable, Equatable, Sendable {
     try container.encode(self.noteId, forKey: .noteId)
     try container.encode(self.path, forKey: .path)
     try container.encodeIfPresent(self.pageId, forKey: .pageId)
+    try container.encodeIfPresent(self.accountId, forKey: .accountId)
   }
 }
 
-/// Params naming one of a note's waiting recordings.
+/// Params naming one of a note's waiting recordings. [accountId]: as in [NoteRef].
 public struct NoteRecordingRef: Codable, Equatable, Sendable {
   public var noteId: String
   public var id: String
+  public var accountId: String?
 
   public init(
     noteId: String,
-    id: String
+    id: String,
+    accountId: String? = nil
   ) {
     self.noteId = noteId
     self.id = id
+    self.accountId = accountId
   }
 
   private enum CodingKeys: String, CodingKey {
     case noteId
     case id
+    case accountId
   }
 
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.noteId = try container.decode(String.self, forKey: .noteId)
     self.id = try container.decode(String.self, forKey: .id)
+    self.accountId = try container.decodeIfPresent(String.self, forKey: .accountId)
   }
 
   public func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(self.noteId, forKey: .noteId)
     try container.encode(self.id, forKey: .id)
+    try container.encodeIfPresent(self.accountId, forKey: .accountId)
   }
 }
 
@@ -37529,26 +38357,30 @@ public struct NoteFile: Codable, Equatable, Sendable {
 
 /// Params for `notes.attach`: a file already uploaded through `/upload`,
 /// linked from page [pageId] (by default the main page) on a server with
-/// pages.
+/// pages. [accountId]: as in [NoteRef].
 public struct NoteAttach: Codable, Equatable, Sendable {
   public var noteId: String
   public var file: NoteFile
   public var pageId: String?
+  public var accountId: String?
 
   public init(
     noteId: String,
     file: NoteFile,
-    pageId: String? = nil
+    pageId: String? = nil,
+    accountId: String? = nil
   ) {
     self.noteId = noteId
     self.file = file
     self.pageId = pageId
+    self.accountId = accountId
   }
 
   private enum CodingKeys: String, CodingKey {
     case noteId
     case file
     case pageId
+    case accountId
   }
 
   public init(from decoder: Decoder) throws {
@@ -37556,6 +38388,7 @@ public struct NoteAttach: Codable, Equatable, Sendable {
     self.noteId = try container.decode(String.self, forKey: .noteId)
     self.file = try container.decode(NoteFile.self, forKey: .file)
     self.pageId = try container.decodeIfPresent(String.self, forKey: .pageId)
+    self.accountId = try container.decodeIfPresent(String.self, forKey: .accountId)
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -37563,30 +38396,36 @@ public struct NoteAttach: Codable, Equatable, Sendable {
     try container.encode(self.noteId, forKey: .noteId)
     try container.encode(self.file, forKey: .file)
     try container.encodeIfPresent(self.pageId, forKey: .pageId)
+    try container.encodeIfPresent(self.accountId, forKey: .accountId)
   }
 }
 
 /// Params for `notes.detach`: the file comes out of the file list and out
-/// of page [pageId]'s links (by default the main page's).
+/// of page [pageId]'s links (by default the main page's). [accountId]: as in
+/// [NoteRef].
 public struct NoteDetach: Codable, Equatable, Sendable {
   public var noteId: String
   public var fileId: String
   public var pageId: String?
+  public var accountId: String?
 
   public init(
     noteId: String,
     fileId: String,
-    pageId: String? = nil
+    pageId: String? = nil,
+    accountId: String? = nil
   ) {
     self.noteId = noteId
     self.fileId = fileId
     self.pageId = pageId
+    self.accountId = accountId
   }
 
   private enum CodingKeys: String, CodingKey {
     case noteId
     case fileId
     case pageId
+    case accountId
   }
 
   public init(from decoder: Decoder) throws {
@@ -37594,6 +38433,7 @@ public struct NoteDetach: Codable, Equatable, Sendable {
     self.noteId = try container.decode(String.self, forKey: .noteId)
     self.fileId = try container.decode(String.self, forKey: .fileId)
     self.pageId = try container.decodeIfPresent(String.self, forKey: .pageId)
+    self.accountId = try container.decodeIfPresent(String.self, forKey: .accountId)
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -37601,6 +38441,7 @@ public struct NoteDetach: Codable, Equatable, Sendable {
     try container.encode(self.noteId, forKey: .noteId)
     try container.encode(self.fileId, forKey: .fileId)
     try container.encodeIfPresent(self.pageId, forKey: .pageId)
+    try container.encodeIfPresent(self.accountId, forKey: .accountId)
   }
 }
 
@@ -37710,27 +38551,39 @@ public struct NoteSave: Codable, Equatable, Sendable {
 }
 
 /// Params naming one note.
+///
+/// [accountId]: the account the note was opened under (an account's id, as
+/// [AccountRef.accountId]). With another one active the request is refused with
+/// `auth.sessionExpired`, `reason: account`. Two accounts can have a note of the
+/// same id, shared between them: with none named, the note is taken for that of the
+/// account that opened it last.
 public struct NoteRef: Codable, Equatable, Sendable {
   public var id: String
+  public var accountId: String?
 
   public init(
-    id: String
+    id: String,
+    accountId: String? = nil
   ) {
     self.id = id
+    self.accountId = accountId
   }
 
   private enum CodingKeys: String, CodingKey {
     case id
+    case accountId
   }
 
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.id = try container.decode(String.self, forKey: .id)
+    self.accountId = try container.decodeIfPresent(String.self, forKey: .accountId)
   }
 
   public func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(self.id, forKey: .id)
+    try container.encodeIfPresent(self.accountId, forKey: .accountId)
   }
 }
 
@@ -37767,7 +38620,9 @@ public struct NotePin: Codable, Equatable, Sendable {
 
 /// Params for `notes.generateTitle` and `notes.enhance`: the note as it is
 /// in the editor, which may be ahead of what is saved, and the model to
-/// ask -- by default the one selected for chats.
+/// ask. Without one, or with one that isn't the note's server's: the model
+/// chosen for chats where it is that server's, else the one new chats start
+/// on, else the server's first.
 public struct NoteAi: Codable, Equatable, Sendable {
   public var ops: [[String: JSONValue]]
   public var model: String?
@@ -39185,9 +40040,13 @@ public struct PromptInput: Codable, Equatable, Sendable {
   /// `text`, `textarea`, `select` or `number`.
   public var type: String
   public var placeholder: String?
+  /// Of a `select`, one of [options]. Without it nothing is chosen at first.
   public var defaultValue: String?
   public var required: Bool
   public var options: [String]
+  /// The least and the most a `number` may be, where the prompt says so.
+  public var min: Double?
+  public var max: Double?
 
   public init(
     name: String,
@@ -39196,7 +40055,9 @@ public struct PromptInput: Codable, Equatable, Sendable {
     placeholder: String? = nil,
     defaultValue: String? = nil,
     required: Bool = false,
-    options: [String] = []
+    options: [String] = [],
+    min: Double? = nil,
+    max: Double? = nil
   ) {
     self.name = name
     self.label = label
@@ -39205,6 +40066,8 @@ public struct PromptInput: Codable, Equatable, Sendable {
     self.defaultValue = defaultValue
     self.required = required
     self.options = options
+    self.min = min
+    self.max = max
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -39215,6 +40078,8 @@ public struct PromptInput: Codable, Equatable, Sendable {
     case defaultValue
     case required
     case options
+    case min
+    case max
   }
 
   public init(from decoder: Decoder) throws {
@@ -39226,6 +40091,8 @@ public struct PromptInput: Codable, Equatable, Sendable {
     self.defaultValue = try container.decodeIfPresent(String.self, forKey: .defaultValue)
     self.required = try container.decodeIfPresent(Bool.self, forKey: .required) ?? false
     self.options = try container.decodeIfPresent([String].self, forKey: .options) ?? []
+    self.min = try container.decodeIfPresent(Double.self, forKey: .min)
+    self.max = try container.decodeIfPresent(Double.self, forKey: .max)
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -39237,6 +40104,8 @@ public struct PromptInput: Codable, Equatable, Sendable {
     try container.encodeIfPresent(self.defaultValue, forKey: .defaultValue)
     try container.encode(self.required, forKey: .required)
     try container.encode(self.options, forKey: .options)
+    try container.encodeIfPresent(self.min, forKey: .min)
+    try container.encodeIfPresent(self.max, forKey: .max)
   }
 }
 
@@ -39274,80 +40143,40 @@ public struct RenderedPrompt: Codable, Equatable, Sendable {
   }
 }
 
-/// Names a composer's draft: a stored chat's, or a new chat's (in a
-/// folder, or none). Params for `drafts.get`.
+/// Names a composer's draft: a stored chat's, a new chat's (in a folder, or
+/// none), or a channel's. Params for `drafts.get`.
 public struct DraftRef: Codable, Equatable, Sendable {
   /// Null for a chat not started yet.
   public var chatId: String?
   /// A new chat's folder ("New Chat in Folder"); ignored with a [chatId].
   public var folderId: String?
-
-  public init(
-    chatId: String? = nil,
-    folderId: String? = nil
-  ) {
-    self.chatId = chatId
-    self.folderId = folderId
-  }
-
-  private enum CodingKeys: String, CodingKey {
-    case chatId
-    case folderId
-  }
-
-  public init(from decoder: Decoder) throws {
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    self.chatId = try container.decodeIfPresent(String.self, forKey: .chatId)
-    self.folderId = try container.decodeIfPresent(String.self, forKey: .folderId)
-  }
-
-  public func encode(to encoder: Encoder) throws {
-    var container = encoder.container(keyedBy: CodingKeys.self)
-    try container.encodeIfPresent(self.chatId, forKey: .chatId)
-    try container.encodeIfPresent(self.folderId, forKey: .folderId)
-  }
-}
-
-/// Params for `drafts.save`: what the composer holds now. What is null stays
-/// as it is stored.
-public struct DraftSave: Codable, Equatable, Sendable {
-  public var chatId: String?
-  public var folderId: String?
-  /// Empty: the draft has no words.
-  public var text: String?
-  /// All that the message holds beside its words, in order.
-  public var items: [DraftItemDto]?
-  /// The id of the model that somebody picked for this new chat, by hand, by a
-  /// handoff or a link; empty where nobody did, on whatever model it stands.
-  /// Null for one that came with the draft and is not offered now
-  /// ([DraftModelDto.state]): sent as an id, it is picked anew.
-  public var model: String?
-  /// The account that had the chats as it was written, of either server:
-  /// refused (`auth.sessionExpired`) once another one has them.
+  /// A channel's message box, and no chat's.
+  public var channelId: String?
+  /// The box of the thread of this message in [channelId].
+  public var threadId: String?
+  /// Of a channel: the account it is in. Refused (`auth.sessionExpired`) once
+  /// another one is in use.
   public var account: String?
 
   public init(
     chatId: String? = nil,
     folderId: String? = nil,
-    text: String? = nil,
-    items: [DraftItemDto]? = nil,
-    model: String? = nil,
+    channelId: String? = nil,
+    threadId: String? = nil,
     account: String? = nil
   ) {
     self.chatId = chatId
     self.folderId = folderId
-    self.text = text
-    self.items = items
-    self.model = model
+    self.channelId = channelId
+    self.threadId = threadId
     self.account = account
   }
 
   private enum CodingKeys: String, CodingKey {
     case chatId
     case folderId
-    case text
-    case items
-    case model
+    case channelId
+    case threadId
     case account
   }
 
@@ -39355,9 +40184,8 @@ public struct DraftSave: Codable, Equatable, Sendable {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.chatId = try container.decodeIfPresent(String.self, forKey: .chatId)
     self.folderId = try container.decodeIfPresent(String.self, forKey: .folderId)
-    self.text = try container.decodeIfPresent(String.self, forKey: .text)
-    self.items = try container.decodeIfPresent([DraftItemDto].self, forKey: .items)
-    self.model = try container.decodeIfPresent(String.self, forKey: .model)
+    self.channelId = try container.decodeIfPresent(String.self, forKey: .channelId)
+    self.threadId = try container.decodeIfPresent(String.self, forKey: .threadId)
     self.account = try container.decodeIfPresent(String.self, forKey: .account)
   }
 
@@ -39365,10 +40193,115 @@ public struct DraftSave: Codable, Equatable, Sendable {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encodeIfPresent(self.chatId, forKey: .chatId)
     try container.encodeIfPresent(self.folderId, forKey: .folderId)
+    try container.encodeIfPresent(self.channelId, forKey: .channelId)
+    try container.encodeIfPresent(self.threadId, forKey: .threadId)
+    try container.encodeIfPresent(self.account, forKey: .account)
+  }
+}
+
+/// Params for `drafts.save`: what the composer holds now. What is null stays
+/// as it is stored, but for [DraftSave.mentions]
+/// and [DraftSave.answers], which go with the text.
+public struct DraftSave: Codable, Equatable, Sendable {
+  public var chatId: String?
+  public var folderId: String?
+  /// Empty: the draft has no words.
+  public var text: String?
+  /// What was picked in [text] (`@`, `$`). It is written with that: null beside a
+  /// text clears what was stored, and without one it is not looked at. One counts
+  /// only while its name stands at its place.
+  public var mentions: [ComposerMentionDto]?
+  /// All that the message holds beside its words, in order.
+  public var items: [DraftItemDto]?
+  /// The id of the model that somebody picked for this new chat, by hand, by a
+  /// handoff or a link; empty where nobody did, on whatever model it stands.
+  /// Without [text] and [items] it is picked now: the one listed under that id.
+  /// With them it only goes along: one the draft has under that id already stays
+  /// the one it was, also while another service lists the id. Null leaves the
+  /// draft's as it is, as for words for two models that met.
+  public var model: String?
+  /// The account that had the chats as it was written, of either server:
+  /// refused (`auth.sessionExpired`) once another one has them.
+  public var account: String?
+  /// The messages of [Draft.returned] that the window has: what they brought is
+  /// the draft's from now on, and [text] and [items] take its place. Alone, that
+  /// is all it says. One that isn't named stays as it is, whatever is stored.
+  public var returned: [String]?
+  /// As in [DraftRef]. Such a box keeps [text] with its [mentions], and [answers].
+  public var channelId: String?
+  public var threadId: String?
+  /// The message that [text] answers in a channel. As with [mentions], null beside
+  /// a text clears what was stored, and without one it is not looked at.
+  public var answers: DraftAnswerDto?
+
+  public init(
+    chatId: String? = nil,
+    folderId: String? = nil,
+    text: String? = nil,
+    mentions: [ComposerMentionDto]? = nil,
+    items: [DraftItemDto]? = nil,
+    model: String? = nil,
+    account: String? = nil,
+    returned: [String]? = nil,
+    channelId: String? = nil,
+    threadId: String? = nil,
+    answers: DraftAnswerDto? = nil
+  ) {
+    self.chatId = chatId
+    self.folderId = folderId
+    self.text = text
+    self.mentions = mentions
+    self.items = items
+    self.model = model
+    self.account = account
+    self.returned = returned
+    self.channelId = channelId
+    self.threadId = threadId
+    self.answers = answers
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case chatId
+    case folderId
+    case text
+    case mentions
+    case items
+    case model
+    case account
+    case returned
+    case channelId
+    case threadId
+    case answers
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.chatId = try container.decodeIfPresent(String.self, forKey: .chatId)
+    self.folderId = try container.decodeIfPresent(String.self, forKey: .folderId)
+    self.text = try container.decodeIfPresent(String.self, forKey: .text)
+    self.mentions = try container.decodeIfPresent([ComposerMentionDto].self, forKey: .mentions)
+    self.items = try container.decodeIfPresent([DraftItemDto].self, forKey: .items)
+    self.model = try container.decodeIfPresent(String.self, forKey: .model)
+    self.account = try container.decodeIfPresent(String.self, forKey: .account)
+    self.returned = try container.decodeIfPresent([String].self, forKey: .returned)
+    self.channelId = try container.decodeIfPresent(String.self, forKey: .channelId)
+    self.threadId = try container.decodeIfPresent(String.self, forKey: .threadId)
+    self.answers = try container.decodeIfPresent(DraftAnswerDto.self, forKey: .answers)
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encodeIfPresent(self.chatId, forKey: .chatId)
+    try container.encodeIfPresent(self.folderId, forKey: .folderId)
     try container.encodeIfPresent(self.text, forKey: .text)
+    try container.encodeIfPresent(self.mentions, forKey: .mentions)
     try container.encodeIfPresent(self.items, forKey: .items)
     try container.encodeIfPresent(self.model, forKey: .model)
     try container.encodeIfPresent(self.account, forKey: .account)
+    try container.encodeIfPresent(self.returned, forKey: .returned)
+    try container.encodeIfPresent(self.channelId, forKey: .channelId)
+    try container.encodeIfPresent(self.threadId, forKey: .threadId)
+    try container.encodeIfPresent(self.answers, forKey: .answers)
   }
 }
 
@@ -39376,6 +40309,9 @@ public struct DraftSave: Codable, Equatable, Sendable {
 /// `ComposerDraftStore`). Reply to `drafts.get` and `drafts.save`.
 public struct Draft: Codable, Equatable, Sendable {
   public var text: String
+  /// What was picked in [text], where its name stands; null: nothing. The host's
+  /// own composer keeps its own.
+  public var mentions: [ComposerMentionDto]?
   /// False where nothing is kept: a temporary or read-only chat, or no
   /// account database. The composer then holds the text only while open.
   public var stored: Bool
@@ -39386,40 +40322,110 @@ public struct Draft: Codable, Equatable, Sendable {
   /// `drafts.get`. Null where nobody did, or nothing is unsent: the usual one
   /// then.
   public var model: DraftModelDto?
+  /// Stands for the account's stored drafts, in the reply to `drafts.get`: the same
+  /// word for as long as they are there, and another once they were deleted. Null
+  /// where it can't be told, and from a host whose own composer keeps the drafts.
+  /// It means nothing else.
+  public var keptIn: String?
+  /// The messages that were not sent and are in this answer again, by their ids.
+  /// They are kept beside the draft until a save names them
+  /// ([DraftSave.returned]): this answer can be lost, or come too late.
+  public var returned: [String]?
+  /// The message that [text] answers in a channel, as it was then. It can be gone
+  /// by now: the words go out as an ordinary message then.
+  public var answers: DraftAnswerDto?
 
   public init(
     text: String = "",
+    mentions: [ComposerMentionDto]? = nil,
     stored: Bool = true,
     items: [DraftItemDto]? = nil,
-    model: DraftModelDto? = nil
+    model: DraftModelDto? = nil,
+    keptIn: String? = nil,
+    returned: [String]? = nil,
+    answers: DraftAnswerDto? = nil
   ) {
     self.text = text
+    self.mentions = mentions
     self.stored = stored
     self.items = items
     self.model = model
+    self.keptIn = keptIn
+    self.returned = returned
+    self.answers = answers
   }
 
   private enum CodingKeys: String, CodingKey {
     case text
+    case mentions
     case stored
     case items
     case model
+    case keptIn
+    case returned
+    case answers
   }
 
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+    self.mentions = try container.decodeIfPresent([ComposerMentionDto].self, forKey: .mentions)
     self.stored = try container.decodeIfPresent(Bool.self, forKey: .stored) ?? true
     self.items = try container.decodeIfPresent([DraftItemDto].self, forKey: .items)
     self.model = try container.decodeIfPresent(DraftModelDto.self, forKey: .model)
+    self.keptIn = try container.decodeIfPresent(String.self, forKey: .keptIn)
+    self.returned = try container.decodeIfPresent([String].self, forKey: .returned)
+    self.answers = try container.decodeIfPresent(DraftAnswerDto.self, forKey: .answers)
   }
 
   public func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(self.text, forKey: .text)
+    try container.encodeIfPresent(self.mentions, forKey: .mentions)
     try container.encode(self.stored, forKey: .stored)
     try container.encodeIfPresent(self.items, forKey: .items)
     try container.encodeIfPresent(self.model, forKey: .model)
+    try container.encodeIfPresent(self.keptIn, forKey: .keptIn)
+    try container.encodeIfPresent(self.returned, forKey: .returned)
+    try container.encodeIfPresent(self.answers, forKey: .answers)
+  }
+}
+
+/// A channel's message that unsent words answer.
+public struct DraftAnswerDto: Codable, Equatable, Sendable {
+  public var id: String
+  /// Who wrote it, and its text.
+  public var name: String
+  public var text: String
+
+  public init(
+    id: String,
+    name: String = "",
+    text: String = ""
+  ) {
+    self.id = id
+    self.name = name
+    self.text = text
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id
+    case name
+    case text
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.id = try container.decode(String.self, forKey: .id)
+    self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+    self.text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(self.id, forKey: .id)
+    try container.encode(self.name, forKey: .name)
+    try container.encode(self.text, forKey: .text)
   }
 }
 
@@ -39884,7 +40890,7 @@ public enum QueuePhase: Codable, Hashable, Sendable {
 ///
 /// Every draft waiting when the answer finishes goes out as one message
 /// (the texts joined by a blank line, the files in order), as Open WebUI's
-/// own queue does. Queued drafts live in the daemon's memory only.
+/// own queue does.
 public struct QueueState: Codable, Equatable, Sendable {
   public var chatId: String
   public var drafts: [QueuedDraftDto]
@@ -39915,8 +40921,8 @@ public struct QueueState: Codable, Equatable, Sendable {
   /// batch with nothing to stop: `queue.retry` is the way then.
   public var sendNowOffered: Bool
   /// A message typed now would be queued rather than sent: an answer is
-  /// running in a chat that takes queued turns, on every backend but a
-  /// Hermes Desktop Gateway ([hermes]).
+  /// running in a chat that takes queued turns. That is every chat but a
+  /// Hermes session's own on a Desktop Gateway ([hermes]).
   public var offer: Bool
   /// A reply is being written in the chat: one streaming, or a Hermes
   /// Desktop turn the gateway runs (a recovered one too). With [stop],
@@ -39929,9 +40935,13 @@ public struct QueueState: Codable, Equatable, Sendable {
   public var stop: Bool
   /// What a Hermes Desktop Gateway takes while it works.
   public var hermes: QueueHermes
+  /// What is queued here is in the chat's message box again if Conduit ends
+  /// before it was sent. False in a chat that keeps no drafts, such as a
+  /// temporary one: it is lost then.
+  public var kept: Bool
   /// Only on `queue.add`'s reply: the first message queued in the queue
   /// controller's life (the app's on a phone, each chat's on a daemon).
-  /// Queued messages are not kept across a restart, which is said once.
+  /// Only where they are not [kept], which is said once.
   public var firstInSession: Bool
 
   public init(
@@ -39947,6 +40957,7 @@ public struct QueueState: Codable, Equatable, Sendable {
     answering: Bool = false,
     stop: Bool = false,
     hermes: QueueHermes = .none,
+    kept: Bool = false,
     firstInSession: Bool = false
   ) {
     self.chatId = chatId
@@ -39961,6 +40972,7 @@ public struct QueueState: Codable, Equatable, Sendable {
     self.answering = answering
     self.stop = stop
     self.hermes = hermes
+    self.kept = kept
     self.firstInSession = firstInSession
   }
 
@@ -39977,6 +40989,7 @@ public struct QueueState: Codable, Equatable, Sendable {
     case answering
     case stop
     case hermes
+    case kept
     case firstInSession
   }
 
@@ -39994,6 +41007,7 @@ public struct QueueState: Codable, Equatable, Sendable {
     self.answering = try container.decodeIfPresent(Bool.self, forKey: .answering) ?? false
     self.stop = try container.decodeIfPresent(Bool.self, forKey: .stop) ?? false
     self.hermes = try container.decodeIfPresent(QueueHermes.self, forKey: .hermes) ?? .none
+    self.kept = try container.decodeIfPresent(Bool.self, forKey: .kept) ?? false
     self.firstInSession = try container.decodeIfPresent(Bool.self, forKey: .firstInSession) ?? false
   }
 
@@ -40011,6 +41025,7 @@ public struct QueueState: Codable, Equatable, Sendable {
     try container.encode(self.answering, forKey: .answering)
     try container.encode(self.stop, forKey: .stop)
     try container.encode(self.hermes, forKey: .hermes)
+    try container.encode(self.kept, forKey: .kept)
     try container.encode(self.firstInSession, forKey: .firstInSession)
   }
 }
@@ -40025,6 +41040,11 @@ public struct QueueAdd: Codable, Equatable, Sendable {
   /// server's files.
   public var fileIds: [String]
   public var context: [ContextAttachmentDto]
+  /// The windows' message box queues what it holds: the draft stored for it
+  /// (`drafts.get`), words and files, is empty once the message is stored,
+  /// as with `turns.send`'s `fromDraft`. Nothing where it isn't stored
+  /// ([QueueState.kept]).
+  public var fromDraft: Bool
   /// Queue in the app's open chat (`chats.open`), as `turns.send`'s
   /// `openChat`: [chatId] is that chat's. Refused (`rpc.unsupported`) by a
   /// host with no such chat; refused (`conflict`) once another is open.
@@ -40046,6 +41066,7 @@ public struct QueueAdd: Codable, Equatable, Sendable {
     mentions: [ComposerMentionDto] = [],
     fileIds: [String] = [],
     context: [ContextAttachmentDto] = [],
+    fromDraft: Bool = false,
     openChat: Bool = false,
     shownTray: [String]? = nil
   ) {
@@ -40054,6 +41075,7 @@ public struct QueueAdd: Codable, Equatable, Sendable {
     self.mentions = mentions
     self.fileIds = fileIds
     self.context = context
+    self.fromDraft = fromDraft
     self.openChat = openChat
     self.shownTray = shownTray
   }
@@ -40064,6 +41086,7 @@ public struct QueueAdd: Codable, Equatable, Sendable {
     case mentions
     case fileIds
     case context
+    case fromDraft
     case openChat
     case shownTray
   }
@@ -40075,6 +41098,7 @@ public struct QueueAdd: Codable, Equatable, Sendable {
     self.mentions = try container.decodeIfPresent([ComposerMentionDto].self, forKey: .mentions) ?? []
     self.fileIds = try container.decodeIfPresent([String].self, forKey: .fileIds) ?? []
     self.context = try container.decodeIfPresent([ContextAttachmentDto].self, forKey: .context) ?? []
+    self.fromDraft = try container.decodeIfPresent(Bool.self, forKey: .fromDraft) ?? false
     self.openChat = try container.decodeIfPresent(Bool.self, forKey: .openChat) ?? false
     self.shownTray = try container.decodeIfPresent([String].self, forKey: .shownTray)
   }
@@ -40086,6 +41110,7 @@ public struct QueueAdd: Codable, Equatable, Sendable {
     try container.encode(self.mentions, forKey: .mentions)
     try container.encode(self.fileIds, forKey: .fileIds)
     try container.encode(self.context, forKey: .context)
+    try container.encode(self.fromDraft, forKey: .fromDraft)
     try container.encode(self.openChat, forKey: .openChat)
     try container.encodeIfPresent(self.shownTray, forKey: .shownTray)
   }
@@ -40866,7 +41891,7 @@ public struct ReleaseNotesState: Codable, Equatable, Sendable {
   /// The after-update banner shows: this launch is the first since an
   /// update with notes, or the banner was not dismissed yet.
   public var banner: Bool
-  /// What the banner or the Release Notes sheet shows, oldest first.
+  /// What the banner or the Release Notes sheet shows, newest first.
   public var notes: [ReleaseNoteDto]
 
   public init(
@@ -41343,6 +42368,8 @@ public enum ServerAddressProblemCode: Codable, Hashable, Sendable {
   /// Not tried: the server is set to Always use Tailscale, which has no route
   /// to its address.
   case tailscaleAlwaysNoRoute
+  /// The server's device turned this one away on the tailnet.
+  case tailscaleNotAllowed
   /// Not tried: a list of saved servers could not be read.
   case savedServersUnread
   case notOpenWebUi
@@ -41390,6 +42417,7 @@ public enum ServerAddressProblemCode: Codable, Hashable, Sendable {
     case "tailscaleAlwaysNotConnected": self = .tailscaleAlwaysNotConnected
     case "tailscaleAlwaysNotInBuild": self = .tailscaleAlwaysNotInBuild
     case "tailscaleAlwaysNoRoute": self = .tailscaleAlwaysNoRoute
+    case "tailscaleNotAllowed": self = .tailscaleNotAllowed
     case "savedServersUnread": self = .savedServersUnread
     case "notOpenWebUi": self = .notOpenWebUi
     case "serverUnavailable": self = .serverUnavailable
@@ -41433,6 +42461,7 @@ public enum ServerAddressProblemCode: Codable, Hashable, Sendable {
     case .tailscaleAlwaysNotConnected: return "tailscaleAlwaysNotConnected"
     case .tailscaleAlwaysNotInBuild: return "tailscaleAlwaysNotInBuild"
     case .tailscaleAlwaysNoRoute: return "tailscaleAlwaysNoRoute"
+    case .tailscaleNotAllowed: return "tailscaleNotAllowed"
     case .savedServersUnread: return "savedServersUnread"
     case .notOpenWebUi: return "notOpenWebUi"
     case .serverUnavailable: return "serverUnavailable"
@@ -42388,7 +43417,8 @@ public struct ServerAddressEditResult: Codable, Equatable, Sendable {
 }
 
 /// Payload of `servers.changed`: a saved server's name or addresses
-/// changed, or which of them is in use. Fetch `servers.addresses.list`.
+/// changed, or which of them is in use (fetch `servers.addresses.list`), or
+/// whether the core can reach it (`servers.status`).
 public struct ServersChanged: Codable, Equatable, Sendable {
   public var serverId: String?
 
@@ -42752,6 +43782,9 @@ public struct AppSettingsDto: Codable, Equatable, Sendable {
   /// Auto-Send in the chats that are not an Open WebUI account's
   /// (`ComposerOptions.accountAutoSend`).
   public var voiceAutoSendFinal: Bool
+  /// Hold the microphone, or its key, to talk: in Standard calls, from their
+  /// start on, and in dictation.
+  public var voiceHoldToTalk: Bool
   public var ttsEngine: String
   /// The device voice, by identifier and name.
   public var ttsVoice: String?
@@ -42765,6 +43798,8 @@ public struct AppSettingsDto: Codable, Equatable, Sendable {
   /// The chats a scheduled agent starts each time it runs are listed with
   /// the other Hermes chats (a pinned one always is).
   public var hermesShowScheduledSessions: Bool
+  /// The Hermes chats stand under their projects (`HermesSessions.projects`).
+  public var hermesGroupByProject: Bool
   /// Every message action, by id, in the order Settings lists them
   /// (core's catalog: `copy`, `tts`, `regenerate`, ...). Not a setting.
   public var messageActions: [String]
@@ -42793,6 +43828,7 @@ public struct AppSettingsDto: Codable, Equatable, Sendable {
     voiceSilenceDuration: Int = 2000,
     voiceBargeInEnabled: Bool = false,
     voiceAutoSendFinal: Bool = false,
+    voiceHoldToTalk: Bool = false,
     ttsEngine: String = "device",
     ttsVoice: String? = nil,
     ttsVoiceName: String? = nil,
@@ -42801,6 +43837,7 @@ public struct AppSettingsDto: Codable, Equatable, Sendable {
     ttsSpeed: Double = 1.0,
     directVoiceProvider: DirectVoiceProviderDto? = nil,
     hermesShowScheduledSessions: Bool = true,
+    hermesGroupByProject: Bool = false,
     messageActions: [String] = [],
     defaultInlineMessageActions: [String] = []
   ) {
@@ -42825,6 +43862,7 @@ public struct AppSettingsDto: Codable, Equatable, Sendable {
     self.voiceSilenceDuration = voiceSilenceDuration
     self.voiceBargeInEnabled = voiceBargeInEnabled
     self.voiceAutoSendFinal = voiceAutoSendFinal
+    self.voiceHoldToTalk = voiceHoldToTalk
     self.ttsEngine = ttsEngine
     self.ttsVoice = ttsVoice
     self.ttsVoiceName = ttsVoiceName
@@ -42833,6 +43871,7 @@ public struct AppSettingsDto: Codable, Equatable, Sendable {
     self.ttsSpeed = ttsSpeed
     self.directVoiceProvider = directVoiceProvider
     self.hermesShowScheduledSessions = hermesShowScheduledSessions
+    self.hermesGroupByProject = hermesGroupByProject
     self.messageActions = messageActions
     self.defaultInlineMessageActions = defaultInlineMessageActions
   }
@@ -42859,6 +43898,7 @@ public struct AppSettingsDto: Codable, Equatable, Sendable {
     case voiceSilenceDuration
     case voiceBargeInEnabled
     case voiceAutoSendFinal
+    case voiceHoldToTalk
     case ttsEngine
     case ttsVoice
     case ttsVoiceName
@@ -42867,6 +43907,7 @@ public struct AppSettingsDto: Codable, Equatable, Sendable {
     case ttsSpeed
     case directVoiceProvider
     case hermesShowScheduledSessions
+    case hermesGroupByProject
     case messageActions
     case defaultInlineMessageActions
   }
@@ -42894,6 +43935,7 @@ public struct AppSettingsDto: Codable, Equatable, Sendable {
     self.voiceSilenceDuration = try container.decodeIfPresent(Int.self, forKey: .voiceSilenceDuration) ?? 2000
     self.voiceBargeInEnabled = try container.decodeIfPresent(Bool.self, forKey: .voiceBargeInEnabled) ?? false
     self.voiceAutoSendFinal = try container.decodeIfPresent(Bool.self, forKey: .voiceAutoSendFinal) ?? false
+    self.voiceHoldToTalk = try container.decodeIfPresent(Bool.self, forKey: .voiceHoldToTalk) ?? false
     self.ttsEngine = try container.decodeIfPresent(String.self, forKey: .ttsEngine) ?? "device"
     self.ttsVoice = try container.decodeIfPresent(String.self, forKey: .ttsVoice)
     self.ttsVoiceName = try container.decodeIfPresent(String.self, forKey: .ttsVoiceName)
@@ -42902,6 +43944,7 @@ public struct AppSettingsDto: Codable, Equatable, Sendable {
     self.ttsSpeed = try container.decodeIfPresent(Double.self, forKey: .ttsSpeed) ?? 1.0
     self.directVoiceProvider = try container.decodeIfPresent(DirectVoiceProviderDto.self, forKey: .directVoiceProvider)
     self.hermesShowScheduledSessions = try container.decodeIfPresent(Bool.self, forKey: .hermesShowScheduledSessions) ?? true
+    self.hermesGroupByProject = try container.decodeIfPresent(Bool.self, forKey: .hermesGroupByProject) ?? false
     self.messageActions = try container.decodeIfPresent([String].self, forKey: .messageActions) ?? []
     self.defaultInlineMessageActions = try container.decodeIfPresent([String].self, forKey: .defaultInlineMessageActions) ?? []
   }
@@ -42929,6 +43972,7 @@ public struct AppSettingsDto: Codable, Equatable, Sendable {
     try container.encode(self.voiceSilenceDuration, forKey: .voiceSilenceDuration)
     try container.encode(self.voiceBargeInEnabled, forKey: .voiceBargeInEnabled)
     try container.encode(self.voiceAutoSendFinal, forKey: .voiceAutoSendFinal)
+    try container.encode(self.voiceHoldToTalk, forKey: .voiceHoldToTalk)
     try container.encode(self.ttsEngine, forKey: .ttsEngine)
     try container.encodeIfPresent(self.ttsVoice, forKey: .ttsVoice)
     try container.encodeIfPresent(self.ttsVoiceName, forKey: .ttsVoiceName)
@@ -42937,6 +43981,7 @@ public struct AppSettingsDto: Codable, Equatable, Sendable {
     try container.encode(self.ttsSpeed, forKey: .ttsSpeed)
     try container.encodeIfPresent(self.directVoiceProvider, forKey: .directVoiceProvider)
     try container.encode(self.hermesShowScheduledSessions, forKey: .hermesShowScheduledSessions)
+    try container.encode(self.hermesGroupByProject, forKey: .hermesGroupByProject)
     try container.encode(self.messageActions, forKey: .messageActions)
     try container.encode(self.defaultInlineMessageActions, forKey: .defaultInlineMessageActions)
   }
@@ -42968,6 +44013,7 @@ public struct AppSettingsPatch: Codable, Equatable, Sendable {
   public var voiceSilenceDuration: Int?
   public var voiceBargeInEnabled: Bool?
   public var voiceAutoSendFinal: Bool?
+  public var voiceHoldToTalk: Bool?
   public var ttsEngine: String?
   public var ttsVoice: String?
   public var ttsVoiceName: String?
@@ -42976,6 +44022,7 @@ public struct AppSettingsPatch: Codable, Equatable, Sendable {
   public var ttsSpeed: Double?
   public var directVoiceProvider: DirectVoiceProviderDto?
   public var hermesShowScheduledSessions: Bool?
+  public var hermesGroupByProject: Bool?
   /// [AppSettingsDto] field names to set back to null.
   public var clear: [String]
 
@@ -43001,6 +44048,7 @@ public struct AppSettingsPatch: Codable, Equatable, Sendable {
     voiceSilenceDuration: Int? = nil,
     voiceBargeInEnabled: Bool? = nil,
     voiceAutoSendFinal: Bool? = nil,
+    voiceHoldToTalk: Bool? = nil,
     ttsEngine: String? = nil,
     ttsVoice: String? = nil,
     ttsVoiceName: String? = nil,
@@ -43009,6 +44057,7 @@ public struct AppSettingsPatch: Codable, Equatable, Sendable {
     ttsSpeed: Double? = nil,
     directVoiceProvider: DirectVoiceProviderDto? = nil,
     hermesShowScheduledSessions: Bool? = nil,
+    hermesGroupByProject: Bool? = nil,
     clear: [String] = []
   ) {
     self.computerEnabled = computerEnabled
@@ -43032,6 +44081,7 @@ public struct AppSettingsPatch: Codable, Equatable, Sendable {
     self.voiceSilenceDuration = voiceSilenceDuration
     self.voiceBargeInEnabled = voiceBargeInEnabled
     self.voiceAutoSendFinal = voiceAutoSendFinal
+    self.voiceHoldToTalk = voiceHoldToTalk
     self.ttsEngine = ttsEngine
     self.ttsVoice = ttsVoice
     self.ttsVoiceName = ttsVoiceName
@@ -43040,6 +44090,7 @@ public struct AppSettingsPatch: Codable, Equatable, Sendable {
     self.ttsSpeed = ttsSpeed
     self.directVoiceProvider = directVoiceProvider
     self.hermesShowScheduledSessions = hermesShowScheduledSessions
+    self.hermesGroupByProject = hermesGroupByProject
     self.clear = clear
   }
 
@@ -43065,6 +44116,7 @@ public struct AppSettingsPatch: Codable, Equatable, Sendable {
     case voiceSilenceDuration
     case voiceBargeInEnabled
     case voiceAutoSendFinal
+    case voiceHoldToTalk
     case ttsEngine
     case ttsVoice
     case ttsVoiceName
@@ -43073,6 +44125,7 @@ public struct AppSettingsPatch: Codable, Equatable, Sendable {
     case ttsSpeed
     case directVoiceProvider
     case hermesShowScheduledSessions
+    case hermesGroupByProject
     case clear
   }
 
@@ -43099,6 +44152,7 @@ public struct AppSettingsPatch: Codable, Equatable, Sendable {
     self.voiceSilenceDuration = try container.decodeIfPresent(Int.self, forKey: .voiceSilenceDuration)
     self.voiceBargeInEnabled = try container.decodeIfPresent(Bool.self, forKey: .voiceBargeInEnabled)
     self.voiceAutoSendFinal = try container.decodeIfPresent(Bool.self, forKey: .voiceAutoSendFinal)
+    self.voiceHoldToTalk = try container.decodeIfPresent(Bool.self, forKey: .voiceHoldToTalk)
     self.ttsEngine = try container.decodeIfPresent(String.self, forKey: .ttsEngine)
     self.ttsVoice = try container.decodeIfPresent(String.self, forKey: .ttsVoice)
     self.ttsVoiceName = try container.decodeIfPresent(String.self, forKey: .ttsVoiceName)
@@ -43107,6 +44161,7 @@ public struct AppSettingsPatch: Codable, Equatable, Sendable {
     self.ttsSpeed = try container.decodeIfPresent(Double.self, forKey: .ttsSpeed)
     self.directVoiceProvider = try container.decodeIfPresent(DirectVoiceProviderDto.self, forKey: .directVoiceProvider)
     self.hermesShowScheduledSessions = try container.decodeIfPresent(Bool.self, forKey: .hermesShowScheduledSessions)
+    self.hermesGroupByProject = try container.decodeIfPresent(Bool.self, forKey: .hermesGroupByProject)
     self.clear = try container.decodeIfPresent([String].self, forKey: .clear) ?? []
   }
 
@@ -43133,6 +44188,7 @@ public struct AppSettingsPatch: Codable, Equatable, Sendable {
     try container.encodeIfPresent(self.voiceSilenceDuration, forKey: .voiceSilenceDuration)
     try container.encodeIfPresent(self.voiceBargeInEnabled, forKey: .voiceBargeInEnabled)
     try container.encodeIfPresent(self.voiceAutoSendFinal, forKey: .voiceAutoSendFinal)
+    try container.encodeIfPresent(self.voiceHoldToTalk, forKey: .voiceHoldToTalk)
     try container.encodeIfPresent(self.ttsEngine, forKey: .ttsEngine)
     try container.encodeIfPresent(self.ttsVoice, forKey: .ttsVoice)
     try container.encodeIfPresent(self.ttsVoiceName, forKey: .ttsVoiceName)
@@ -43141,6 +44197,7 @@ public struct AppSettingsPatch: Codable, Equatable, Sendable {
     try container.encodeIfPresent(self.ttsSpeed, forKey: .ttsSpeed)
     try container.encodeIfPresent(self.directVoiceProvider, forKey: .directVoiceProvider)
     try container.encodeIfPresent(self.hermesShowScheduledSessions, forKey: .hermesShowScheduledSessions)
+    try container.encodeIfPresent(self.hermesGroupByProject, forKey: .hermesGroupByProject)
     try container.encode(self.clear, forKey: .clear)
   }
 }
@@ -43545,10 +44602,16 @@ public enum ChatTextDirectionDto: Codable, Hashable, Sendable {
 /// to the web and the phone. Each is the account's own value, else the
 /// server's default for every user, else Open WebUI's. Reply to
 /// `settings.interface` and `settings.setInterface`;
-/// `settings.interfaceChanged` follows a change from any window.
+/// `settings.interfaceChanged` follows a change, from any window or found on the
+/// server, and the server's first word since the start ([keptOnly]).
 public struct InterfaceSettingsDto: Codable, Equatable, Sendable {
   /// An Open WebUI account is signed in, so these apply.
   public var available: Bool
+  /// These are what its server said in an earlier run, as it hasn't answered in
+  /// this one yet. What acts by itself ([responseAutoCopy],
+  /// [responseAutoPlayback], [speechAutoSend]) is off then, whatever the account
+  /// has: not to be shown as its setting.
+  public var keptOnly: Bool
   public var titleAutoGenerate: Bool
   public var autoFollowUps: Bool
   public var autoTags: Bool
@@ -43597,6 +44660,7 @@ public struct InterfaceSettingsDto: Codable, Equatable, Sendable {
 
   public init(
     available: Bool = false,
+    keptOnly: Bool = false,
     titleAutoGenerate: Bool = true,
     autoFollowUps: Bool = true,
     autoTags: Bool = true,
@@ -43623,6 +44687,7 @@ public struct InterfaceSettingsDto: Codable, Equatable, Sendable {
     speechAutoSend: Bool = false
   ) {
     self.available = available
+    self.keptOnly = keptOnly
     self.titleAutoGenerate = titleAutoGenerate
     self.autoFollowUps = autoFollowUps
     self.autoTags = autoTags
@@ -43651,6 +44716,7 @@ public struct InterfaceSettingsDto: Codable, Equatable, Sendable {
 
   private enum CodingKeys: String, CodingKey {
     case available
+    case keptOnly
     case titleAutoGenerate
     case autoFollowUps
     case autoTags
@@ -43680,6 +44746,7 @@ public struct InterfaceSettingsDto: Codable, Equatable, Sendable {
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.available = try container.decodeIfPresent(Bool.self, forKey: .available) ?? false
+    self.keptOnly = try container.decodeIfPresent(Bool.self, forKey: .keptOnly) ?? false
     self.titleAutoGenerate = try container.decodeIfPresent(Bool.self, forKey: .titleAutoGenerate) ?? true
     self.autoFollowUps = try container.decodeIfPresent(Bool.self, forKey: .autoFollowUps) ?? true
     self.autoTags = try container.decodeIfPresent(Bool.self, forKey: .autoTags) ?? true
@@ -43709,6 +44776,7 @@ public struct InterfaceSettingsDto: Codable, Equatable, Sendable {
   public func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(self.available, forKey: .available)
+    try container.encode(self.keptOnly, forKey: .keptOnly)
     try container.encode(self.titleAutoGenerate, forKey: .titleAutoGenerate)
     try container.encode(self.autoFollowUps, forKey: .autoFollowUps)
     try container.encode(self.autoTags, forKey: .autoTags)
@@ -46770,19 +47838,24 @@ public struct TerminalServerDto: Codable, Equatable, Sendable {
   /// One of the user's own devices, which the server reaches through
   /// Tether: listed under Your Devices.
   public var device: Bool
+  /// For the terminal page alone: one of the account's own, which its server
+  /// takes for no chat any more (Open WebUI 0.13.4).
+  public var pageOnly: Bool
 
   public init(
     id: String,
     name: String = "",
     kind: String = "system",
     requiresSavedChat: Bool = false,
-    device: Bool = false
+    device: Bool = false,
+    pageOnly: Bool = false
   ) {
     self.id = id
     self.name = name
     self.kind = kind
     self.requiresSavedChat = requiresSavedChat
     self.device = device
+    self.pageOnly = pageOnly
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -46791,6 +47864,7 @@ public struct TerminalServerDto: Codable, Equatable, Sendable {
     case kind
     case requiresSavedChat
     case device
+    case pageOnly
   }
 
   public init(from decoder: Decoder) throws {
@@ -46800,6 +47874,7 @@ public struct TerminalServerDto: Codable, Equatable, Sendable {
     self.kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "system"
     self.requiresSavedChat = try container.decodeIfPresent(Bool.self, forKey: .requiresSavedChat) ?? false
     self.device = try container.decodeIfPresent(Bool.self, forKey: .device) ?? false
+    self.pageOnly = try container.decodeIfPresent(Bool.self, forKey: .pageOnly) ?? false
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -46809,6 +47884,7 @@ public struct TerminalServerDto: Codable, Equatable, Sendable {
     try container.encode(self.kind, forKey: .kind)
     try container.encode(self.requiresSavedChat, forKey: .requiresSavedChat)
     try container.encode(self.device, forKey: .device)
+    try container.encode(self.pageOnly, forKey: .pageOnly)
   }
 }
 
@@ -46876,7 +47952,8 @@ public struct TerminalServers: Codable, Equatable, Sendable {
 public struct TerminalSelect: Codable, Equatable, Sendable {
   public var serverId: String?
   /// The chat it is selected from, empty for none: a server that needs a
-  /// saved chat is selected from a saved one only.
+  /// saved chat is selected from a saved one only. Where each chat has its own
+  /// (`ComposerOptions.chatTerminal`), a saved one's is that chat's alone.
   public var scopeId: String
 
   public init(
@@ -47007,8 +48084,8 @@ public struct TerminalAttached: Codable, Equatable, Sendable {
   /// Whether the server says it has a terminal at all.
   public var supported: Bool
   /// Whether `terminal.shells` can tell which shells of the page run: not
-  /// for a direct terminal, whose key several people may use, nor for a
-  /// server that may list everyone's.
+  /// for a server that may list everyone's. Of a direct terminal, whose key
+  /// several people may use, those that Conduit began on this device.
   public var listsShells: Bool
   /// What the terminal's listening ports open in.
   public var portsOpenIn: TerminalPortsOpen
@@ -47515,25 +48592,33 @@ public struct TerminalShellDto: Codable, Equatable, Sendable {
 /// without [TerminalAttached.listsShells].
 public struct TerminalShells: Codable, Equatable, Sendable {
   public var shells: [TerminalShellDto]
+  /// A direct terminal's: only the shells that Conduit began on this device,
+  /// which hosts say below the list.
+  public var onlyBegunHere: Bool
 
   public init(
-    shells: [TerminalShellDto] = []
+    shells: [TerminalShellDto] = [],
+    onlyBegunHere: Bool = false
   ) {
     self.shells = shells
+    self.onlyBegunHere = onlyBegunHere
   }
 
   private enum CodingKeys: String, CodingKey {
     case shells
+    case onlyBegunHere
   }
 
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.shells = try container.decodeIfPresent([TerminalShellDto].self, forKey: .shells) ?? []
+    self.onlyBegunHere = try container.decodeIfPresent(Bool.self, forKey: .onlyBegunHere) ?? false
   }
 
   public func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(self.shells, forKey: .shells)
+    try container.encode(self.onlyBegunHere, forKey: .onlyBegunHere)
   }
 }
 
@@ -48212,6 +49297,9 @@ public struct RegenerateTurn: Codable, Equatable, Sendable {
   public var imageGeneration: Bool?
   public var codeInterpreter: Bool?
   public var toolIds: [String]?
+  /// As [SendTurn.earlierMessages]: the same refusal, the same question, and
+  /// the yes to it.
+  public var earlierMessages: String?
 
   public init(
     chatId: String,
@@ -48221,7 +49309,8 @@ public struct RegenerateTurn: Codable, Equatable, Sendable {
     webSearch: Bool? = nil,
     imageGeneration: Bool? = nil,
     codeInterpreter: Bool? = nil,
-    toolIds: [String]? = nil
+    toolIds: [String]? = nil,
+    earlierMessages: String? = nil
   ) {
     self.chatId = chatId
     self.messageId = messageId
@@ -48231,6 +49320,7 @@ public struct RegenerateTurn: Codable, Equatable, Sendable {
     self.imageGeneration = imageGeneration
     self.codeInterpreter = codeInterpreter
     self.toolIds = toolIds
+    self.earlierMessages = earlierMessages
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -48242,6 +49332,7 @@ public struct RegenerateTurn: Codable, Equatable, Sendable {
     case imageGeneration
     case codeInterpreter
     case toolIds
+    case earlierMessages
   }
 
   public init(from decoder: Decoder) throws {
@@ -48254,6 +49345,7 @@ public struct RegenerateTurn: Codable, Equatable, Sendable {
     self.imageGeneration = try container.decodeIfPresent(Bool.self, forKey: .imageGeneration)
     self.codeInterpreter = try container.decodeIfPresent(Bool.self, forKey: .codeInterpreter)
     self.toolIds = try container.decodeIfPresent([String].self, forKey: .toolIds)
+    self.earlierMessages = try container.decodeIfPresent(String.self, forKey: .earlierMessages)
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -48266,6 +49358,7 @@ public struct RegenerateTurn: Codable, Equatable, Sendable {
     try container.encodeIfPresent(self.imageGeneration, forKey: .imageGeneration)
     try container.encodeIfPresent(self.codeInterpreter, forKey: .codeInterpreter)
     try container.encodeIfPresent(self.toolIds, forKey: .toolIds)
+    try container.encodeIfPresent(self.earlierMessages, forKey: .earlierMessages)
   }
 }
 
@@ -48484,6 +49577,9 @@ public struct TurnStarted: Codable, Equatable, Sendable {
   /// The name each of its answers shows, by id, as
   /// `AnswerPresentationDto.displayName`: once stored, it is the same.
   public var displayNames: [String: String]
+  /// A message queued here (Hermes's Send Next), whose turn Hermes began by itself:
+  /// a page shows it as one that is sent. False for another device's.
+  public var queuedHere: Bool
 
   public init(
     chatId: String,
@@ -48491,7 +49587,8 @@ public struct TurnStarted: Codable, Equatable, Sendable {
     model: String,
     companionIds: [String] = [],
     over: [String] = [],
-    displayNames: [String: String] = [:]
+    displayNames: [String: String] = [:],
+    queuedHere: Bool = false
   ) {
     self.chatId = chatId
     self.messageId = messageId
@@ -48499,6 +49596,7 @@ public struct TurnStarted: Codable, Equatable, Sendable {
     self.companionIds = companionIds
     self.over = over
     self.displayNames = displayNames
+    self.queuedHere = queuedHere
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -48508,6 +49606,7 @@ public struct TurnStarted: Codable, Equatable, Sendable {
     case companionIds
     case over
     case displayNames
+    case queuedHere
   }
 
   public init(from decoder: Decoder) throws {
@@ -48518,6 +49617,7 @@ public struct TurnStarted: Codable, Equatable, Sendable {
     self.companionIds = try container.decodeIfPresent([String].self, forKey: .companionIds) ?? []
     self.over = try container.decodeIfPresent([String].self, forKey: .over) ?? []
     self.displayNames = try container.decodeIfPresent([String: String].self, forKey: .displayNames) ?? [:]
+    self.queuedHere = try container.decodeIfPresent(Bool.self, forKey: .queuedHere) ?? false
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -48528,6 +49628,7 @@ public struct TurnStarted: Codable, Equatable, Sendable {
     try container.encode(self.companionIds, forKey: .companionIds)
     try container.encode(self.over, forKey: .over)
     try container.encode(self.displayNames, forKey: .displayNames)
+    try container.encode(self.queuedHere, forKey: .queuedHere)
   }
 }
 
@@ -51143,6 +52244,43 @@ public struct WorkspaceRef: Codable, Equatable, Sendable {
   }
 }
 
+/// `workspace.toggle` params: the side item [id] is to have.
+public struct WorkspaceToggle: Codable, Equatable, Sendable {
+  public var kind: WorkspaceKind
+  public var id: String
+  public var active: Bool
+
+  public init(
+    kind: WorkspaceKind,
+    id: String,
+    active: Bool
+  ) {
+    self.kind = kind
+    self.id = id
+    self.active = active
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case kind
+    case id
+    case active
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.kind = try container.decode(WorkspaceKind.self, forKey: .kind)
+    self.id = try container.decode(String.self, forKey: .id)
+    self.active = try container.decode(Bool.self, forKey: .active)
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(self.kind, forKey: .kind)
+    try container.encode(self.id, forKey: .id)
+    try container.encode(self.active, forKey: .active)
+  }
+}
+
 /// Something a model can be tied to, by id with a name to show.
 public struct WorkspaceRelation: Codable, Equatable, Sendable {
   public var id: String
@@ -53037,7 +54175,8 @@ public enum ErrorCode: Codable, Hashable, Sendable, CustomStringConvertible {
   /// tailnet address while inbuilt Tailscale is on) and the node is not
   /// ready, or has no route to a server set to Always, so the request was not
   /// sent. `args.reason` says why: starting, needsLogin, error, off,
-  /// notInBuild or noRoute; or savedServersUnread, when a list of saved
+  /// notInBuild or noRoute; notAllowed, when the server's device turned this
+  /// one away on the tailnet; or savedServersUnread, when a list of saved
   /// servers that may hold a server set to Always could not be read.
   ///
   /// `net.tailscaleNotConnected`
@@ -53719,8 +54858,9 @@ public enum Methods {
   }
 
   /// The Open WebUI account's Interface settings kept on its server (auto-
-  /// generation, display, rendering, copying, input and voice switches);
-  /// `settings.interfaceChanged` follows a change.
+  /// generation, display, rendering, copying, input and voice switches). It
+  /// answers with what is known at once, and `settings.interfaceChanged` follows
+  /// if the server says something else, or says it for the first time.
   ///
   /// `settings.interface`: no params -> InterfaceSettingsDto.
   public enum SettingsInterface: ConduitMethod {
@@ -56020,6 +57160,23 @@ public enum Methods {
     public typealias Result = ConduitProtocol.CallState
   }
 
+  /// Holds a call to talk: it listens until `calls.endTalking`, which says what
+  /// becomes of what was said. An end of no hold does nothing.
+  ///
+  /// `calls.beginTalking`: no params -> CallState.
+  public enum CallsBeginTalking: ConduitMethod {
+    public static let name = "calls.beginTalking"
+    public typealias Params = EmptyParams
+    public typealias Result = ConduitProtocol.CallState
+  }
+
+  /// `calls.endTalking`: CallEndTalking -> CallState.
+  public enum CallsEndTalking: ConduitMethod {
+    public static let name = "calls.endTalking"
+    public typealias Params = ConduitProtocol.CallEndTalking
+    public typealias Result = ConduitProtocol.CallState
+  }
+
   /// Stops the answer being said; the request a realtime call waits for.
   ///
   /// `calls.skip`: no params -> CallState.
@@ -56727,6 +57884,36 @@ public enum Methods {
     public typealias Result = ConduitProtocol.ChannelMessageDto
   }
 
+  /// What wasn't sent in a channel or a thread, as it is stored here: the answer has
+  /// `unsent` alone. Nothing is asked of the server, so it is there also while
+  /// `channels.messages` can't be read.
+  ///
+  /// `channels.unsent`: ChannelMessagesQuery -> ChannelMessages.
+  public enum ChannelsUnsent: ConduitMethod {
+    public static let name = "channels.unsent"
+    public typealias Params = ConduitProtocol.ChannelMessagesQuery
+    public typealias Result = ConduitProtocol.ChannelMessages
+  }
+
+  /// Lets go of a message of `channels.messages`' `unsent`.
+  ///
+  /// `channels.dropUnsent`: ChannelMessageRef -> OkResult.
+  public enum ChannelsDropUnsent: ConduitMethod {
+    public static let name = "channels.dropUnsent"
+    public typealias Params = ConduitProtocol.ChannelMessageRef
+    public typealias Result = ConduitProtocol.OkResult
+  }
+
+  /// Undoes `channels.dropUnsent` of the message let go of last, in the session it was let
+  /// go of in. The other windows have it with their next read.
+  ///
+  /// `channels.restoreUnsent`: ChannelMessageRef -> ChannelUnsentRestored.
+  public enum ChannelsRestoreUnsent: ConduitMethod {
+    public static let name = "channels.restoreUnsent"
+    public typealias Params = ConduitProtocol.ChannelMessageRef
+    public typealias Result = ConduitProtocol.ChannelUnsentRestored
+  }
+
   /// `channels.editMessage`: ChannelMessageEdit -> ChannelMessageDto.
   public enum ChannelsEditMessage: ConduitMethod {
     public static let name = "channels.editMessage"
@@ -56811,6 +57998,17 @@ public enum Methods {
   public enum ChannelsFocus: ConduitMethod {
     public static let name = "channels.focus"
     public typealias Params = ConduitProtocol.ChannelFocus
+    public typealias Result = ConduitProtocol.OkResult
+  }
+
+  /// Which message the window's next one in a channel answers, or none: as long as
+  /// it is that one, `channels.answerGone` tells whether it is gone. Said again for
+  /// each connection. A window has one at a time.
+  ///
+  /// `channels.answering`: ChannelAnswering -> OkResult.
+  public enum ChannelsAnswering: ConduitMethod {
+    public static let name = "channels.answering"
+    public typealias Params = ConduitProtocol.ChannelAnswering
     public typealias Result = ConduitProtocol.OkResult
   }
 
@@ -56909,10 +58107,10 @@ public enum Methods {
 
   /// Switches a model, prompt or skill on or off; answers with it.
   ///
-  /// `workspace.toggle`: WorkspaceRef -> WorkspaceItem.
+  /// `workspace.toggle`: WorkspaceToggle -> WorkspaceItem.
   public enum WorkspaceToggle: ConduitMethod {
     public static let name = "workspace.toggle"
-    public typealias Params = ConduitProtocol.WorkspaceRef
+    public typealias Params = ConduitProtocol.WorkspaceToggle
     public typealias Result = ConduitProtocol.WorkspaceItem
   }
 
@@ -57731,6 +58929,16 @@ public enum Methods {
     public typealias Result = ConduitProtocol.HermesQueueResult
   }
 
+  /// Queues the words of a turn taken out of a Hermes chat's queue again, last: the
+  /// gateway can't put one back. Also once no turn runs there any more.
+  ///
+  /// `hermes.work.queueAgain`: HermesQueuedAgain -> OkResult.
+  public enum HermesWorkQueueAgain: ConduitMethod {
+    public static let name = "hermes.work.queueAgain"
+    public typealias Params = ConduitProtocol.HermesQueuedAgain
+    public typealias Result = ConduitProtocol.OkResult
+  }
+
   /// A Hermes chat's context window, token totals and plan usage.
   ///
   /// `hermes.context.get`: HermesContextRef -> HermesContextReportDto.
@@ -57833,13 +59041,33 @@ public enum Methods {
     public typealias Result = ConduitProtocol.OkResult
   }
 
-  /// Posts a message in a room.
+  /// Posts a message in a room: answered once it stands there
+  /// ([HermesRoomItemDto.send]), before Hermes has it.
   ///
-  /// `hermes.rooms.send`: HermesRoomMessage -> HermesRoomSendResult.
+  /// `hermes.rooms.send`: HermesRoomMessage -> OkResult.
   public enum HermesRoomsSend: ConduitMethod {
     public static let name = "hermes.rooms.send"
     public typealias Params = ConduitProtocol.HermesRoomMessage
-    public typealias Result = ConduitProtocol.HermesRoomSendResult
+    public typealias Result = ConduitProtocol.OkResult
+  }
+
+  /// Sends a message that wasn't sent once more, at the room's end. Hermes
+  /// posts it once, though it had it already.
+  ///
+  /// `hermes.rooms.sendAgain`: HermesRoomUnsentRef -> OkResult.
+  public enum HermesRoomsSendAgain: ConduitMethod {
+    public static let name = "hermes.rooms.sendAgain"
+    public typealias Params = ConduitProtocol.HermesRoomUnsentRef
+    public typealias Result = ConduitProtocol.OkResult
+  }
+
+  /// Lets go of a message that wasn't sent.
+  ///
+  /// `hermes.rooms.dropUnsent`: HermesRoomUnsentRef -> OkResult.
+  public enum HermesRoomsDropUnsent: ConduitMethod {
+    public static let name = "hermes.rooms.dropUnsent"
+    public typealias Params = ConduitProtocol.HermesRoomUnsentRef
+    public typealias Result = ConduitProtocol.OkResult
   }
 
   /// Stops the room's work.
@@ -58635,6 +59863,8 @@ public let methodSpecs: [MethodSpec] = [
   MethodSpec(name: "calls.pause", params: nil, result: "CallState"),
   MethodSpec(name: "calls.resume", params: nil, result: "CallState"),
   MethodSpec(name: "calls.mute", params: nil, result: "CallState"),
+  MethodSpec(name: "calls.beginTalking", params: nil, result: "CallState"),
+  MethodSpec(name: "calls.endTalking", params: "CallEndTalking", result: "CallState"),
   MethodSpec(name: "calls.skip", params: nil, result: "CallState"),
   MethodSpec(name: "calls.stopWork", params: "CallStopWork", result: "CallState"),
   MethodSpec(name: "calls.report", params: "CallReport", result: "OkResult"),
@@ -58711,6 +59941,9 @@ public let methodSpecs: [MethodSpec] = [
   MethodSpec(name: "channels.leave", params: "ChannelRef", result: "ChannelList"),
   MethodSpec(name: "channels.messages", params: "ChannelMessagesQuery", result: "ChannelMessages"),
   MethodSpec(name: "channels.post", params: "ChannelPost", result: "ChannelMessageDto"),
+  MethodSpec(name: "channels.unsent", params: "ChannelMessagesQuery", result: "ChannelMessages"),
+  MethodSpec(name: "channels.dropUnsent", params: "ChannelMessageRef", result: "OkResult"),
+  MethodSpec(name: "channels.restoreUnsent", params: "ChannelMessageRef", result: "ChannelUnsentRestored"),
   MethodSpec(name: "channels.editMessage", params: "ChannelMessageEdit", result: "ChannelMessageDto"),
   MethodSpec(name: "channels.deleteMessage", params: "ChannelMessageRef", result: "OkResult"),
   MethodSpec(name: "channels.react", params: "ChannelReact", result: "OkResult"),
@@ -58721,6 +59954,7 @@ public let methodSpecs: [MethodSpec] = [
   MethodSpec(name: "channels.open", params: "ChannelRef", result: "ChannelDetails"),
   MethodSpec(name: "channels.resolveLink", params: "ChannelLinkRef", result: "ChannelLinkTarget"),
   MethodSpec(name: "channels.focus", params: "ChannelFocus", result: "OkResult"),
+  MethodSpec(name: "channels.answering", params: "ChannelAnswering", result: "OkResult"),
   MethodSpec(name: "channels.setMuted", params: "ChannelMute", result: "ChannelList"),
   MethodSpec(name: "channels.mentions", params: "ChannelMentionQuery", result: "MentionList"),
   MethodSpec(name: "channels.memberPage", params: "ChannelMemberQuery", result: "ChannelMemberPage"),
@@ -58732,7 +59966,7 @@ public let methodSpecs: [MethodSpec] = [
   MethodSpec(name: "workspace.get", params: "WorkspaceRef", result: "WorkspaceDetail"),
   MethodSpec(name: "workspace.save", params: "WorkspaceSave", result: "WorkspaceDetail"),
   MethodSpec(name: "workspace.delete", params: "WorkspaceRef", result: "OkResult"),
-  MethodSpec(name: "workspace.toggle", params: "WorkspaceRef", result: "WorkspaceItem"),
+  MethodSpec(name: "workspace.toggle", params: "WorkspaceToggle", result: "WorkspaceItem"),
   MethodSpec(name: "workspace.setAccess", params: "WorkspaceAccessEdit", result: "WorkspaceDetail"),
   MethodSpec(name: "workspace.principals", params: "WorkspacePrincipalQuery", result: "WorkspacePrincipals"),
   MethodSpec(name: "workspace.export", params: "WorkspaceExportQuery", result: "WorkspaceExportFile"),
@@ -58826,6 +60060,7 @@ public let methodSpecs: [MethodSpec] = [
   MethodSpec(name: "hermes.work.dismiss", params: "HermesSideTaskRef", result: "OkResult"),
   MethodSpec(name: "hermes.work.editQueued", params: "HermesQueuedTurnEdit", result: "HermesQueueResult"),
   MethodSpec(name: "hermes.work.removeQueued", params: "HermesQueuedTurnRef", result: "HermesQueueResult"),
+  MethodSpec(name: "hermes.work.queueAgain", params: "HermesQueuedAgain", result: "OkResult"),
   MethodSpec(name: "hermes.context.get", params: "HermesContextRef", result: "HermesContextReportDto"),
   MethodSpec(name: "hermes.context.compact", params: "HermesCompact", result: "HermesCompactResultDto"),
   MethodSpec(name: "hermes.decisions.answer", params: "HermesDecisionAnswer", result: "HermesDecisionResult"),
@@ -58837,7 +60072,9 @@ public let methodSpecs: [MethodSpec] = [
   MethodSpec(name: "hermes.rooms.watch", params: "HermesRoomRef", result: "HermesRoomView"),
   MethodSpec(name: "hermes.rooms.unwatch", params: "HermesRoomRef", result: "OkResult"),
   MethodSpec(name: "hermes.rooms.unlist", params: nil, result: "OkResult"),
-  MethodSpec(name: "hermes.rooms.send", params: "HermesRoomMessage", result: "HermesRoomSendResult"),
+  MethodSpec(name: "hermes.rooms.send", params: "HermesRoomMessage", result: "OkResult"),
+  MethodSpec(name: "hermes.rooms.sendAgain", params: "HermesRoomUnsentRef", result: "OkResult"),
+  MethodSpec(name: "hermes.rooms.dropUnsent", params: "HermesRoomUnsentRef", result: "OkResult"),
   MethodSpec(name: "hermes.rooms.stop", params: "HermesRoomRef", result: "HermesRoomStopped"),
   MethodSpec(name: "hermes.rooms.continue", params: "HermesRoomContinue", result: "OkResult"),
   MethodSpec(name: "hermes.rooms.answer", params: "HermesRoomAnswer", result: "OkResult"),
@@ -58912,6 +60149,8 @@ public enum EventNames {
   public static let chatsChanged = "chats.changed"
   /// The server refused a change of a chat. Payload [ChatChangeRefused].
   public static let chatsChangeRefused = "chats.changeRefused"
+  /// The server refused a change of a folder. Payload [FolderChangeRefused].
+  public static let foldersChangeRefused = "folders.changeRefused"
   /// The app's own interface opened another chat, or a new one ([OpenChat]);
   /// unscoped. Only a host inside the phone's app sends it. It ends the
   /// previous open chat's `turn.*` events from that host.
@@ -58920,8 +60159,8 @@ public enum EventNames {
   /// added, switched to, signed in to or removed, from any window. Payload
   /// [AccountsChanged].
   public static let accountsChanged = "accounts.changed"
-  /// A saved server's name or addresses changed, or which address is in
-  /// use. Payload [ServersChanged].
+  /// A saved server's name or addresses changed, which address is in use, or
+  /// whether the core can reach it. Payload [ServersChanged].
   public static let serversChanged = "servers.changed"
   public static let notesChanged = "notes.changed"
   public static let channelsMessage = "channels.message"
@@ -58934,6 +60173,12 @@ public enum EventNames {
   /// An app answered the user alone, under one of a channel's messages.
   /// Payload [ChannelAppReplyEvent], scoped to `channel:<id>`.
   public static let channelsAppReply = "channels.appReply"
+  /// A message that is to be answered is gone (deleted, or not to be read any
+  /// more), or there again: one of `channels.answering`, at once where it is gone
+  /// already. Told before the answer to `channels.post`, too, where the message
+  /// went out as an ordinary one for that reason. Payload [ChannelAnswerChanged],
+  /// scoped to `channel:<id>`.
+  public static let channelsAnswerGone = "channels.answerGone"
   /// Someone else posted in a channel that is not in front of the user.
   /// Payload [ChannelPosted], unscoped (for notifications).
   public static let channelsPosted = "channels.posted"
@@ -58998,8 +60243,9 @@ public enum EventNames {
   /// Core's `AppSettings` changed, from any window or the daemon itself.
   /// No payload; `settings.get` says what they are now.
   public static let settingsChanged = "settings.changed"
-  /// The account's Interface settings changed from a window. No payload;
-  /// `settings.interface` says what they are now.
+  /// The account's Interface settings are others now, whether from a window or
+  /// found so on its server, or the server has said them for the first time since
+  /// the start. No payload; `settings.interface` says what they are now.
   public static let settingsInterfaceChanged = "settings.interfaceChanged"
   /// The notification settings changed (`notifications.get` says how), from
   /// any window, the server's mirror or the daemon itself. No payload.
@@ -59091,6 +60337,7 @@ public let eventSpecs: [EventSpec] = [
   EventSpec(name: "turn.finished", payload: "TurnFinished", scoped: false),
   EventSpec(name: "chats.changed", payload: "ChatsChanged", scoped: false),
   EventSpec(name: "chats.changeRefused", payload: "ChatChangeRefused", scoped: false),
+  EventSpec(name: "folders.changeRefused", payload: "FolderChangeRefused", scoped: false),
   EventSpec(name: "chats.openChanged", payload: "OpenChat", scoped: false),
   EventSpec(name: "accounts.changed", payload: "AccountsChanged", scoped: false),
   EventSpec(name: "servers.changed", payload: "ServersChanged", scoped: false),
@@ -59099,6 +60346,7 @@ public let eventSpecs: [EventSpec] = [
   EventSpec(name: "channels.typing", payload: "ChannelTypingUsers", scoped: true),
   EventSpec(name: "channels.changed", payload: nil, scoped: false),
   EventSpec(name: "channels.appReply", payload: "ChannelAppReplyEvent", scoped: true),
+  EventSpec(name: "channels.answerGone", payload: "ChannelAnswerChanged", scoped: true),
   EventSpec(name: "channels.posted", payload: "ChannelPosted", scoped: false),
   EventSpec(name: "sync.status", payload: "SyncState", scoped: false),
   EventSpec(name: "socket.health", payload: nil, scoped: false),
@@ -59174,6 +60422,10 @@ public enum ConduitEvent: Equatable, Sendable {
   ///
   /// `chats.changeRefused`.
   case chatsChangeRefused(ChatChangeRefused)
+  /// The server refused a change of a folder. Payload [FolderChangeRefused].
+  ///
+  /// `folders.changeRefused`.
+  case foldersChangeRefused(FolderChangeRefused)
   /// The app's own interface opened another chat, or a new one ([OpenChat]);
   /// unscoped. Only a host inside the phone's app sends it. It ends the
   /// previous open chat's `turn.*` events from that host.
@@ -59186,8 +60438,8 @@ public enum ConduitEvent: Equatable, Sendable {
   ///
   /// `accounts.changed`.
   case accountsChanged(AccountsChanged)
-  /// A saved server's name or addresses changed, or which address is in
-  /// use. Payload [ServersChanged].
+  /// A saved server's name or addresses changed, which address is in use, or
+  /// whether the core can reach it. Payload [ServersChanged].
   ///
   /// `servers.changed`.
   case serversChanged(ServersChanged)
@@ -59210,6 +60462,14 @@ public enum ConduitEvent: Equatable, Sendable {
   ///
   /// `channels.appReply`, scoped.
   case channelsAppReply(ChannelAppReplyEvent)
+  /// A message that is to be answered is gone (deleted, or not to be read any
+  /// more), or there again: one of `channels.answering`, at once where it is gone
+  /// already. Told before the answer to `channels.post`, too, where the message
+  /// went out as an ordinary one for that reason. Payload [ChannelAnswerChanged],
+  /// scoped to `channel:<id>`.
+  ///
+  /// `channels.answerGone`, scoped.
+  case channelsAnswerGone(ChannelAnswerChanged)
   /// Someone else posted in a channel that is not in front of the user.
   /// Payload [ChannelPosted], unscoped (for notifications).
   ///
@@ -59309,8 +60569,9 @@ public enum ConduitEvent: Equatable, Sendable {
   ///
   /// `settings.changed`.
   case settingsChanged
-  /// The account's Interface settings changed from a window. No payload;
-  /// `settings.interface` says what they are now.
+  /// The account's Interface settings are others now, whether from a window or
+  /// found so on its server, or the server has said them for the first time since
+  /// the start. No payload; `settings.interface` says what they are now.
   ///
   /// `settings.interfaceChanged`.
   case settingsInterfaceChanged
@@ -59458,6 +60719,7 @@ public enum ConduitEvent: Equatable, Sendable {
     case EventNames.turnFinished: return .turnFinished(try payload.decode(TurnFinished.self))
     case EventNames.chatsChanged: return .chatsChanged(try payload.decode(ChatsChanged.self))
     case EventNames.chatsChangeRefused: return .chatsChangeRefused(try payload.decode(ChatChangeRefused.self))
+    case EventNames.foldersChangeRefused: return .foldersChangeRefused(try payload.decode(FolderChangeRefused.self))
     case EventNames.chatsOpenChanged: return .chatsOpenChanged(try payload.decode(OpenChat.self))
     case EventNames.accountsChanged: return .accountsChanged(try payload.decode(AccountsChanged.self))
     case EventNames.serversChanged: return .serversChanged(try payload.decode(ServersChanged.self))
@@ -59466,6 +60728,7 @@ public enum ConduitEvent: Equatable, Sendable {
     case EventNames.channelsTyping: return .channelsTyping(try payload.decode(ChannelTypingUsers.self))
     case EventNames.channelsChanged: return .channelsChanged
     case EventNames.channelsAppReply: return .channelsAppReply(try payload.decode(ChannelAppReplyEvent.self))
+    case EventNames.channelsAnswerGone: return .channelsAnswerGone(try payload.decode(ChannelAnswerChanged.self))
     case EventNames.channelsPosted: return .channelsPosted(try payload.decode(ChannelPosted.self))
     case EventNames.syncStatus: return .syncStatus(try payload.decode(SyncState.self))
     case EventNames.socketHealth: return .socketHealth
@@ -59524,6 +60787,7 @@ public enum ConduitEvent: Equatable, Sendable {
     case .turnFinished: return EventNames.turnFinished
     case .chatsChanged: return EventNames.chatsChanged
     case .chatsChangeRefused: return EventNames.chatsChangeRefused
+    case .foldersChangeRefused: return EventNames.foldersChangeRefused
     case .chatsOpenChanged: return EventNames.chatsOpenChanged
     case .accountsChanged: return EventNames.accountsChanged
     case .serversChanged: return EventNames.serversChanged
@@ -59532,6 +60796,7 @@ public enum ConduitEvent: Equatable, Sendable {
     case .channelsTyping: return EventNames.channelsTyping
     case .channelsChanged: return EventNames.channelsChanged
     case .channelsAppReply: return EventNames.channelsAppReply
+    case .channelsAnswerGone: return EventNames.channelsAnswerGone
     case .channelsPosted: return EventNames.channelsPosted
     case .syncStatus: return EventNames.syncStatus
     case .socketHealth: return EventNames.socketHealth
@@ -59583,7 +60848,7 @@ public enum ConduitEvent: Equatable, Sendable {
   /// for an unknown one. To route an event, read its envelope's `scope`.
   public var isScoped: Bool {
     switch self {
-    case .turnStarted, .turnDelta, .turnBlocks, .turnCompleted, .turnFailed, .channelsMessage, .channelsTyping, .channelsAppReply, .terminalDisplayFile, .queueChanged, .messagesMerge, .chatPromptsChanged, .mcpAppsEvent, .hermesWorkChanged, .hermesRoomsChanged, .composerInsertText: return true
+    case .turnStarted, .turnDelta, .turnBlocks, .turnCompleted, .turnFailed, .channelsMessage, .channelsTyping, .channelsAppReply, .channelsAnswerGone, .terminalDisplayFile, .queueChanged, .messagesMerge, .chatPromptsChanged, .mcpAppsEvent, .hermesWorkChanged, .hermesRoomsChanged, .composerInsertText: return true
     default: return false
     }
   }
@@ -59600,6 +60865,7 @@ public enum ConduitEvent: Equatable, Sendable {
     case .turnFinished(let payload): return try JSONValue(encoding: payload)
     case .chatsChanged(let payload): return try JSONValue(encoding: payload)
     case .chatsChangeRefused(let payload): return try JSONValue(encoding: payload)
+    case .foldersChangeRefused(let payload): return try JSONValue(encoding: payload)
     case .chatsOpenChanged(let payload): return try JSONValue(encoding: payload)
     case .accountsChanged(let payload): return try JSONValue(encoding: payload)
     case .serversChanged(let payload): return try JSONValue(encoding: payload)
@@ -59608,6 +60874,7 @@ public enum ConduitEvent: Equatable, Sendable {
     case .channelsTyping(let payload): return try JSONValue(encoding: payload)
     case .channelsChanged: return .object([:])
     case .channelsAppReply(let payload): return try JSONValue(encoding: payload)
+    case .channelsAnswerGone(let payload): return try JSONValue(encoding: payload)
     case .channelsPosted(let payload): return try JSONValue(encoding: payload)
     case .syncStatus(let payload): return try JSONValue(encoding: payload)
     case .socketHealth: return .object([:])
@@ -59737,6 +61004,7 @@ public enum Conformance {
     "AnswerNamesQuery",
     "AnswerNotice",
     "AnswerPresentationDto",
+    "AnswerQuestionDto",
     "AnswerRef",
     "AnswerText",
     "AnswerToName",
@@ -59809,6 +61077,7 @@ public enum Conformance {
     "CalendarVisibility",
     "CalendarWallTime",
     "CallCommand",
+    "CallEndTalking",
     "CallReport",
     "CallStart",
     "CallState",
@@ -59816,6 +61085,8 @@ public enum Conformance {
     "CancelledResult",
     "Capabilities",
     "ChangedFileDto",
+    "ChannelAnswerChanged",
+    "ChannelAnswering",
     "ChannelAppAction",
     "ChannelAppActionDto",
     "ChannelAppActionResult",
@@ -59856,6 +61127,8 @@ public enum Conformance {
     "ChannelSummary",
     "ChannelTyping",
     "ChannelTypingUsers",
+    "ChannelUnsentDto",
+    "ChannelUnsentRestored",
     "ChannelUser",
     "ChatAbilities",
     "ChatChangeRefused",
@@ -59903,6 +61176,7 @@ public enum Conformance {
     "ChatSystemPrompt",
     "ChatTagEdit",
     "ChatTaskDto",
+    "ChatTerminal",
     "ChatTree",
     "ChatTreeNode",
     "ChatUsageDto",
@@ -59963,6 +61237,7 @@ public enum Conformance {
     "DirectTestResult",
     "DirectVoiceProviderDto",
     "Draft",
+    "DraftAnswerDto",
     "DraftFileDto",
     "DraftItemDto",
     "DraftModelDto",
@@ -59982,6 +61257,7 @@ public enum Conformance {
     "FileLinkRef",
     "FileLinkTarget",
     "FolderAutomationDto",
+    "FolderChangeRefused",
     "FolderContents",
     "FolderCreated",
     "FolderDraftModel",
@@ -60093,8 +61369,10 @@ public enum Conformance {
     "HermesProcessKill",
     "HermesProcessRef",
     "HermesProfiles",
+    "HermesProjectGroupDto",
     "HermesProviderPlanDto",
     "HermesQueueResult",
+    "HermesQueuedAgain",
     "HermesQueuedTurnDto",
     "HermesQueuedTurnEdit",
     "HermesQueuedTurnRef",
@@ -60113,8 +61391,8 @@ public enum Conformance {
     "HermesRoomMessage",
     "HermesRoomRef",
     "HermesRoomRename",
-    "HermesRoomSendResult",
     "HermesRoomStopped",
+    "HermesRoomUnsentRef",
     "HermesRoomView",
     "HermesRooms",
     "HermesSessionDto",
@@ -60131,6 +61409,7 @@ public enum Conformance {
     "HermesSettings",
     "HermesSettingsDto",
     "HermesSettingsEdit",
+    "HermesShownDto",
     "HermesSideTaskDto",
     "HermesSideTaskRef",
     "HermesSideTaskStart",
@@ -60554,6 +61833,7 @@ public enum Conformance {
     "WorkspaceSectionAccess",
     "WorkspaceSkillDto",
     "WorkspaceTextFile",
+    "WorkspaceToggle",
     "WorkspaceToolDto",
     "WorkspaceUrl",
     "WorkspaceValves",
@@ -60641,6 +61921,7 @@ public enum Conformance {
     case "AnswerNamesQuery": return try json.roundTrip(AnswerNamesQuery.self)
     case "AnswerNotice": return try json.roundTrip(AnswerNotice.self)
     case "AnswerPresentationDto": return try json.roundTrip(AnswerPresentationDto.self)
+    case "AnswerQuestionDto": return try json.roundTrip(AnswerQuestionDto.self)
     case "AnswerRef": return try json.roundTrip(AnswerRef.self)
     case "AnswerText": return try json.roundTrip(AnswerText.self)
     case "AnswerToName": return try json.roundTrip(AnswerToName.self)
@@ -60713,6 +61994,7 @@ public enum Conformance {
     case "CalendarVisibility": return try json.roundTrip(CalendarVisibility.self)
     case "CalendarWallTime": return try json.roundTrip(CalendarWallTime.self)
     case "CallCommand": return try json.roundTrip(CallCommand.self)
+    case "CallEndTalking": return try json.roundTrip(CallEndTalking.self)
     case "CallReport": return try json.roundTrip(CallReport.self)
     case "CallStart": return try json.roundTrip(CallStart.self)
     case "CallState": return try json.roundTrip(CallState.self)
@@ -60720,6 +62002,8 @@ public enum Conformance {
     case "CancelledResult": return try json.roundTrip(CancelledResult.self)
     case "Capabilities": return try json.roundTrip(Capabilities.self)
     case "ChangedFileDto": return try json.roundTrip(ChangedFileDto.self)
+    case "ChannelAnswerChanged": return try json.roundTrip(ChannelAnswerChanged.self)
+    case "ChannelAnswering": return try json.roundTrip(ChannelAnswering.self)
     case "ChannelAppAction": return try json.roundTrip(ChannelAppAction.self)
     case "ChannelAppActionDto": return try json.roundTrip(ChannelAppActionDto.self)
     case "ChannelAppActionResult": return try json.roundTrip(ChannelAppActionResult.self)
@@ -60760,6 +62044,8 @@ public enum Conformance {
     case "ChannelSummary": return try json.roundTrip(ChannelSummary.self)
     case "ChannelTyping": return try json.roundTrip(ChannelTyping.self)
     case "ChannelTypingUsers": return try json.roundTrip(ChannelTypingUsers.self)
+    case "ChannelUnsentDto": return try json.roundTrip(ChannelUnsentDto.self)
+    case "ChannelUnsentRestored": return try json.roundTrip(ChannelUnsentRestored.self)
     case "ChannelUser": return try json.roundTrip(ChannelUser.self)
     case "ChatAbilities": return try json.roundTrip(ChatAbilities.self)
     case "ChatChangeRefused": return try json.roundTrip(ChatChangeRefused.self)
@@ -60807,6 +62093,7 @@ public enum Conformance {
     case "ChatSystemPrompt": return try json.roundTrip(ChatSystemPrompt.self)
     case "ChatTagEdit": return try json.roundTrip(ChatTagEdit.self)
     case "ChatTaskDto": return try json.roundTrip(ChatTaskDto.self)
+    case "ChatTerminal": return try json.roundTrip(ChatTerminal.self)
     case "ChatTree": return try json.roundTrip(ChatTree.self)
     case "ChatTreeNode": return try json.roundTrip(ChatTreeNode.self)
     case "ChatUsageDto": return try json.roundTrip(ChatUsageDto.self)
@@ -60867,6 +62154,7 @@ public enum Conformance {
     case "DirectTestResult": return try json.roundTrip(DirectTestResult.self)
     case "DirectVoiceProviderDto": return try json.roundTrip(DirectVoiceProviderDto.self)
     case "Draft": return try json.roundTrip(Draft.self)
+    case "DraftAnswerDto": return try json.roundTrip(DraftAnswerDto.self)
     case "DraftFileDto": return try json.roundTrip(DraftFileDto.self)
     case "DraftItemDto": return try json.roundTrip(DraftItemDto.self)
     case "DraftModelDto": return try json.roundTrip(DraftModelDto.self)
@@ -60886,6 +62174,7 @@ public enum Conformance {
     case "FileLinkRef": return try json.roundTrip(FileLinkRef.self)
     case "FileLinkTarget": return try json.roundTrip(FileLinkTarget.self)
     case "FolderAutomationDto": return try json.roundTrip(FolderAutomationDto.self)
+    case "FolderChangeRefused": return try json.roundTrip(FolderChangeRefused.self)
     case "FolderContents": return try json.roundTrip(FolderContents.self)
     case "FolderCreated": return try json.roundTrip(FolderCreated.self)
     case "FolderDraftModel": return try json.roundTrip(FolderDraftModel.self)
@@ -60997,8 +62286,10 @@ public enum Conformance {
     case "HermesProcessKill": return try json.roundTrip(HermesProcessKill.self)
     case "HermesProcessRef": return try json.roundTrip(HermesProcessRef.self)
     case "HermesProfiles": return try json.roundTrip(HermesProfiles.self)
+    case "HermesProjectGroupDto": return try json.roundTrip(HermesProjectGroupDto.self)
     case "HermesProviderPlanDto": return try json.roundTrip(HermesProviderPlanDto.self)
     case "HermesQueueResult": return try json.roundTrip(HermesQueueResult.self)
+    case "HermesQueuedAgain": return try json.roundTrip(HermesQueuedAgain.self)
     case "HermesQueuedTurnDto": return try json.roundTrip(HermesQueuedTurnDto.self)
     case "HermesQueuedTurnEdit": return try json.roundTrip(HermesQueuedTurnEdit.self)
     case "HermesQueuedTurnRef": return try json.roundTrip(HermesQueuedTurnRef.self)
@@ -61017,8 +62308,8 @@ public enum Conformance {
     case "HermesRoomMessage": return try json.roundTrip(HermesRoomMessage.self)
     case "HermesRoomRef": return try json.roundTrip(HermesRoomRef.self)
     case "HermesRoomRename": return try json.roundTrip(HermesRoomRename.self)
-    case "HermesRoomSendResult": return try json.roundTrip(HermesRoomSendResult.self)
     case "HermesRoomStopped": return try json.roundTrip(HermesRoomStopped.self)
+    case "HermesRoomUnsentRef": return try json.roundTrip(HermesRoomUnsentRef.self)
     case "HermesRoomView": return try json.roundTrip(HermesRoomView.self)
     case "HermesRooms": return try json.roundTrip(HermesRooms.self)
     case "HermesSessionDto": return try json.roundTrip(HermesSessionDto.self)
@@ -61035,6 +62326,7 @@ public enum Conformance {
     case "HermesSettings": return try json.roundTrip(HermesSettings.self)
     case "HermesSettingsDto": return try json.roundTrip(HermesSettingsDto.self)
     case "HermesSettingsEdit": return try json.roundTrip(HermesSettingsEdit.self)
+    case "HermesShownDto": return try json.roundTrip(HermesShownDto.self)
     case "HermesSideTaskDto": return try json.roundTrip(HermesSideTaskDto.self)
     case "HermesSideTaskRef": return try json.roundTrip(HermesSideTaskRef.self)
     case "HermesSideTaskStart": return try json.roundTrip(HermesSideTaskStart.self)
@@ -61458,6 +62750,7 @@ public enum Conformance {
     case "WorkspaceSectionAccess": return try json.roundTrip(WorkspaceSectionAccess.self)
     case "WorkspaceSkillDto": return try json.roundTrip(WorkspaceSkillDto.self)
     case "WorkspaceTextFile": return try json.roundTrip(WorkspaceTextFile.self)
+    case "WorkspaceToggle": return try json.roundTrip(WorkspaceToggle.self)
     case "WorkspaceToolDto": return try json.roundTrip(WorkspaceToolDto.self)
     case "WorkspaceUrl": return try json.roundTrip(WorkspaceUrl.self)
     case "WorkspaceValves": return try json.roundTrip(WorkspaceValves.self)
@@ -61501,7 +62794,7 @@ let wireEntries: [UInt64] = [
   0x7d9a9d62c7f2, // dto AccountSignOut
   0xa8f35f3e8a1a, // dto AccountSummary
   0x2c5d16557e66, // dto AccountTwoStepCode
-  0xcebc1e6d1cb8, // dto AccountUser
+  0x802f0b8de0e9, // dto AccountUser
   0xf26136dc5e2d, // dto AccountsChanged
   0x6c4b24e68c84, // dto AddAccount
   0x2aa387a5ef68, // dto AddMessagePair
@@ -61557,7 +62850,8 @@ let wireEntries: [UInt64] = [
   0x2d204a9d583f, // dto AnswerNames
   0x55600a9edc38, // dto AnswerNamesQuery
   0x8cb1eaee1cbc, // dto AnswerNotice
-  0xddc93d920ffe, // dto AnswerPresentationDto
+  0xff7c87dd7e55, // dto AnswerPresentationDto
+  0xc4d1a40a0675, // dto AnswerQuestionDto
   0x0b2349ac2782, // dto AnswerRef
   0x474bce45aeab, // dto AnswerText
   0x503b9a8617d7, // dto AnswerToName
@@ -61566,8 +62860,8 @@ let wireEntries: [UInt64] = [
   0x486ad13619ca, // dto ApiKeyValue
   0xf41f2ea12733, // dto AppPreferences
   0x485ab71f134b, // dto AppPreferencesPatch
-  0x00c271929c60, // dto AppSettingsDto
-  0x8170f15aa0d9, // dto AppSettingsPatch
+  0xb23c03583894, // dto AppSettingsDto
+  0x9fec5e354eb2, // dto AppSettingsPatch
   0xf74809891234, // dto AppleCommand
   0x76b21f34c943, // dto AppleEngineStatus
   0x53b9a323467e, // dto AppleGeneration
@@ -61629,14 +62923,17 @@ let wireEntries: [UInt64] = [
   0x01e1e0684552, // dto CalendarRsvpEdit
   0x53cb5cdc23a3, // dto CalendarVisibility
   0x69a839b4dc60, // dto CalendarWallTime
-  0xc947d7b3c0e4, // dto CallCommand
+  0x2ed64359f384, // dto CallCommand
+  0xae02b424fded, // dto CallEndTalking
   0x15224416dc82, // dto CallReport
   0xc7f9cf7ac020, // dto CallStart
-  0x5347c96dd772, // dto CallState
+  0x0ac48175da3f, // dto CallState
   0x7ba30e87b971, // dto CallStopWork
   0x6229e530c27d, // dto CancelledResult
   0xfebde00ef634, // dto Capabilities
   0x233aec468f67, // dto ChangedFileDto
+  0x1066d7ebb6fd, // dto ChannelAnswerChanged
+  0xa0c5d4d4003f, // dto ChannelAnswering
   0xcd595ee19c5b, // dto ChannelAppAction
   0x3392a0668035, // dto ChannelAppActionDto
   0x80839929a737, // dto ChannelAppActionResult
@@ -61645,7 +62942,7 @@ let wireEntries: [UInt64] = [
   0xe63d79f533bb, // dto ChannelAppFieldDto
   0x353ed43244e2, // dto ChannelAppReplyDto
   0x98e87cae8c2a, // dto ChannelAppReplyEvent
-  0xdf11f1465c2d, // dto ChannelDetails
+  0xfd5fc7b40160, // dto ChannelDetails
   0x3e73f6dfebb3, // dto ChannelEdit
   0x992670c32817, // dto ChannelFileDto
   0x5a515aa28ceb, // dto ChannelFocus
@@ -61663,7 +62960,7 @@ let wireEntries: [UInt64] = [
   0x6888bc1a25b4, // dto ChannelMessageDto
   0x6ec1b9e03883, // dto ChannelMessageEdit
   0xd84f636ce5ee, // dto ChannelMessageRef
-  0xe231b69473c8, // dto ChannelMessages
+  0x8b7ac78098ee, // dto ChannelMessages
   0x7ba84b742c65, // dto ChannelMessagesChanged
   0x05a82657761b, // dto ChannelMessagesQuery
   0x20e0853491ec, // dto ChannelMute
@@ -61677,9 +62974,11 @@ let wireEntries: [UInt64] = [
   0x1d780a833473, // dto ChannelSummary
   0xab22fc01d0c4, // dto ChannelTyping
   0xc8864559b582, // dto ChannelTypingUsers
+  0xc13380fd65bc, // dto ChannelUnsentDto
+  0x1d71dddf1934, // dto ChannelUnsentRestored
   0x8219208b22be, // dto ChannelUser
   0x243ba0b41570, // dto ChatAbilities
-  0x2ee814e793ca, // dto ChatChangeRefused
+  0x751d3f83ff63, // dto ChatChangeRefused
   0x99fdf8c7f301, // dto ChatCompacted
   0xea0d36c628ae, // dto ChatCurrent
   0xc04c4715e8de, // dto ChatDataSummary
@@ -61724,6 +63023,7 @@ let wireEntries: [UInt64] = [
   0x2bf6fecc4cb7, // dto ChatSystemPrompt
   0x3661b9d7d6f5, // dto ChatTagEdit
   0x5a753d68e806, // dto ChatTaskDto
+  0x24ef0cba887e, // dto ChatTerminal
   0x19878f0e3214, // dto ChatTree
   0xbc03ff00ca72, // dto ChatTreeNode
   0x79a7edbafc5d, // dto ChatUsageDto
@@ -61735,9 +63035,9 @@ let wireEntries: [UInt64] = [
   0x32dfa6199788, // dto ComparisonSlotDto
   0xee378a06f07e, // dto ComposerInsertText
   0xa0ae96eac036, // dto ComposerMentionDto
-  0x9ca38fe65eeb, // dto ComposerOptions
+  0x9d9c53b8f173, // dto ComposerOptions
   0x2aa5940f0419, // dto ComposerOptionsQuery
-  0x2e0edad6f705, // dto ComposerSearch
+  0xdd7e81171b16, // dto ComposerSearch
   0x619b50c1d6cb, // dto ComposerTemporary
   0x826e51b18265, // dto ComputerHandleRef
   0x4c40743d4861, // dto ComputerOpen
@@ -61783,16 +63083,17 @@ let wireEntries: [UInt64] = [
   0x1e044beb7fa0, // dto DirectRef
   0xd55c7c0a2f5f, // dto DirectTestResult
   0x023d5cd4e85b, // dto DirectVoiceProviderDto
-  0x28cdc6d37f34, // dto Draft
+  0x09635800a720, // dto Draft
+  0x29eed8c8a10d, // dto DraftAnswerDto
   0x98c8d3837ea8, // dto DraftFileDto
   0x496df1b7f239, // dto DraftItemDto
   0xbf6f48210bbf, // dto DraftModelDto
-  0xa8d70f7a0ad8, // dto DraftRef
-  0x41160ffc543a, // dto DraftSave
+  0x5bb44f34a3fb, // dto DraftRef
+  0xdcfc533782a0, // dto DraftSave
   0x4f31b4c1d990, // dto EditAnswer
   0x0756721a2cf9, // dto EditTurn
   0xc70120777e51, // dto EmbedDocument
-  0xd8d08bed1850, // dto EmbedDocumentQuery
+  0x151022e4a218, // dto EmbedDocumentQuery
   0x3dd687c2c911, // dto EmbedDto
   0x40d5acceca78, // dto EventEnvelope
   0xe40540ba1423, // dto EventSubscription
@@ -61803,9 +63104,10 @@ let wireEntries: [UInt64] = [
   0x736ecee38cb0, // dto FileLinkRef
   0x637e5c29f80c, // dto FileLinkTarget
   0x347a147c5b36, // dto FolderAutomationDto
+  0x3d6ec48380ff, // dto FolderChangeRefused
   0x4e5b21ccc10c, // dto FolderContents
   0xf8f1a2799393, // dto FolderCreated
-  0x7236f9272cc0, // dto FolderDraftModel
+  0x4ae08ec01084, // dto FolderDraftModel
   0xdd1748e26130, // dto FolderIconChoice
   0xd4e5eb26aa3d, // dto FolderKnowledgeItem
   0x2897f52167ce, // dto FolderModelChoice
@@ -61815,7 +63117,7 @@ let wireEntries: [UInt64] = [
   0x8cb1f28bb27b, // dto FolderSettings
   0x105354c0ec86, // dto FolderSummary
   0x8acf7a519949, // dto FolderTagCountDto
-  0x8df501de5742, // dto FolderTerminal
+  0xb469a183286f, // dto FolderTerminal
   0x66d8252ec0d6, // dto FolderUpdate
   0x465a7f0cbd88, // dto ForkChat
   0x97f67676516f, // dto GeneratedTitle
@@ -61847,7 +63149,7 @@ let wireEntries: [UInt64] = [
   0x5fbfd4741a38, // dto HermesCheckpointsQuery
   0xcf69904b7599, // dto HermesClarifyAnswer
   0xf1d9953860b8, // dto HermesCommandDto
-  0xd15b674368ec, // dto HermesCompact
+  0x2400ec379ec2, // dto HermesCompact
   0xa742ce0dd02b, // dto HermesCompactResultDto
   0x1f41ff58507c, // dto HermesCompleteRequest
   0x004dceb26e22, // dto HermesCompletionDto
@@ -61914,8 +63216,10 @@ let wireEntries: [UInt64] = [
   0x21a81f657dfd, // dto HermesProcessKill
   0xebab55fa6f7c, // dto HermesProcessRef
   0x0f8aba4dc58a, // dto HermesProfiles
+  0x5268d7ef5e65, // dto HermesProjectGroupDto
   0xd92deb9658df, // dto HermesProviderPlanDto
   0xbe122f9cfb5f, // dto HermesQueueResult
+  0x9be48ccb224e, // dto HermesQueuedAgain
   0x0b200e788230, // dto HermesQueuedTurnDto
   0x9f9313ae485d, // dto HermesQueuedTurnEdit
   0x0048a2d1ba53, // dto HermesQueuedTurnRef
@@ -61928,15 +63232,15 @@ let wireEntries: [UInt64] = [
   0x1ae4356d6e5d, // dto HermesRoomContinue
   0x506fca42bba0, // dto HermesRoomCreate
   0xf5cc6d0b95f7, // dto HermesRoomDto
-  0x8c63ea61e317, // dto HermesRoomItemDto
+  0x40f55ac960ca, // dto HermesRoomItemDto
   0x549de5019d92, // dto HermesRoomMemberDto
   0xc8e865ac2e77, // dto HermesRoomMemberStatusDto
   0xed9898bbce85, // dto HermesRoomMessage
   0xce127845362a, // dto HermesRoomRef
   0xe0bb909f8c8f, // dto HermesRoomRename
-  0x860de7609902, // dto HermesRoomSendResult
   0x0d1ad8850859, // dto HermesRoomStopped
-  0x68fca178fd5b, // dto HermesRoomView
+  0xf4ea6648dfa7, // dto HermesRoomUnsentRef
+  0xb1733fb075e3, // dto HermesRoomView
   0x58dddf87a30e, // dto HermesRooms
   0x80b2502516e1, // dto HermesSessionDto
   0x7a13e1d2801e, // dto HermesSessionRef
@@ -61944,7 +63248,7 @@ let wireEntries: [UInt64] = [
   0xf74930ac564a, // dto HermesSessionSearchHitDto
   0x54e49436bf73, // dto HermesSessionSearchResults
   0xc8c9af6f7b29, // dto HermesSessionUpdate
-  0xd79599d8c0aa, // dto HermesSessions
+  0x5771c4f89a89, // dto HermesSessions
   0x9037816f95c8, // dto HermesSettingChange
   0xf505769c3ea7, // dto HermesSettingDto
   0xc94168c21e84, // dto HermesSettingSet
@@ -61952,9 +63256,10 @@ let wireEntries: [UInt64] = [
   0x984ee9a8c877, // dto HermesSettings
   0x51accdfd3ca9, // dto HermesSettingsDto
   0x16df770505e8, // dto HermesSettingsEdit
+  0x511f92f34e7b, // dto HermesShownDto
   0x64354808cd8d, // dto HermesSideTaskDto
   0x4dcf2148e5a9, // dto HermesSideTaskRef
-  0xf24ac119be39, // dto HermesSideTaskStart
+  0x4aec7b0b86ef, // dto HermesSideTaskStart
   0xde9306a25447, // dto HermesSignInRequest
   0xbf3e730f95b5, // dto HermesSkillDto
   0xce2ed7597959, // dto HermesStatus
@@ -61982,7 +63287,7 @@ let wireEntries: [UInt64] = [
   0x305f278b94da, // dto IntentChatsQuery
   0x7f5002cb70b8, // dto IntentLink
   0x62e44d9bc686, // dto IntentLinkResult
-  0x61ad289f6474, // dto InterfaceSettingsDto
+  0x76b9bbf7b09f, // dto InterfaceSettingsDto
   0x0445bc04a14e, // dto InterfaceSettingsPatch
   0x13f9518a7a4b, // dto KeptDraftFile
   0x1816ef598233, // dto KeptOnlyHereDto
@@ -62051,7 +63356,7 @@ let wireEntries: [UInt64] = [
   0x7b0eefb814d0, // dto MergeProgress
   0x0cf1cef07a5b, // dto MergeStarted
   0x903c165da3d4, // dto MergeTurn
-  0x6630b521bcc4, // dto MessageBlockDto
+  0x0c68857e5347, // dto MessageBlockDto
   0xcdc1981f8dda, // dto MessageCopyRef
   0x2f635df5ad98, // dto MessageCopyText
   0xb430e5819542, // dto MessagePairAdded
@@ -62061,7 +63366,7 @@ let wireEntries: [UInt64] = [
   0xaa6b02eb6b77, // dto ModelControlList
   0x83baa1ad5411, // dto ModelControlOptionDto
   0x112b733f99fb, // dto ModelControlsQuery
-  0x6c5f667ca23e, // dto ModelList
+  0x7254a24f3012, // dto ModelList
   0x8e46d4b33e78, // dto ModelListQuery
   0x375f552aa9db, // dto ModelOptionsDto
   0x069e880c2533, // dto ModelOptionsQuery
@@ -62069,26 +63374,26 @@ let wireEntries: [UInt64] = [
   0x3bc68aa0f86f, // dto ModelPromptEdit
   0x8546f174f667, // dto ModelPromptRef
   0xa28700896de5, // dto ModelSection
-  0x9fe0856786d3, // dto ModelSummary
+  0xac99bf32f524, // dto ModelSummary
   0x263b85ce2311, // dto MoveChat
   0x413360fa39d0, // dto MoveFolder
   0x216cb8e06f62, // dto NetworkReport
   0xab8b318be459, // dto NoteAi
-  0x6b55254dcaab, // dto NoteAttach
+  0xd72dfe7f4b3b, // dto NoteAttach
   0x20910b831a9e, // dto NoteBody
-  0x1ae7c0b62dd4, // dto NoteDetach
+  0x8b10e762ee6c, // dto NoteDetach
   0x9c6e3bc238e4, // dto NoteDetail
   0xf411f8b057d0, // dto NoteFile
   0x2da4772929c8, // dto NoteList
-  0xee8e2c20dc1e, // dto NoteOpen
+  0x4b5c8ba30674, // dto NoteOpen
   0x63507e5d4803, // dto NotePageDto
   0x8289b9fcb4a9, // dto NotePin
   0x3b4558ffda3a, // dto NoteQuery
-  0xd1571339a730, // dto NoteRecordingAdd
+  0x72651afea2da, // dto NoteRecordingAdd
   0xab5feb33137d, // dto NoteRecordingDto
-  0xedcd14d1a8c2, // dto NoteRecordingRef
+  0x09bc444b6b26, // dto NoteRecordingRef
   0x2f4b4a29dbae, // dto NoteRecordings
-  0xf1df1ce7f5b0, // dto NoteRef
+  0x498ebaa5e8bf, // dto NoteRef
   0xabbdfc42705b, // dto NoteResult
   0x09cd116383a7, // dto NoteSave
   0xd63b95e96949, // dto NoteSummary
@@ -62120,16 +63425,16 @@ let wireEntries: [UInt64] = [
   0x57958a47089d, // dto ProfileEdit
   0x0d4f1d0fd28f, // dto ProfileImageEdit
   0x738b4b1c3254, // dto ProfileStatusEdit
-  0x3fb51688ad35, // dto PromptInput
+  0x6547acaa75d8, // dto PromptInput
   0x94003f793ca7, // dto PromptList
   0x312ab9825e18, // dto PromptSummary
-  0xaf77b08fbd93, // dto QueueAdd
+  0x5bb31e1ae6ed, // dto QueueAdd
   0x719a6ac36156, // dto QueueDraftRef
   0xe887a3347085, // dto QueueEdit
   0x5c4d7891dabc, // dto QueueFileRef
   0x36287ce2d0ab, // dto QueueRetry
   0x6e8ea836d008, // dto QueueSendNowResult
-  0x7b6026350f3f, // dto QueueState
+  0xe7cae736d466, // dto QueueState
   0x03f13ed876a7, // dto QueuedAttachmentDto
   0xd59c8cb38b73, // dto QueuedCompletionDto
   0x282c9b4a8ff8, // dto QueuedDraftDto
@@ -62149,8 +63454,8 @@ let wireEntries: [UInt64] = [
   0x77a0d4a9c73c, // dto RecordingStarted
   0x0440612bc335, // dto RecordingTarget
   0x576750058bb8, // dto RecordingTranscribe
-  0x15b55aa3d42c, // dto RefreshModels
-  0xb50467801fdd, // dto RegenerateTurn
+  0x6212c1b7b140, // dto RefreshModels
+  0x090d4b83494e, // dto RegenerateTurn
   0xfdef94f13920, // dto ReleaseNoteBullet
   0x9dee014747c9, // dto ReleaseNoteDto
   0xb5e9af863876, // dto ReleaseNotesQuery
@@ -62220,7 +63525,7 @@ let wireEntries: [UInt64] = [
   0x01687655ad35, // dto SignInHttpsRequest
   0xaf1a29b777fa, // dto SignOutAll
   0x2292161bdeae, // dto SkillList
-  0x51b3c5867d86, // dto SkillSummary
+  0xeceec1785798, // dto SkillSummary
   0x292b657a0d61, // dto SpeechCommand
   0x1b482879ca31, // dto SpeechPreview
   0xaeaef44f5af9, // dto SpeechProgress
@@ -62261,11 +63566,11 @@ let wireEntries: [UInt64] = [
   0x29b4f54234c3, // dto TerminalPreview
   0xa39aef50716f, // dto TerminalScope
   0xc06b0dcbce08, // dto TerminalSelect
-  0x7cd119d5d2d5, // dto TerminalServerDto
+  0x595d4679c7f4, // dto TerminalServerDto
   0x3b1cba052c34, // dto TerminalServers
   0x6b7f387783df, // dto TerminalShellDto
   0x479ab655e0a5, // dto TerminalShellRef
-  0x678e5298f17e, // dto TerminalShells
+  0x640f24ff6641, // dto TerminalShells
   0xc9168315765a, // dto TerminalWatch
   0x725b85508ae5, // dto TerminalWatching
   0x530167acd209, // dto TextAppend
@@ -62281,7 +63586,7 @@ let wireEntries: [UInt64] = [
   0x844025287f40, // dto TurnFailed
   0x5f146770049f, // dto TurnFeedback
   0xb1e2f0b69620, // dto TurnFinished
-  0xc20aba6eb1e3, // dto TurnStarted
+  0xad73742c4077, // dto TurnStarted
   0x9d7cca53db1e, // dto TwoStepChallenge
   0x66e65b3e4c8d, // dto TwoStepCode
   0x95436e0b0e2c, // dto TwoStepResetToken
@@ -62375,6 +63680,7 @@ let wireEntries: [UInt64] = [
   0x2f821da3a591, // dto WorkspaceSectionAccess
   0x891c19aea565, // dto WorkspaceSkillDto
   0xf25fe8cccfcc, // dto WorkspaceTextFile
+  0xabfede5df81f, // dto WorkspaceToggle
   0xa5ae5a0b53d9, // dto WorkspaceToolDto
   0xfdbcc1444853, // dto WorkspaceUrl
   0x81708b4d6b72, // dto WorkspaceValves
@@ -62405,11 +63711,12 @@ let wireEntries: [UInt64] = [
   0xd28f4463ed6b, // enum ArtifactKindDto
   0x5c72bdde179b, // enum AuthPhase
   0xce3a0128714d, // enum BulkChatAction
-  0x6a4daabd1943, // enum CallCommandKind
+  0xc7c0f7c2b326, // enum CallCommandKind
   0xef9224decb8f, // enum CallErrorKind
+  0xef80df58b120, // enum CallHoldEnd
   0x508852bfe8db, // enum CallListenFailure
   0x77f56efaf29e, // enum CallMode
-  0xa863fa3520e9, // enum CallNotice
+  0xa68c2119e51f, // enum CallNotice
   0xe968ddb4b5f9, // enum CallPhase
   0x6a7c3121bbc1, // enum CallRefusal
   0x305b1581fdb7, // enum CallReportKind
@@ -62425,7 +63732,7 @@ let wireEntries: [UInt64] = [
   0x9e46906c0e97, // enum ChatElicitationFormat
   0xe3f26cfcf37c, // enum ChatExportFormat
   0x09dc6a41be91, // enum ChatPromptKind
-  0xfba2106c512d, // enum ChatRefusalKind
+  0x5352c41e535c, // enum ChatRefusalKind
   0x8141bb0fc8d0, // enum ChatSettingError
   0x06251c8a3824, // enum ChatSettingKind
   0xa9817153a761, // enum ChatSettingMode
@@ -62456,9 +63763,11 @@ let wireEntries: [UInt64] = [
   0xa4075a116c56, // enum HermesRoomNoticeKind
   0x93a901c3e008, // enum HermesRoomRouteKind
   0x61ee8ec8067d, // enum HermesRoomRouting
+  0xa2f1e29a4acf, // enum HermesRoomSendState
   0x8bb580ecacac, // enum HermesSearchTitlesOnly
   0x5dc8a3e75355, // enum HermesSettingOutcome
   0x6cc1d754a01e, // enum HermesSettingReason
+  0xc31957ce552f, // enum HermesShownPlaceDto
   0xf3aa7dbba99a, // enum HostNamespace
   0x5f53bccc004c, // enum LibreChatProbeOutcome
   0x08ac1cb66fcf, // enum LibreChatSessionPhase
@@ -62471,7 +63780,7 @@ let wireEntries: [UInt64] = [
   0xaf8a6808ed66, // enum McpAppEventKind
   0x6c1b2794e586, // enum McpAuth
   0xe4baa7910119, // enum MentionKind
-  0x2894e1398b93, // enum MessageBlockKind
+  0xcb77dfdbd2f6, // enum MessageBlockKind
   0x704df1b9c615, // enum NoteRecordingState
   0x04285c3a1116, // enum NoteSection
   0x378f5a2140d8, // enum NoticeLevel
@@ -62492,7 +63801,7 @@ let wireEntries: [UInt64] = [
   0x027c505b0b19, // enum ServerAddressChangeOutcome
   0x429edb4e4a1f, // enum ServerAddressCheckOutcome
   0x04ce5f581eea, // enum ServerAddressConfirmation
-  0x11fdfb5cd1d5, // enum ServerAddressProblemCode
+  0xbfab9e33081b, // enum ServerAddressProblemCode
   0x70925fd4cc34, // enum ServerReachability
   0xbebd540032cc, // enum ServerWrittenKind
   0xf014df815a68, // enum SettingsKeyboard
@@ -62507,7 +63816,7 @@ let wireEntries: [UInt64] = [
   0x5d0d2e31c709, // enum SpeechPlayerState
   0x16ac4a37b6d9, // enum SpeechReportKind
   0x6228b8f8629b, // enum SpeechStatus
-  0xc77ca7a6fdd3, // enum StatusPhrase
+  0x6162f5c9f8e7, // enum StatusPhrase
   0x1cf32c08e7af, // enum SubAgentOutcome
   0xf259e274e111, // enum TerminalFileOp
   0x5776ee96e3cc, // enum TerminalPortsOpen
@@ -62533,6 +63842,7 @@ let wireEntries: [UInt64] = [
   0x22679a81717d, // event calls.changed
   0x16f071bab1e8, // event calls.command
   0x637fb5949cdf, // event capabilities.changed
+  0xfa2e16c094ec, // event channels.answerGone
   0xf51e61ea8765, // event channels.appReply
   0x4886afc21ea0, // event channels.changed
   0x09d345424d14, // event channels.message
@@ -62543,6 +63853,7 @@ let wireEntries: [UInt64] = [
   0xd926688f3e64, // event chats.changed
   0x7a0fadc64fd1, // event chats.openChanged
   0x6e1e7bdec5b0, // event composer.insertText
+  0x92455c32e48d, // event folders.changeRefused
   0x0dc0e4fc6fb5, // event handoff.requested
   0x261ab9281c62, // event handoff.settled
   0x59fa7804018a, // event hermes.changed
@@ -62666,7 +63977,9 @@ let wireEntries: [UInt64] = [
   0x758e75064222, // method calendar.respond
   0xc4fcb37fcaec, // method calendar.save
   0xb66df6808caa, // method calendar.setVisible
+  0x22915199c180, // method calls.beginTalking
   0x785f7b612163, // method calls.end
+  0x1b5ccf86a4a7, // method calls.endTalking
   0xbc8b1f19ff5d, // method calls.get
   0x8d3dd71f318b, // method calls.mute
   0x77d1b193a481, // method calls.pause
@@ -62676,9 +63989,11 @@ let wireEntries: [UInt64] = [
   0xb0a9a9f8d502, // method calls.start
   0xa379b0ffa52f, // method calls.stopWork
   0x0594ce050c7a, // method channels.addMembers
+  0x23618cbbdf88, // method channels.answering
   0xc10817ae2dd0, // method channels.appAction
   0x65b11a213306, // method channels.delete
   0xd921204a5e02, // method channels.deleteMessage
+  0xf24e71fee71b, // method channels.dropUnsent
   0xb709368cf2d0, // method channels.editMessage
   0x0e3902dc18ea, // method channels.focus
   0x610c974e4416, // method channels.leave
@@ -62694,9 +64009,11 @@ let wireEntries: [UInt64] = [
   0x908064437e84, // method channels.react
   0x3f2f457f96a4, // method channels.removeMember
   0x4d7c9b1b2c5a, // method channels.resolveLink
+  0x9e37cfd04ecf, // method channels.restoreUnsent
   0x8942059f39ac, // method channels.save
   0x5566f07c1cc4, // method channels.setMuted
   0x7ffe0978c04c, // method channels.typing
+  0xd43754337321, // method channels.unsent
   0x25351e3bafa7, // method chatPrompts.answer
   0x1c5a906987eb, // method chatPrompts.decide
   0x79904cb4f369, // method chatPrompts.elicit
@@ -62868,10 +64185,12 @@ let wireEntries: [UInt64] = [
   0x622b10b6e163, // method hermes.rooms.continue
   0x1c5d584e9fb1, // method hermes.rooms.create
   0x5afb8096d0e5, // method hermes.rooms.disband
+  0x2ddc3f37c77c, // method hermes.rooms.dropUnsent
   0xf1e6650e70c0, // method hermes.rooms.list
   0xdafa634fc8ce, // method hermes.rooms.rename
   0xa318ef50b722, // method hermes.rooms.saveContext
-  0xdd4e592d7a92, // method hermes.rooms.send
+  0xf39f0a830e0c, // method hermes.rooms.send
+  0xf61e28659288, // method hermes.rooms.sendAgain
   0x383fa84f7ae0, // method hermes.rooms.stop
   0x70388c4209ca, // method hermes.rooms.unlist
   0x8bf4e0923e76, // method hermes.rooms.unwatch
@@ -62895,6 +64214,7 @@ let wireEntries: [UInt64] = [
   0x4890db1b84e7, // method hermes.work.dismiss
   0x1120ce39d29c, // method hermes.work.editQueued
   0x90cd907dead8, // method hermes.work.kill
+  0x00411e7ddac4, // method hermes.work.queueAgain
   0xab4317418fab, // method hermes.work.removeQueued
   0x77729ff4b527, // method hermes.work.steer
   0xd7c01da2cd13, // method hermes.work.stop
@@ -63132,7 +64452,7 @@ let wireEntries: [UInt64] = [
   0x830009964cb7, // method workspace.saveValves
   0x36893f8663cc, // method workspace.setAccess
   0xa86cb25fb851, // method workspace.skillFromMarkdown
-  0x611eb1c2f824, // method workspace.toggle
+  0x59a2d9339ec5, // method workspace.toggle
   0x3efd3b45f875, // method workspace.toolFromUrl
   0x2eb9b737db00, // method workspace.valves
   0x49d44b40f9d4, // name ConduitErrorCodes.accountArchived
@@ -63181,6 +64501,7 @@ let wireEntries: [UInt64] = [
   0x8232e8fe25b4, // name ConduitEvents.callsChanged
   0xdf7abe7873c7, // name ConduitEvents.callsCommand
   0xe07f5826cb92, // name ConduitEvents.capabilitiesChanged
+  0x0ae0b32c295b, // name ConduitEvents.channelsAnswerGone
   0x84a88b60e06a, // name ConduitEvents.channelsAppReply
   0x9a8e911a7019, // name ConduitEvents.channelsChanged
   0xadbec5a7b248, // name ConduitEvents.channelsMessage
@@ -63191,6 +64512,7 @@ let wireEntries: [UInt64] = [
   0xa7e9e3ea013f, // name ConduitEvents.chatsChanged
   0x2bf3166d134c, // name ConduitEvents.chatsOpenChanged
   0x8e42de22ce81, // name ConduitEvents.composerInsertText
+  0xb6157350dc0e, // name ConduitEvents.foldersChangeRefused
   0x1513f62cb8f8, // name ConduitEvents.handoffRequested
   0x759b77dc0a38, // name ConduitEvents.handoffSettled
   0x3dc5f4a49ea8, // name ConduitEvents.hermesChanged
@@ -63332,7 +64654,9 @@ let wireEntries: [UInt64] = [
   0xddef2ca2758c, // name ConduitMethods.calendarRespond
   0xdd0319485978, // name ConduitMethods.calendarSave
   0x51c9d159e0c1, // name ConduitMethods.calendarSetVisible
+  0x8a4e5850a600, // name ConduitMethods.callsBeginTalking
   0xe96d992edb51, // name ConduitMethods.callsEnd
+  0x48c1bc9c539b, // name ConduitMethods.callsEndTalking
   0xe7299ae4947e, // name ConduitMethods.callsGet
   0x9a03343ea60c, // name ConduitMethods.callsMute
   0x9ea7f96cedd6, // name ConduitMethods.callsPause
@@ -63344,9 +64668,11 @@ let wireEntries: [UInt64] = [
   0x1c9a5aa6e0c1, // name ConduitMethods.callsStopWork
   0x119bdda76579, // name ConduitMethods.capabilitiesPrefix
   0xe6a0a263d301, // name ConduitMethods.channelsAddMembers
+  0x1bcded47b52b, // name ConduitMethods.channelsAnswering
   0x852b1601bb6d, // name ConduitMethods.channelsAppAction
   0x57e3322df0c4, // name ConduitMethods.channelsDelete
   0xef84b77f8451, // name ConduitMethods.channelsDeleteMessage
+  0xaeb8cb04b36b, // name ConduitMethods.channelsDropUnsent
   0x55ba16530d32, // name ConduitMethods.channelsEditMessage
   0xaad2aa477573, // name ConduitMethods.channelsFocus
   0x6956978abcd8, // name ConduitMethods.channelsLeave
@@ -63363,9 +64689,11 @@ let wireEntries: [UInt64] = [
   0x09131f1e7fa1, // name ConduitMethods.channelsReact
   0x017d387b65fc, // name ConduitMethods.channelsRemoveMember
   0x81f7d26a6be4, // name ConduitMethods.channelsResolveLink
+  0x8f753bf76708, // name ConduitMethods.channelsRestoreUnsent
   0x11f3b21baa91, // name ConduitMethods.channelsSave
   0xc13d9ecebdf8, // name ConduitMethods.channelsSetMuted
   0xc41c127121ba, // name ConduitMethods.channelsTyping
+  0x931251b28ecc, // name ConduitMethods.channelsUnsent
   0x4bf59bf546c8, // name ConduitMethods.chatPromptsAnswer
   0x5966fe916dc2, // name ConduitMethods.chatPromptsDecide
   0x207f84fa3f90, // name ConduitMethods.chatPromptsElicit
@@ -63553,10 +64881,12 @@ let wireEntries: [UInt64] = [
   0x50fc5d2f2457, // name ConduitMethods.hermesRoomsContinue
   0x5cf92638b009, // name ConduitMethods.hermesRoomsCreate
   0x9e5a1bf7fdc1, // name ConduitMethods.hermesRoomsDisband
+  0xec6a5270c86d, // name ConduitMethods.hermesRoomsDropUnsent
   0xa5a82a2816bf, // name ConduitMethods.hermesRoomsList
   0x529d67b9ed24, // name ConduitMethods.hermesRoomsRename
   0xeaeb56bed1be, // name ConduitMethods.hermesRoomsSaveContext
   0x193615bd8b32, // name ConduitMethods.hermesRoomsSend
+  0x530544bec548, // name ConduitMethods.hermesRoomsSendAgain
   0x9b04c604d23b, // name ConduitMethods.hermesRoomsStop
   0x849058d1eca2, // name ConduitMethods.hermesRoomsUnlist
   0x0f54b6453d19, // name ConduitMethods.hermesRoomsUnwatch
@@ -63580,6 +64910,7 @@ let wireEntries: [UInt64] = [
   0x619f05c5f656, // name ConduitMethods.hermesWorkDismiss
   0x15feb61a5f3a, // name ConduitMethods.hermesWorkEditQueued
   0x6d2f0a3b4c18, // name ConduitMethods.hermesWorkKill
+  0x5e1dfbd974b3, // name ConduitMethods.hermesWorkQueueAgain
   0x36314a6f0879, // name ConduitMethods.hermesWorkRemoveQueued
   0xdef946cd6c08, // name ConduitMethods.hermesWorkSteer
   0xfe28f2fdf281, // name ConduitMethods.hermesWorkStop
@@ -63856,6 +65187,12 @@ let wireEntries: [UInt64] = [
   0xbeb3dac644b6, // name IntentAskOutcome.failed
   0xb53647d62c58, // name IntentAskOutcome.queued
   0x43b3f0c597f0, // name IntentAskOutcome.timedOut
+  0x11afae84bb16, // name RpcErrorArgs.unconfirmed
+  0x68f9acddfed2, // name UiRequestDetail.again
+  0x9e7dfcf0d11e, // name UiRequestDetail.failed
+  0x5d31616fa665, // name UiRequestDetail.given
+  0xa0b0ac67ca9e, // name UiRequestDetail.unconfirmed
+  0x80e3e9417972, // name UiRequestDetail.wait
   0x85dd712cf49d, // route ConduitHttpRoutes.file
   0x6d710ac88ef6, // route ConduitHttpRoutes.modelImage
   0x9c4dce51b940, // route ConduitHttpRoutes.recording

@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:web_socket_channel/web_socket_channel.dart'
+    show WebSocketChannelException;
+
 /// A Hermes Desktop Gateway on loopback: `/api/status` and the `/api/ws`
 /// JSON-RPC socket, in the shapes a real one answers (Hermes 0.23.3).
 ///
@@ -25,10 +28,14 @@ final class FakeHermesGateway {
   /// REST routes by `METHOD /path`: the status and body each answers with,
   /// from the request's query and decoded body. Anything else answers 200
   /// with an empty object.
-  final Map<String, (int, Object?) Function(Uri uri, Object? body)> rest = {};
+  final Map<String, FutureOr<(int, Object?)> Function(Uri uri, Object? body)>
+  rest = {};
 
   /// Each REST request (`/api/status` aside) as its method, URI and body.
   final List<(String, Uri, Object?)> restCalls = [];
+
+  /// How many of both are not answered yet.
+  int unanswered = 0;
 
   /// What each new socket's `gateway.ready` says.
   Map<String, Object?> ready = <String, Object?>{};
@@ -52,6 +59,26 @@ final class FakeHermesGateway {
   /// that is down.
   bool refuseSockets = false;
 
+  /// While set, each connection ends before anything is answered, as behind a proxy
+  /// whose Hermes is gone.
+  bool away = false;
+
+  /// Each time a socket was refused so.
+  final refused = StreamController<void>.broadcast();
+
+  /// What [ask] gives, once the gateway can be reached again ([refuseSockets]). The
+  /// app tries by itself too: who asks while it still hears that an earlier try was
+  /// refused fails with that one.
+  Future<T> onceBack<T>(Future<T> Function() ask) async {
+    for (var tries = 1; ; tries++) {
+      try {
+        return await ask();
+      } on WebSocketChannelException {
+        if (tries == 20) rethrow;
+      }
+    }
+  }
+
   String get baseUrl => 'http://127.0.0.1:${_server.port}';
 
   static Future<FakeHermesGateway> start({int contract = 8}) async {
@@ -63,6 +90,7 @@ final class FakeHermesGateway {
 
   Future<void> close() async {
     await dropSockets();
+    await refused.close();
     await _server.close(force: true);
   }
 
@@ -112,9 +140,14 @@ final class FakeHermesGateway {
   }
 
   Future<void> _handle(HttpRequest request) async {
+    if (away) {
+      (await request.response.detachSocket(writeHeaders: false)).destroy();
+      return;
+    }
     if (request.uri.path == '/api/ws' && refuseSockets) {
       request.response.statusCode = HttpStatus.serviceUnavailable;
       await request.response.close();
+      if (!refused.isClosed) refused.add(null);
       return;
     }
     if (request.uri.path == '/api/ws' &&
@@ -133,10 +166,20 @@ final class FakeHermesGateway {
     }
     final raw = await utf8.decodeStream(request);
     final sent = raw.isEmpty ? null : jsonDecode(raw);
-    final key = '${request.method} ${request.uri.path}';
-    if (request.uri.path != '/api/status') {
+    final counts = request.uri.path != '/api/status';
+    if (counts) {
       restCalls.add((request.method, request.uri, sent));
+      unanswered++;
     }
+    try {
+      await _answerRest(request, sent);
+    } finally {
+      if (counts) unanswered--;
+    }
+  }
+
+  Future<void> _answerRest(HttpRequest request, Object? sent) async {
+    final key = '${request.method} ${request.uri.path}';
     for (final held in [
       for (final MapEntry(key: name, value: value)
           in request.uri.queryParameters.entries)
@@ -152,7 +195,7 @@ final class FakeHermesGateway {
     }
     final route = rest[key];
     final (status, body) =
-        route?.call(request.uri, sent) ??
+        await route?.call(request.uri, sent) ??
         (
           200,
           request.uri.path == '/api/status'
@@ -212,7 +255,8 @@ final class FakeHermesGateway {
     }
 
     if (answered is Future<Object?>) {
-      unawaited(answered.then(send));
+      unanswered++;
+      unawaited(answered.then(send).whenComplete(() => unanswered--));
     } else {
       send(answered);
     }

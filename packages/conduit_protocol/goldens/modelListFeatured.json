@@ -6,11 +6,14 @@
       "pinned": true,
       "capabilities": [],
       "fromDevice": false,
+      "otherService": false,
       "comparable": false
     }
   ],
   "showImageGenerationModel": false,
   "selectedId": "fake-model",
+  "selectedName": "Garage agent",
+  "accountUnread": false,
   "featuredIds": [
     "fake-model"
   ],
@@ -24,6 +27,7 @@
   ],
   "canPin": true,
   "defaultId": "fake-model",
+  "defaultUnread": true,
   "agents": [],
   "agentNames": {},
   "revision": 0

@@ -74,6 +74,7 @@ void main() {
     /// [phone]'s shape.
     Future<(ProviderContainer, HermesService)> listedOnce({
       required bool phone,
+      EventBus? events,
     }) async {
       final database = AppDatabase(NativeDatabase.memory());
       addTearDown(database.close);
@@ -90,7 +91,7 @@ void main() {
         final watched = container.listen(hermesSessionsProvider, (_, _) {});
         addTearDown(watched.close);
       }
-      final hermes = HermesService(container, events: EventBus());
+      final hermes = HermesService(container, events: events ?? EventBus());
       addTearDown(hermes.dispose);
       await hermes.sessions();
       return (container, hermes);
@@ -309,6 +310,80 @@ void main() {
       ]);
     });
 
+    /// What the windows' lists hold: the conversations and the archived ones,
+    /// each with whether it has its dot.
+    List<List<Object?>> dots(HermesSessions answer) => [
+      for (final half in [answer.sessions, answer.archived])
+        [for (final session in half) (session.id, session.unread)],
+    ];
+
+    for (final (what, change, asked) in [
+      (
+        'an archive',
+        const HermesSessionUpdate(id: 'stored-1', archived: true),
+        [
+          [('stored-2', false)],
+          [('stored-1', false)],
+        ],
+      ),
+      (
+        'a mark of unread, of the open chat,',
+        const HermesSessionUpdate(id: 'stored-1', unread: true),
+        [
+          [('stored-1', true), ('stored-2', false)],
+          <Object?>[],
+        ],
+      ),
+    ]) {
+      test('while Hermes is asked for $what the windows read the last list with '
+          'it, and once it refuses, the list it has', () async {
+        listing([
+          {'id': 'stored-1', 'title': 'Ferry times', 'unread': false},
+          {'id': 'stored-2', 'title': 'Tide tables', 'unread': false},
+        ]);
+        final told = <Object?>[];
+        final events = EventBus()
+          ..attach('window', (envelope) => told.add(envelope.event));
+        final (_, hermes) = await listedOnce(phone: false, events: events);
+        hermes.setShown('w1/main', 'local:hermes_stored-1');
+        await pumpEventQueue();
+        gateway.rest['PATCH /api/sessions/stored-1'] = (_, _) =>
+            (409, {'detail': 'synthetic refusal'});
+        final hold = gateway.holds['PATCH /api/sessions/stored-1'] = (
+          matches: (_) => true,
+          arrived: Completer<void>(),
+          release: Completer<void>(),
+        );
+        addTearDown(() {
+          if (!hold.release.isCompleted) hold.release.complete();
+        });
+        told.clear();
+
+        final changing = expectLater(hermes.update(change), throwsA(anything));
+        await hold.arrived.future;
+        expect(told, contains(ConduitEvents.hermesChanged));
+        int reads() => gateway.restCalls
+            .where(
+              (call) => call.$1 == 'GET' && call.$2.path == '/api/sessions',
+            )
+            .length;
+        final before = reads();
+        expect(dots(await hermes.sessions()), asked);
+        expect(reads(), before);
+
+        told.clear();
+        hold.release.complete();
+        await changing;
+        await pumpEventQueue();
+        expect(told, contains(ConduitEvents.hermesChanged));
+        expect(dots(await hermes.sessions()), [
+          [('stored-1', false), ('stored-2', false)],
+          <Object?>[],
+        ]);
+        expect(reads(), greaterThan(before));
+      });
+    }
+
     /// Ordering: a pin is out when a rename of the same session lands; the
     /// pin's answer keeps the new title.
     test('a pin that lands after a rename keeps the new title', () async {
@@ -509,6 +584,13 @@ void main() {
           return hold;
         }
 
+        // While Hermes is asked for the hide, no list is read: one begun
+        // before that.
+        final early = hideLanding
+            ? held('GET /api/sessions?archived=only')
+            : null;
+        final earlyRead = early == null ? null : hermes.sessions();
+        await early?.arrived.future;
         final hideHeld = hideLanding
             ? held('PATCH /api/sessions/stored-7')
             : null;
@@ -520,8 +602,8 @@ void main() {
         } else {
           await hideHeld.arrived.future;
         }
-        final hold = held('GET /api/sessions?archived=only');
-        final reading = hermes.sessions();
+        final hold = early ?? held('GET /api/sessions?archived=only');
+        final reading = earlyRead ?? hermes.sessions();
         await hold.arrived.future;
         // A hide still landing: once it lands, its own read asks the
         // archived page again for both reads, and that is out when the
@@ -686,11 +768,12 @@ void main() {
             await hold.arrived.future;
             conversationsFail = true;
             // The first change's own read takes the held one along: it
-            // answers with the lists as that change left them.
+            // answers with the lists as that change left them, and as the next
+            // one asks for.
             List<List<String>>? read;
             for (final change in during(inArchive)) {
               final answer = await hermes.update(change);
-              read ??= now();
+              read = now();
               expect(shown(answer), now());
             }
             hold.release.complete();

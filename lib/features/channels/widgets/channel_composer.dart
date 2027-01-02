@@ -4,7 +4,6 @@ import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart
 import 'package:conduit_core/features/channels/providers/channel_providers.dart';
 import 'package:conduit_core/features/channels/utils/channel_actions.dart';
 import 'package:conduit_core/models/channel_message.dart';
-import 'package:conduit_core/providers/app_providers.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
@@ -28,6 +27,22 @@ bool? channelAcceptsPostsHere(
   userId: read(currentUserProvider2)?.id,
 );
 
+/// Puts the cursor behind the words of the message box within [composer], with the
+/// keyboard: also where the box has it already and the keyboard is put away.
+void writeInMessageBox(BuildContext composer) {
+  void visit(Element element) {
+    if (element case StatefulElement(state: final EditableTextState field)) {
+      final words = field.widget.controller;
+      words.selection = TextSelection.collapsed(offset: words.text.length);
+      field.requestKeyboard();
+    } else {
+      element.visitChildElements(visit);
+    }
+  }
+
+  composer.visitChildElements(visit);
+}
+
 /// The open channel's composer, or the "Read-only" notice in its place where
 /// the user may not post ([channelAcceptsPosts]). Until either the channel or
 /// its list row has come, the composer takes no input and offers no
@@ -42,6 +57,7 @@ class ChannelComposer extends ConsumerWidget {
     required this.overflowButtonBuilder,
     this.lookupFailed = false,
     this.replyTo,
+    this.replyIsGone = false,
     this.onClearReply,
   });
 
@@ -56,6 +72,9 @@ class ChannelComposer extends ConsumerWidget {
   /// The message a post would reply to: its banner shows only while the
   /// channel takes posts.
   final ChannelMessage? replyTo;
+
+  /// It was deleted: a post answers nothing then.
+  final bool replyIsGone;
   final VoidCallback? onClearReply;
 
   @override
@@ -68,14 +87,7 @@ class ChannelComposer extends ConsumerWidget {
         overrides: [
           ...accountComposerSpeech(ref),
           composerDraftContextProvider.overrideWithValue(
-            ephemeralComposerDraftContext(
-              scope: 'channel',
-              chatId: channelId,
-              session: (
-                ref.watch(apiServiceProvider),
-                ref.watch(openWebUiAuthSessionEpochProvider),
-              ),
-            ),
+            channelDraftContext(ref.watch, channelId: channelId),
           ),
         ],
         child: ModernChatInput(
@@ -102,7 +114,7 @@ class ChannelComposer extends ConsumerWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         if (reply != null && enabled)
-          _ReplyBanner(reply, onClear: onClearReply)
+          _ReplyBanner(reply, isGone: replyIsGone, onClear: onClearReply)
         else
           const SizedBox.shrink(),
         input,
@@ -164,14 +176,16 @@ class _ChannelReadOnlyGateState extends State<ChannelReadOnlyGate> {
 }
 
 class _ReplyBanner extends StatelessWidget {
-  const _ReplyBanner(this.message, {this.onClear});
+  const _ReplyBanner(this.message, {required this.isGone, this.onClear});
 
   final ChannelMessage message;
+  final bool isGone;
   final VoidCallback? onClear;
 
   @override
   Widget build(BuildContext context) {
     final theme = context.conduitTheme;
+    final l10n = AppLocalizations.of(context)!;
     return Container(
       padding: const EdgeInsets.symmetric(
         horizontal: Spacing.md,
@@ -183,12 +197,18 @@ class _ReplyBanner extends StatelessWidget {
           Icon(Icons.reply, size: 16, color: theme.textSecondary),
           const SizedBox(width: Spacing.sm),
           Expanded(
-            child: Text(
-              AppLocalizations.of(context)!.replyingToUser(message.userName),
-              style: AppTypography.bodySmallStyle.copyWith(
-                color: theme.textSecondary,
+            child: Semantics(
+              liveRegion: isGone,
+              child: Text(
+                isGone
+                    ? l10n.replyMessageDeleted
+                    : l10n.replyingToUser(message.userName),
+                style: AppTypography.bodySmallStyle.copyWith(
+                  color: theme.textSecondary,
+                ),
+                maxLines: isGone ? null : 1,
+                overflow: isGone ? null : TextOverflow.ellipsis,
               ),
-              overflow: TextOverflow.ellipsis,
             ),
           ),
           ConduitIconButton(

@@ -15,6 +15,7 @@ import 'package:conduit_core/features/chat/providers/context_attachments_provide
 import 'package:conduit_core/features/chat/services/chat_draft_queue.dart';
 import 'package:conduit_core/features/chat/services/chat_message_actions.dart';
 import 'package:conduit_core/features/chat/services/historical_message_regeneration.dart';
+import 'package:conduit_core/features/chat/voice_mode/chat_voice_send.dart';
 import 'package:conduit_core/features/direct_connections/models/direct_completion.dart';
 import 'package:conduit_core/features/direct_connections/models/direct_connection_profile.dart';
 import 'package:conduit_core/features/direct_connections/models/direct_remote_model.dart';
@@ -22,7 +23,7 @@ import 'package:conduit_core/features/direct_connections/providers/direct_connec
 import 'package:conduit_core/features/direct_connections/services/direct_local_document_service.dart';
 import 'package:conduit_core/features/direct_connections/services/direct_model_registry.dart';
 import 'package:conduit_core/features/direct_connections/services/direct_chat_bridge.dart'
-    show DirectChatInputException, DirectFileRefusedException;
+    show DirectChatInputException, DirectFileRefusedException, kDirectMcpApprovalMetadataKey;
 import 'package:conduit_core/features/direct_connections/services/openrouter_image_route.dart';
 import 'package:conduit_core/features/direct_connections/services/direct_provider_adapter.dart';
 import 'package:conduit_core/features/direct_connections/services/direct_run_registry.dart';
@@ -46,16 +47,19 @@ import 'package:conduit_core/providers/openwebui_accounts_controller.dart'
 import 'package:conduit_core/services/api_service.dart';
 import 'package:conduit_core/services/file_refusal.dart';
 import 'package:conduit_core/services/worker_manager.dart';
+import 'package:conduit_core/sync/chat_locks.dart';
 import 'package:conduit_core/sync/id_remapper.dart';
 import 'package:conduit_core/sync/sync_engine.dart';
 import 'package:dio/dio.dart';
-import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/drift.dart' show OrderingTerm, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:riverpod/riverpod.dart';
 import 'package:test/test.dart';
 
 part 'direct_send_changed_meanwhile_cases.dart';
 part 'direct_send_first_waits_cases.dart';
+part 'direct_send_in_call_cases.dart';
+part 'direct_send_upload_held_cases.dart';
 
 final class _OpenDatabaseAccess extends OpenWebUiDatabaseAccessNotifier {
   @override
@@ -149,16 +153,6 @@ final class _ImageModelAdapter extends _WaitingAdapter
   }
 }
 
-final class _NoWebSearch extends WebSearchEnabledNotifier {
-  @override
-  bool build() => false;
-}
-
-final class _NoImageGeneration extends ImageGenerationEnabledNotifier {
-  @override
-  bool build() => false;
-}
-
 final class _ImageGeneration extends ImageGenerationEnabledNotifier {
   _ImageGeneration({required this.on});
 
@@ -166,11 +160,6 @@ final class _ImageGeneration extends ImageGenerationEnabledNotifier {
 
   @override
   bool build() => on;
-}
-
-final class _NoCodeInterpreter extends CodeInterpreterEnabledNotifier {
-  @override
-  bool build() => false;
 }
 
 /// An Open WebUI account that keeps the Direct chats' history.
@@ -186,9 +175,11 @@ ProviderContainer _directContainer(
   List<FileUploadState> tray = const [],
   Future<List<int>> Function()? trustKey,
   _Account? account,
+  Future<void>? upload,
   bool drawsOnOpenRouter = false,
   ChatMessagesNotifier Function()? messages,
   void Function()? onQueueGoes,
+  void Function()? onStop,
 }) {
   final profile = DirectConnectionProfile(
     id: 'profile-one',
@@ -214,7 +205,7 @@ ProviderContainer _directContainer(
       if (account != null) ...[
         appDatabaseProvider.overrideWithValue(account.store),
         syncEngineProvider.overrideWith(
-          () => _RemapSyncEngine(IdRemapper(account.store)),
+          () => _RemapSyncEngine(IdRemapper(account.store), upload),
         ),
         isAuthenticatedProvider2.overrideWithValue(true),
         currentUserProvider2.overrideWithValue(
@@ -230,6 +221,7 @@ ProviderContainer _directContainer(
       ],
       socketServiceProvider.overrideWithValue(null),
       if (messages != null) chatMessagesProvider.overrideWith(messages),
+      if (onStop != null) stopGenerationProvider.overrideWithValue(onStop),
       if (onQueueGoes != null)
         chatDraftQueueSendProvider.overrideWithValue((
           ref,
@@ -296,9 +288,10 @@ final class _Tray extends AttachedFilesNotifier {
 }
 
 final class _RemapSyncEngine extends SyncEngine {
-  _RemapSyncEngine(this.remapper);
+  _RemapSyncEngine(this.remapper, [this.upload]);
 
   final IdRemapper remapper;
+  final Future<void>? upload;
 
   @override
   SyncStatus build() => const SyncStatus();
@@ -307,7 +300,7 @@ final class _RemapSyncEngine extends SyncEngine {
   Stream<RemapEvent> get remapEvents => remapper.remapEvents;
 
   @override
-  Future<void> drainNowForDatabase(AppDatabase expectedDatabase) async {}
+  Future<void> drainNowForDatabase(AppDatabase _) async => upload;
 }
 
 final class _SyncWithOpenWebUiPolicy extends DirectHistoryPolicyController {
@@ -417,6 +410,8 @@ void main() {
 
   group('while it is prepared,', _changedMeanwhileCases);
   group('before it is prepared,', _firstWaitsCases);
+  group('in a voice call,', _inCallCases);
+  group('while the chat is uploaded,', _uploadHeldCases);
 
   ({
     ProviderContainer container,
@@ -568,6 +563,11 @@ void main() {
       ),
     );
     await pumpEventQueue();
+    check(
+      container
+          .read(chatMessagesProvider.notifier)
+          .wasAskedHere(container.read(chatMessagesProvider).last.id),
+    ).isTrue();
     startNewChat(container);
     container.read(pendingFolderIdProvider.notifier).set('marsh');
     permissions.complete(rights(enforced: false));
@@ -603,6 +603,7 @@ void main() {
       check(opened.scope).equals(const NotificationScope.direct());
       check(opened.chatId).equals(chat.id);
       check(opened.group).equals('chat:${chat.id}');
+      check(container.read(localChatGenerationsWaitingProvider)).equals(1);
 
       adapter.events.add(
         const DirectMcpApprovalResolved(
@@ -615,6 +616,7 @@ void main() {
           .isA<WaitingPromptSettled>()
           .has((it) => it.key, 'key')
           .equals(approval.id);
+      check(container.read(localChatGenerationsWaitingProvider)).equals(0);
 
       adapter.events
         ..add(const DirectContentDelta('Watered.'))
@@ -624,24 +626,29 @@ void main() {
       check(changes).length.equals(2);
     });
 
-    test('one still open when the reply ends is settled', () async {
-      final adapter = _WaitingAdapter();
-      final container = _directContainer(adapter);
-      final changes = <WaitingPromptChange>[];
-      container.read(waitingPromptChangesProvider).stream.listen(changes.add);
-      final send = durableSend(container, 'Water the beds', null);
-      await adapter.asked.future;
-      adapter.events.add(const DirectMcpApprovalRequested(approval));
-      await pumpEventQueue();
+    for (final end in ['ends', 'is stopped']) {
+      test('one still open when the reply $end is settled', () async {
+        final adapter = _WaitingAdapter();
+        final container = _directContainer(adapter);
+        final changes = <WaitingPromptChange>[];
+        container.read(waitingPromptChangesProvider).stream.listen(changes.add);
+        final send = durableSend(container, 'Water the beds', null);
+        await adapter.asked.future;
+        adapter.events.add(const DirectMcpApprovalRequested(approval));
+        await pumpEventQueue();
 
-      adapter.events.add(const DirectStreamDone());
-      await adapter.finish();
-      await send;
-      check(changes.last)
-          .isA<WaitingPromptSettled>()
-          .has((it) => it.key, 'key')
-          .equals(approval.id);
-    });
+        if (end != 'ends') container.read(stopGenerationProvider)();
+        adapter.events.add(const DirectStreamDone());
+        await adapter.finish();
+        await send;
+        check(changes.last)
+            .isA<WaitingPromptSettled>()
+            .has((it) => it.key, 'key')
+            .equals(approval.id);
+        final card = container.read(chatMessagesProvider).last.metadata;
+        check((card!['directMcpApproval'] as Map)['state']).equals('denied');
+      });
+    }
   });
 
   // Sign-out and an app data clear cancel every run this way.
@@ -659,6 +666,7 @@ void main() {
     await adapter.finish();
     await Future.wait(cancelled);
     check(_answering(container, chat)).isFalse();
+    check(container.read(localChatGenerationActiveProvider)).isFalse();
   });
 
   // A queued batch carries the context it was queued with; the composer's
@@ -865,8 +873,7 @@ void main() {
       check(shown.isStreaming).isFalse();
     });
 
-    test('Switch stops reply stops it, keeping the words that came, and the '
-        'chat stays open', () async {
+    test('Switch Anyway leaves it running, in the chat that stays open', () async {
       final adapter = _WaitingAdapter();
       final container = _directContainer(adapter);
       final send = durableSend(container, 'Tell me about tides', null);
@@ -877,15 +884,19 @@ void main() {
 
       // What the phone does once the user agrees to switch.
       container.read(accountChangeStopRepliesProvider)();
-      await send;
-      check(_answering(container, chat)).isFalse();
+      await pumpEventQueue();
+      check(_answering(container, chat)).isTrue();
       resetOpenWebUiAccountState(container);
 
       check(container.read(activeConversationProvider)?.id).equals(chat.id);
-      final shown = container.read(chatMessagesProvider).last;
-      check(shown.content).equals('Words that came');
-      check(shown.isStreaming).isFalse();
+      adapter.events
+        ..add(const DirectContentDelta(', and more'))
+        ..add(const DirectStreamDone());
       await adapter.finish();
+      await send;
+      final shown = container.read(chatMessagesProvider).last;
+      check(shown.content).equals('Words that came, and more');
+      check(shown.isStreaming).isFalse();
     });
   });
   test(

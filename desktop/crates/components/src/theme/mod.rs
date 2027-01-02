@@ -576,6 +576,19 @@ impl ConduitTheme {
             s.border_hover
         };
         let text_subtle = legible_lightness(s.foreground_subtle, &content_layers, dark, 4.5);
+        // What is wrong is said on the page, on cards and on the chat's raised
+        // chips, the lightest of them in dark.
+        let danger_layers = [
+            s.panel,
+            c.card,
+            raised,
+            if dark {
+                composite(raised_hover, s.panel)
+            } else {
+                s.panel
+            },
+        ];
+        let danger = legible_lightness(c.destructive, &danger_layers, dark, 4.5);
         // Placeholders and hints: 3:1 on the same layers (a field sits on
         // the ramp's step 2 in a dark group), lightness only, as above.
         let text_faint = legible_lightness(s.foreground_subtlest, &content_layers, dark, 3.0);
@@ -696,7 +709,7 @@ impl ConduitTheme {
             // tone in dark.
             bubble: if dark { c.muted } else { card_apart },
             code: card_apart,
-            danger: legible_text(c.destructive, c.foreground, s.panel, 4.5),
+            danger,
             danger_fill: legible_fill(c.destructive, c.destructive_foreground, 4.5),
             danger_foreground: c.destructive_foreground,
             success: c.success,
@@ -1045,9 +1058,9 @@ fn install_text_defaults(theme: &ConduitTheme, cx: &mut App) {
         .with_selection(kit.selection)
         .with_code_background(kit.muted)
         .with_border(kit.border)
-        // SPEC: 10 between blocks (Kit's gap is in rems of the window's
-        // 16 pt rem).
-        .with_paragraph_gap(gpui_kit::rems(PARAGRAPH_GAP / 16.))
+        // Kit's gap is in rems, and its window root makes one as large as its
+        // own text.
+        .with_paragraph_gap(gpui_kit::rems(PARAGRAPH_GAP / f32::from(kit.font_size)))
         .with_heading(|_| StyleRefinement::default().font_weight(gpui_kit::FontWeight::SEMIBOLD))
         .with_code_block(code_block)
         .with_table(table)

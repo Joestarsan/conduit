@@ -6,6 +6,7 @@ import 'package:conduit_core/models/chat_message.dart';
 
 import '../../../l10n/app_localizations.dart';
 import '../../../shared/theme/theme_extensions.dart';
+import '../../../shared/widgets/composer_prompt_column.dart';
 import '../../../shared/widgets/composer_prompt_surface.dart';
 import '../../../shared/widgets/conduit_components.dart';
 import '../../../shared/widgets/themed_dialogs.dart';
@@ -122,12 +123,9 @@ final class _DirectMcpComposerPromptOverlayState
     final theme = context.conduitTheme;
 
     return ComposerPromptSurface(
-      semanticsLabel: l10n.directMcpApprovalTitle,
       surfaceKey: const ValueKey('direct-mcp-approval-overlay'),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+      child: ComposerPromptColumn(
+        header: [
           Row(
             children: [
               Icon(
@@ -136,20 +134,20 @@ final class _DirectMcpComposerPromptOverlayState
                 color: theme.accentGraphic,
               ),
               const SizedBox(width: Spacing.sm),
-              Text(
-                l10n.directMcpApprovalTitle,
-                style: AppTypography.standard.copyWith(
-                  fontWeight: FontWeight.w600,
-                  color: theme.textPrimary,
-                ),
+              Expanded(
+                child: ComposerPromptHeading(l10n.directMcpApprovalTitle),
               ),
             ],
           ),
           const SizedBox(height: Spacing.xs),
-          Text(
-            '$serverName · $toolName',
-            style: AppTypography.bodySmallStyle.copyWith(
-              color: theme.textSecondary,
+        ],
+        body: [
+          ComposerPromptQuestion(
+            child: Text(
+              '$serverName · $toolName',
+              style: AppTypography.bodySmallStyle.copyWith(
+                color: theme.textSecondary,
+              ),
             ),
           ),
           const SizedBox(height: Spacing.sm),
@@ -162,6 +160,8 @@ final class _DirectMcpComposerPromptOverlayState
             ),
             contextMenuBuilder: AdaptiveTextSelectionMenu.editableText,
           ),
+        ],
+        footer: [
           const SizedBox(height: Spacing.md),
           Wrap(
             spacing: Spacing.sm,

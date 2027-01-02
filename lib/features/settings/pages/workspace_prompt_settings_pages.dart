@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:conduit/features/settings/pages/workspace_editor_switch.dart';
 import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit_core/features/workspace/models/workspace_capabilities.dart';
 import 'package:conduit_core/features/workspace/models/workspace_common.dart';
@@ -9,6 +10,7 @@ import 'package:conduit_core/features/workspace/providers/workspace_capabilities
 import 'package:conduit_core/features/workspace/providers/workspace_providers.dart';
 import 'package:conduit_core/features/workspace/providers/workspace_session.dart';
 import 'package:conduit_core/navigation/routes.dart' show WorkspaceSection;
+import 'package:conduit_core/providers/unanswered_deletes.dart';
 import 'package:conduit_core/features/workspace/models/workspace_clone.dart';
 import 'package:conduit_core/utils/debug_logger.dart';
 import 'package:dio/dio.dart';
@@ -22,8 +24,10 @@ import '../../workspace/widgets/workspace_access_grants.dart'
 import '../settings_page_module.dart';
 import '../settings_pages.dart';
 import 'workspace_access_settings_pages.dart';
+import 'workspace_item_delete.dart';
 import 'workspace_page_ids.dart';
 import 'workspace_settings_pages.dart' show workspaceSectionCapabilities;
+import 'workspace_tags_section.dart';
 
 /// How many versions a page of a prompt's history holds.
 const workspacePromptHistoryPageSize = 20;
@@ -54,6 +58,7 @@ final class WorkspacePromptEditor {
 
   bool dirty = false;
   bool busy = false;
+  final active = WorkspaceEditorSwitch();
   String? notice;
   bool noticeIsError = true;
   bool shownEdited = false;
@@ -66,6 +71,8 @@ final class WorkspacePromptEditor {
 
   /// The version history, as its page last read it.
   List<WorkspacePromptHistoryEntry>? history;
+  final leavingVersions =
+      UnansweredDeletes<String, WorkspacePromptHistoryEntry>((it) => it.id);
   int historyPage = 0;
   bool historyHasMore = false;
   bool historyLoading = false;
@@ -141,7 +148,6 @@ NativeSheetDetailConfig buildWorkspacePromptPage(
     );
   }
   final readOnly = editor.readOnly;
-  final locked = readOnly || editor.busy;
   final summary = editor.summary;
   NativeSheetItemConfig field(
     String field,
@@ -170,11 +176,13 @@ NativeSheetDetailConfig buildWorkspacePromptPage(
     title: editor.isCreate
         ? l10n.workspacePromptCreateTitle
         : (editor.name.trim().isEmpty ? fallbackTitle : editor.name.trim()),
-    confirmActionId: readOnly ? null : workspaceRowId('prompt-save', key),
+    confirmActionId: readOnly || editor.active.isTurning
+        ? null
+        : workspaceRowId('prompt-save', key),
     confirmActionLabel: l10n.save,
     discardPrompt: readOnly ? null : nativeDiscardPrompt(l10n),
     edited: editor.dirty,
-    busy: editor.busy,
+    busy: editor.busy && !editor.active.isTurning,
     announcement: editor.notice,
     sections: [
       if (editor.notice != null)
@@ -231,35 +239,16 @@ NativeSheetDetailConfig buildWorkspacePromptPage(
           ),
         ],
       ),
-      NativeSheetSectionConfig(
+      workspaceTagsSection(
+        l10n,
+        pageId: pageId,
+        kind: 'prompt',
+        editorKey: key,
         title: l10n.workspacePromptTags,
-        items: [
-          for (final tag in editor.tags)
-            NativeSheetItemConfig(
-              id: '$pageId-tag-${Uri.encodeComponent(tag)}',
-              title: tag,
-              sfSymbol: 'tag',
-              kind: NativeSheetItemKind.info,
-              rowActions: [
-                if (!locked)
-                  NativeSheetRowAction(
-                    id: workspaceRowId('prompt-tag-remove', key, tag),
-                    label: l10n.delete,
-                    sfSymbol: 'trash',
-                    destructive: true,
-                  ),
-              ],
-            ),
-          if (!locked)
-            NativeSheetItemConfig(
-              id: workspaceRowId('prompt-tag-add', key),
-              title: l10n.workspacePromptTagAdd,
-              sfSymbol: 'plus.circle',
-              kind: NativeSheetItemKind.textField,
-              value: '',
-              placeholder: l10n.workspacePromptTagAdd,
-            ),
-        ],
+        add: l10n.workspacePromptTagAdd,
+        tags: editor.tags,
+        readOnly: readOnly,
+        busy: editor.busy,
       ),
       if (!readOnly && !editor.isCreate)
         NativeSheetSectionConfig(
@@ -287,6 +276,7 @@ NativeSheetDetailConfig buildWorkspacePromptPage(
         items: [
           NativeSheetItemConfig(
             id: workspaceAccessPageId(WorkspaceSection.prompts, key),
+            disabled: editor.busy,
             title: l10n.workspacePromptManageAccess,
             subtitle: workspaceAccessSummary(l10n, editor.grants),
             sfSymbol: 'person.2',
@@ -294,6 +284,7 @@ NativeSheetDetailConfig buildWorkspacePromptPage(
           if (!editor.isCreate && summary != null)
             NativeSheetItemConfig(
               id: '$workspacePromptHistoryPagePrefix$key',
+              disabled: editor.busy,
               title: l10n.workspacePromptHistory,
               sfSymbol: 'clock.arrow.circlepath',
             ),
@@ -316,14 +307,12 @@ NativeSheetDetailConfig buildWorkspacePromptPage(
               showsDisclosure: false,
               disabled: editor.busy,
             ),
-            NativeSheetItemConfig(
-              id: workspaceRowId('prompt-active', key),
-              title: summary.isActive
-                  ? l10n.workspacePromptDeactivate
-                  : l10n.workspacePromptActivate,
-              sfSymbol: summary.isActive ? 'pause.circle' : 'play.circle',
-              showsDisclosure: false,
-              disabled: editor.busy,
+            editor.active.row(
+              workspaceRowId('prompt-active', key),
+              said: summary.isActive,
+              activate: l10n.workspacePromptActivate,
+              deactivate: l10n.workspacePromptDeactivate,
+              busy: editor.busy,
             ),
             NativeSheetItemConfig(
               id: workspaceRowId('prompt-delete', key),
@@ -911,7 +900,10 @@ class WorkspacePromptSettingsPages extends SettingsPageModule {
       }
     } else {
       editor
-        ..history = [if (!reset) ...?editor.history, ...entries]
+        ..history = editor.leavingVersions.left([
+          if (!reset) ...?editor.history,
+          ...entries,
+        ])
         ..historyPage = page
         ..historyHasMore = entries.length >= workspacePromptHistoryPageSize;
     }
@@ -991,37 +983,35 @@ class WorkspacePromptSettingsPages extends SettingsPageModule {
       await _load(editor);
       return true;
     }
+    if (field == 'active') unawaited(_toggleActive(l10n, editor));
     if (!editor.ready || editor.busy) return true;
+    // Each text is drawn: several handed over at once wait their turn, and the
+    // page drawn for one still says of the others what it said before.
     switch (field) {
       case 'name' when value is String && !editor.readOnly:
-        final wasDirty = editor.dirty;
         editor
           ..name = value
           ..dirty = true;
         // A new prompt's command follows its name until it is typed.
         if (editor.isCreate && !editor.commandTyped) {
           editor.command = WorkspacePromptCommand.slugify(value);
-          await _applyEditor(l10n, editor, withPages: false);
-        } else if (!wasDirty) {
-          await _applyEditor(l10n, editor, withPages: false);
         }
+        await _applyEditor(l10n, editor, withPages: false);
       case 'command' when value is String && !editor.readOnly:
-        final wasError = editor.commandError;
         editor
           ..command = value
           ..commandTyped = true
           ..commandError = false
           ..dirty = true;
-        if (wasError) await _applyEditor(l10n, editor, withPages: false);
+        await _applyEditor(l10n, editor, withPages: false);
       case 'content' || 'commit' when value is String && !editor.readOnly:
-        final wasDirty = editor.dirty;
         if (field == 'content') {
           editor.content = value;
         } else {
           editor.commit = value;
         }
         editor.dirty = true;
-        if (!wasDirty) await _applyEditor(l10n, editor, withPages: false);
+        await _applyEditor(l10n, editor, withPages: false);
       case 'production' when value is bool && !editor.readOnly:
         editor
           ..isProduction = value
@@ -1049,8 +1039,6 @@ class WorkspacePromptSettingsPages extends SettingsPageModule {
         await _saveDetails(l10n, editor);
       case 'clone':
         await _clone(l10n, editor);
-      case 'active':
-        await _toggleActive(l10n, editor);
       case 'delete':
         await _delete(l10n, editor);
       case 'history-retry':
@@ -1283,14 +1271,18 @@ class WorkspacePromptSettingsPages extends SettingsPageModule {
   ) async {
     final summary = editor.summary;
     if (summary == null || !editor.writeAccess) return;
-    WorkspacePromptSummary? toggled;
-    final ok = await _operate(
-      l10n,
-      editor,
-      () async => toggled = await _notifier.toggle(summary.id),
-    );
+    Future<void> draw() => _applyEditor(l10n, editor, withPages: false);
+    final mine = _current(editor);
+    final again = editor.active.pressedAgain(_notifier, summary.id, mine, draw);
+    if (again || editor.busy) return;
+    editor.active.begin(!summary.isActive);
+    final ok = await _operate(l10n, editor, () {
+      // The answer leaves out what the account may do here.
+      void taken(WorkspacePromptSummary it) =>
+          editor.summary = summary.turned(it.isActive);
+      return editor.active.ask(_notifier, summary.id, taken);
+    });
     if (!ok) return;
-    if (toggled != null) editor.summary = toggled;
     _say(editor, l10n.workspacePromptSaved, error: false);
     await _applyEditor(l10n, editor, withPages: false);
   }
@@ -1301,11 +1293,20 @@ class WorkspacePromptSettingsPages extends SettingsPageModule {
   ) async {
     final summary = editor.summary;
     if (summary == null || !editor.writeAccess) return;
-    final ok = await _operate(l10n, editor, () => _notifier.delete(summary.id));
-    if (!ok) return;
+    if (editor.busy || !_current(editor)) return;
+    final session = editor.session!;
+    final deletion = _notifier.delete(summary.id);
     _editors.remove(editor.key);
     _access.forget(editor.key);
-    await _surface.closeDetail('$workspacePromptPagePrefix${editor.key}');
+    await closeDeletedItem(
+      _surface,
+      l10n,
+      pageId: '$workspacePromptPagePrefix${editor.key}',
+      name: summary.name,
+      id: WorkspacePromptCommand.display(summary.command),
+      deletion: deletion,
+      stillIn: () => session.isCurrent(_ref),
+    );
   }
 
   WorkspacePromptHistoryEntry? _entry(
@@ -1349,10 +1350,15 @@ class WorkspacePromptSettingsPages extends SettingsPageModule {
     final summary = editor.summary;
     final entry = _entry(editor, versionId);
     if (summary == null || entry == null || !editor.writeAccess) return;
+    // Marked at once. The rest of the editor waits: what it saves starts from the
+    // version that is live.
+    final before = editor.versionId;
     editor
       ..busy = true
+      ..versionId = versionId
       ..versionFailure = null;
     await _applyVersion(l10n, editor, entry);
+    if (_current(editor)) await _applyHistory(l10n, editor);
     // Checked with no await before the request: another account may have
     // signed in while the page was drawn busy.
     if (!_current(editor)) return;
@@ -1386,6 +1392,7 @@ class WorkspacePromptSettingsPages extends SettingsPageModule {
       editor.comparisons.clear();
       _say(editor, l10n.workspacePromptHistoryProductionSet, error: false);
     } else {
+      editor.versionId = before;
       _say(editor, l10n.workspacePromptSaveFailed);
       editor.versionFailure = (
         versionId: versionId,
@@ -1410,55 +1417,36 @@ class WorkspacePromptSettingsPages extends SettingsPageModule {
     final entry = _entry(editor, versionId);
     if (summary == null || entry == null || !editor.writeAccess) return;
     if (versionId == editor.versionId) return;
-    editor
-      ..busy = true
-      ..versionFailure = null;
-    await _applyVersion(l10n, editor, entry);
-    // Checked with no await before the request: another account may have
-    // signed in while the page was drawn busy.
-    if (!_current(editor)) return;
-    Object? failed;
-    try {
-      await _notifier.deleteHistoryEntry(summary.id, versionId);
-    } catch (error, stackTrace) {
-      failed = error;
-      DebugLogger.error(
-        'workspace-prompt-version-delete-failed',
-        scope: 'settings/workspace',
-        error: error,
-        stackTrace: stackTrace,
-      );
-    }
-    if (!_current(editor)) return;
-    editor.busy = false;
-    if (failed != null) {
-      _say(editor, l10n.workspacePromptSaveFailed);
-      editor.versionFailure = (
-        versionId: versionId,
-        text: l10n.workspacePromptSaveFailed,
-      );
-      await _applyVersion(l10n, editor, entry);
-      if (!_current(editor)) return;
-      await _applyEditor(l10n, editor, withPages: false);
-      return;
-    }
-    editor.history = [
-      for (final candidate
-          in editor.history ?? const <WorkspacePromptHistoryEntry>[])
-        if (candidate.id != versionId) candidate,
-    ];
-    _say(editor, l10n.workspacePromptHistoryDeleted, error: false);
-    await _applyHistory(l10n, editor);
-    if (!_current(editor)) return;
-    // The server's pages moved up by one: read them again from the first,
-    // so Load More does not skip the version that moved into it.
-    if (editor.historyHasMore) {
-      unawaited(_loadHistory(editor, reset: true, restart: true));
-    }
-    await _applyEditor(l10n, editor, withPages: false);
-    if (!_current(editor)) return;
-    await _surface.closeDetail(
-      workspacePromptVersionPageId(editor.key, versionId),
+    if (editor.busy || !_current(editor)) return;
+    final session = editor.session!;
+    final leaving = editor.leavingVersions;
+    final deletion = leaving.press(
+      versionId,
+      send: () => _notifier.deleteHistoryEntry(summary.id, versionId),
+      shows: () {
+        final entries = editor.history;
+        if (entries == null || !_current(editor)) return;
+        editor.history = leaving.left(leaving.back(versionId, entries));
+        unawaited(_applyHistory(l10n, editor));
+      },
+    );
+    unawaited(
+      deletion.then<void>((_) {
+        // The server's pages moved up by one: read them again from the first,
+        // so Load More does not skip the version that moved into it.
+        if (_current(editor) && editor.historyHasMore) {
+          unawaited(_loadHistory(editor, reset: true, restart: true));
+        }
+      }, onError: (Object _) {}),
+    );
+    await closeDeletedItem(
+      _surface,
+      l10n,
+      pageId: workspacePromptVersionPageId(editor.key, versionId),
+      name: entry.commitMessage ?? '',
+      id: l10n.workspacePromptHistoryCommitFallback,
+      deletion: deletion,
+      stillIn: () => session.isCurrent(_ref),
     );
   }
 

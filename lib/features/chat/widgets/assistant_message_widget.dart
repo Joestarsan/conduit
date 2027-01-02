@@ -18,9 +18,7 @@ import '../../../shared/theme/color_tokens.dart' show withMinContrast;
 import '../../../shared/theme/theme_extensions.dart';
 import '../../../shared/widgets/markdown/streaming_markdown_widget.dart';
 import '../../../shared/widgets/markdown/renderer/markdown_style.dart';
-import '../../auth/services/proxy_sign_in_again.dart';
 
-import 'package:conduit_core/auth/proxy_sign_in_needed.dart';
 import 'package:conduit_core/services/structured_output.dart'
     show displayedChatFiles;
 import 'package:conduit_core/utils/conversation_citations.dart';
@@ -38,13 +36,11 @@ import 'package:conduit_core/features/chat/views/assistant_message_blocks.dart'
         markStandaloneBase64Images,
         stripAssistantContentPlaceholders;
 import 'package:conduit_core/models/chat_message.dart';
-import 'package:conduit_core/features/hermes/models/hermes_inline_diff.dart'
-    show isHermesInlineDiffItem;
-import 'package:conduit_core/features/hermes/providers/hermes_working_directory_providers.dart';
+import 'package:conduit_core/features/hermes/models/hermes_shown.dart'
+    show isAnswerOfHermes;
+import 'package:conduit_core/features/hermes/services/hermes_answer_pieces.dart';
 import 'package:conduit_core/features/hermes/services/hermes_run_transport.dart'
     show hermesErrorSurfaceOf;
-import 'package:conduit_core/features/hermes/services/hermes_session_provenance.dart'
-    show hermesSessionNamedBy;
 import 'package:conduit_core/models/message_voice.dart';
 import 'package:conduit_core/features/direct_connections/providers/direct_connection_providers.dart'
     show directContextLengthOverridesProvider;
@@ -57,25 +53,32 @@ import '../services/message_link_opener.dart';
 import '../services/shared_link_opener.dart';
 
 import 'package:conduit_core/features/chat/providers/queued_completion_provider.dart';
-import 'package:conduit_core/features/chat/views/queued_card.dart';
 import 'package:conduit_core/features/chat/providers/streaming_haptic_memory.dart';
 
+import '../../../shared/widgets/markdown/answer_keeper.dart';
+import 'answer_parts.dart';
+import 'answer_steps.dart';
+import 'answer_words.dart';
 import 'enhanced_image_attachment.dart';
 import 'enhanced_video_attachment.dart';
 import 'image_gallery_scope.dart';
+import 'queued_answer_card.dart';
 import 'spoken_sentence.dart';
 
 import 'package:conduit/l10n/app_localizations.dart';
 
 import 'enhanced_attachment.dart';
+import 'held_line.dart' show PressedSpot;
 
 import 'package:conduit/shared/widgets/chat_action_button.dart';
 
 import '../../../shared/widgets/model_avatar.dart';
 import '../../hermes/widgets/hermes_diff_card.dart';
+import '../../hermes/widgets/hermes_shown_lines.dart';
 import '../../hermes/widgets/hermes_error_card.dart';
 import '../../hermes/widgets/hermes_history_actions.dart';
 import '../../../shared/widgets/conduit_components.dart';
+import '../../../shared/widgets/page_message_asker.dart';
 import '../../../shared/widgets/web_content_embed.dart';
 import '../../../shared/widgets/web_embed_scope.dart';
 
@@ -84,9 +87,9 @@ import 'package:conduit_core/features/chat/providers/chat_model_choice.dart'
 import 'package:conduit_core/features/chat/providers/chat_providers.dart'
     show
         ChatForkAvailability,
+        chatMessageByIdProvider,
         comparisonColumnModelId,
         modelByIdOrSelected,
-        reasoningEffortOptedIn,
         isReasoningEffortRejection,
         isUnconfirmedLibreChatMessage,
         ComparisonAnswerStop,
@@ -120,17 +123,23 @@ import 'sources/openwebui_sources.dart';
 import '../providers/assistant_response_builder_provider.dart';
 
 import 'package:conduit_core/features/chat/views/answer_links.dart';
+import 'package:conduit_core/features/chat/services/chat_draft_queue.dart'
+    show activeChatHasWaitingMessageProvider;
 import 'package:conduit_core/features/chat/views/chat_turn_render_state.dart';
+import 'package:conduit_core/features/hermes/providers/hermes_thoughts_shown.dart';
+import 'package:conduit_core/features/hermes/services/hermes_answer_choices.dart'
+    show hermesQuestionToAnswer;
 import 'package:conduit_core/features/hermes/services/hermes_answer_text.dart'
-    show kHermesThoughtsKey, answerWithThoughts;
+    show kHermesStepsKey, kHermesThoughtsKey, answerWithThoughts;
 import 'package:conduit_core/features/chat/views/transcript_actions.dart';
 import 'package:conduit_core/features/chat/views/transcript_rows.dart';
 
 import 'package:conduit_core/services/worker_manager.dart';
 
+import 'hermes_answer_buttons.dart';
 import 'made_artifacts.dart';
-import 'queued_card_words.dart';
 import 'made_items.dart';
+import 'paced_answer_text.dart';
 import 'shown_terminal_files.dart';
 import 'streaming_status_widget.dart';
 
@@ -158,6 +167,7 @@ import 'use_https_button.dart';
 
 part 'assistant_message_attachments.dart';
 part 'assistant_message_footer_action.dart';
+part 'assistant_message_steps.dart';
 
 // Handle both URL formats: /api/v1/files/{id} and /api/v1/files/{id}/content
 final _fileIdPattern = RegExp(r'/api/v1/files/([^/]+)(?:/content)?$');
@@ -227,6 +237,10 @@ class AssistantMessageWidget extends ConsumerStatefulWidget {
   /// this answer cites; without it, the answer shows only its own.
   final ConversationCitations? citations;
 
+  /// The messages of the answer this one is a part of, in their order. Null for
+  /// this one alone.
+  final List<String>? answerIds;
+
   @visibleForTesting
   final VoidCallback? debugOnShellBuild;
 
@@ -245,6 +259,7 @@ class AssistantMessageWidget extends ConsumerStatefulWidget {
     this.showModelHeader = true,
     this.showActionBar = true,
     this.resolveGroupedResponseText,
+    this.answerIds,
     this.versionModelNames = const <String?>[],
     this.versionModelIconUrls = const <String?>[],
     this.suppressStreamingHaptics = false,
@@ -269,7 +284,7 @@ class AssistantMessageWidget extends ConsumerStatefulWidget {
 }
 
 class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
-    with TickerProviderStateMixin, WidgetsBindingObserver {
+    with TickerProviderStateMixin, WidgetsBindingObserver, TellsAnswerWhole {
   final _overflowButtonKey = GlobalKey();
   final _inlineShareButtonKey = GlobalKey();
 
@@ -312,8 +327,10 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
   late AnimationController _fadeController;
   late AnimationController _streamingContentFadeController;
   late CurvedAnimation _streamingContentFade;
-  String _displayedContent = '';
-  late final ValueNotifier<String> _displayedContentListenable;
+  AnswerText _displayed = AnswerText.empty;
+  String get _displayedContent => _displayed.words;
+  late final ValueNotifier<AnswerText> _displayedContentListenable;
+  final HermesAnswerPieces _pieces = HermesAnswerPieces();
   var _compactions = AnswerCompactions();
   Widget? _cachedAvatar;
   String? _cachedAvatarModelName;
@@ -335,7 +352,7 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
   // Active version index (-1 means current/live content)
   int _activeVersionIndex = -1;
   String? _lastStreamingContent;
-  String? _pendingDisplayedContent;
+  AnswerText? _pendingDisplayedContent;
   bool _displayedContentFrameScheduled = false;
   bool _disableAnimations = false;
   bool _hasAnimated = false;
@@ -450,8 +467,8 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
       curve: Curves.easeOutCubic,
     );
     _hasAnimated = !shouldAnimateOnMount;
-    _displayedContent = _resolvedMessageContent();
-    _displayedContentListenable = ValueNotifier<String>(_displayedContent);
+    _displayed = _resolvedMessageContent();
+    _displayedContentListenable = ValueNotifier<AnswerText>(_displayed);
     _primeInitialStreamingContentFade();
     _updateActionRowSettle();
     _syncStreamingContentSubscription();
@@ -477,12 +494,14 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
   void didUpdateWidget(AssistantMessageWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
 
-    final messageChanged = oldWidget.message.id != widget.message.id;
+    final sameAnswer = isSameAnswer(ref, oldWidget, widget);
+    final messageChanged = !sameAnswer;
 
     if (messageChanged) {
+      comesOnScreen(another: true);
       _lastStreamingContent = null;
-      _displayedContent = '';
-      _displayedContentListenable.value = '';
+      _displayed = AnswerText.empty;
+      _displayedContentListenable.value = AnswerText.empty;
       _pendingDisplayedContent = null;
       _compactions = AnswerCompactions();
       _cachedAvatar = null;
@@ -512,7 +531,7 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
         oldWidget.message.metadata?['responseDone'] != true &&
         widget.message.metadata?['responseDone'] == true;
     if (responseCompleted &&
-        oldWidget.message.id == widget.message.id &&
+        sameAnswer &&
         _hapticMemory.markFired(
           widget.message.id,
           StreamingHapticEvent.turnCompleted,
@@ -521,17 +540,28 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     }
 
     // Genuine streaming end: allow the action row to replace the indicator.
-    if (oldWidget.isStreaming &&
-        !widget.isStreaming &&
-        oldWidget.message.id == widget.message.id) {
+    if (oldWidget.isStreaming && !widget.isStreaming && sameAnswer) {
       _hasStreamedThisMessage = true;
       _actionRowSettled = true;
     }
 
     // Refresh rendered content when the active message changes.
-    if (messageChanged || _didMessageContentChange(oldWidget)) {
+    // An answer's last words belong to the frame its buttons come in.
+    final ran = sameAnswer && answerRuns(oldWidget);
+    if (ran && !_uiTreatsAsStreaming) {
+      _pendingDisplayedContent = null;
+      _applyDisplayedContent(_resolvedMessageContent());
+    } else if (messageChanged ||
+        _didMessageContentChange(oldWidget) ||
+        // Another step can have what this one needs.
+        !listEquals(oldWidget.answerIds, widget.answerIds)) {
       _queueDisplayedContentRefresh();
     }
+    followAnswerEnd(
+      ran: ran,
+      runs: _uiTreatsAsStreaming,
+      closed: oldWidget.isStreaming && !widget.isStreaming,
+    );
 
     if (oldWidget.isStreaming != widget.isStreaming ||
         oldWidget.message.metadata?['responseDone'] !=
@@ -558,7 +588,7 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     }
   }
 
-  String _resolvedMessageContent([String? overrideContent, int? versionIndex]) {
+  AnswerText _resolvedMessageContent([String? overrideContent, int? versionIndex]) {
     final selectedVersionIndex = versionIndex ?? _activeVersionIndex;
     // The canonical message and the visible-stream provider publish on
     // different schedules. A row rebuild can otherwise overwrite a newer
@@ -580,12 +610,23 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
         ? (version.content as String?) ?? ''
         : (streamingContent ?? overrideContent ?? widget.message.content ?? '');
 
-    return answerWithThoughts(
-      stripAssistantContentPlaceholders(raw0),
-      chatId: ref.read(activeConversationProvider)?.id,
-      model: version?.model ?? widget.message.model,
-      metadata: version == null ? widget.message.metadata : null,
-      streaming: version == null && widget.isStreaming,
+    final text = stripAssistantContentPlaceholders(raw0);
+    final chatId = ref.read(activeConversationProvider)?.id;
+    final message = _chatMessage;
+    if (version == null &&
+        message != null &&
+        HermesAnswerPieces.cuts(chatId)) {
+      return _textInSteps(message, text, chatId);
+    }
+    return AnswerText(
+      answerWithThoughts(
+        text,
+        shown: ref.read(activeHermesThoughtsShownProvider),
+        chatId: chatId,
+        model: version?.model ?? widget.message.model,
+        metadata: version == null ? widget.message.metadata : null,
+        streaming: version == null && widget.isStreaming,
+      ),
     );
   }
 
@@ -593,7 +634,7 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     _queueDisplayedContent(_resolvedMessageContent(overrideContent));
   }
 
-  void _queueDisplayedContent(String raw) {
+  void _queueDisplayedContent(AnswerText raw) {
     if (!mounted) {
       _applyDisplayedContent(raw);
       return;
@@ -623,10 +664,11 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     });
   }
 
-  void _applyDisplayedContent(String raw) {
+  void _applyDisplayedContent(AnswerText shown) {
+    final raw = shown.words;
     final shouldFadeStreamingContent = _shouldFadeInStreamingContent(raw);
     final previousLength = _displayedContent.length;
-    final contentChanged = raw != _displayedContent;
+    final contentChanged = shown != _displayed;
 
     if (contentChanged) {
       final shellPresentationChanged =
@@ -645,12 +687,12 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
         // Later token batches remain isolated to the ValueListenableBuilder
         // below.
         setState(() {
-          _displayedContent = raw;
+          _displayed = shown;
         });
       } else {
-        _displayedContent = raw;
+        _displayed = shown;
       }
-      _displayedContentListenable.value = raw;
+      _displayedContentListenable.value = shown;
       if (shouldFadeStreamingContent) {
         _streamingContentFadeController.forward();
       }
@@ -748,12 +790,13 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
         )
       : (widget.message as ChatMessage).mergedResponse;
 
-  void _setActiveVersionIndex(int nextIndex) {
+  void _setActiveVersionIndex(int nextIndex, {required bool pressedBelow}) {
+    AnswerVersionNotification(context, below: pressedBelow).dispatch(context);
     final raw = _resolvedMessageContent(null, nextIndex);
     _copiedTimer?.cancel();
     setState(() {
       _activeVersionIndex = nextIndex;
-      _displayedContent = raw;
+      _displayed = raw;
       _showCopied = false;
     });
     _displayedContentListenable.value = raw;
@@ -1000,18 +1043,23 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
   }
 
   Widget _buildMessageContent(
-    String displayedContent, {
+    AnswerText displayed, {
     required AssistantResponseBuilder? responseBuilder,
     required List<ChatSourceReference> activeSources,
   }) {
     final output = _resolveActiveOutput();
-    final children = answerPieces(
+    final steps = displayed.steps;
+    final children = steps != null &&
+            steps.isNotEmpty &&
+            responseBuilder == null
+        ? [_buildSteps(displayed, steps, activeSources, output)]
+        : answerPieces(
       _compactions.piecesOf(
-        displayedContent,
+        displayed.words,
         output,
         streaming: _uiTreatsAsStreaming,
       ),
-      answerId: widget.message.id,
+      answerId: firstShownId(ref, widget.message.id),
       text: (text, piece) => _buildEnhancedMarkdownContent(
         text,
         piece: piece,
@@ -1078,12 +1126,13 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     required AssistantResponseBuilder? responseBuilder,
     required List<ChatSourceReference> Function(String content) sourcesFor,
   }) {
-    return ValueListenableBuilder<String>(
+    return ValueListenableBuilder<AnswerText>(
       valueListenable: _displayedContentListenable,
-      builder: (context, displayedContent, _) {
+      builder: (context, displayed, _) {
+        final displayedContent = displayed.words;
         widget.debugOnStreamingContentBuild?.call();
         final body = _buildMessageContent(
-          displayedContent,
+          displayed,
           responseBuilder: responseBuilder,
           activeSources: sourcesFor(displayedContent),
         );
@@ -1399,6 +1448,10 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
         !identical(
           oldWidget.message.metadata?[kHermesThoughtsKey],
           widget.message.metadata?[kHermesThoughtsKey],
+        ) ||
+        !identical(
+          oldWidget.message.metadata?[kHermesStepsKey],
+          widget.message.metadata?[kHermesStepsKey],
         )) {
       return true;
     }
@@ -1428,8 +1481,25 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
 
   int? _cachedAvatarLogoRevision;
 
+  /// Whether the next part of the answer stands below this one as its text's next
+  /// block, and whether this one does so below an earlier part.
+  bool _wordsGoOn = false;
+  bool _wordsGoOnFrom = false;
+
   @override
   Widget build(BuildContext context) {
+    ref.listen(
+      activeHermesThoughtsShownProvider,
+      (_, _) => _queueDisplayedContentRefresh(),
+    );
+    if (widget.answerIds case final ids? when ids.length > 1) {
+      listenToTextOfPart(
+        ref,
+        _messageId,
+        ids,
+        _queueDisplayedContentRefresh,
+      );
+    }
     final logoRevision = ref.watch(modelLogoCatalogRevisionProvider);
     if (_cachedAvatarLogoRevision != logoRevision) {
       _buildCachedAvatar();
@@ -1442,14 +1512,17 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
 
   Widget _buildDocumentationMessage() {
     widget.debugOnShellBuild?.call();
-    final displayStatusHistory = filterVisibleStatusUpdates(
-      widget.message.statusHistory,
-      isStreaming: _uiTreatsAsStreaming,
-    );
+    final bool showingVersion = _activeVersionIndex >= 0;
+    // An earlier version keeps no steps, and those of the newest aren't its.
+    final displayStatusHistory = showingVersion
+        ? const <ChatStatusUpdate>[]
+        : filterVisibleStatusUpdates(
+            widget.message.statusHistory,
+            isStreaming: _uiTreatsAsStreaming,
+          );
     final hasStatusTimeline = displayStatusHistory.isNotEmpty;
     final activeCodeExecutions = _resolveActiveCodeExecutions();
     final hasCodeExecutions = activeCodeExecutions.isNotEmpty;
-    final bool showingVersion = _activeVersionIndex >= 0;
     final activeFiles = showingVersion
         ? widget.message.versions[_activeVersionIndex].files
         : widget.message.files;
@@ -1486,7 +1559,7 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
       readOnly: widget.readOnly,
       followUps: activeFollowUps,
     );
-    final hasFollowUps = followUps.shown;
+    final hasFollowUps = followUps.shown && !holdsSuggestions;
     final footer = shouldBuildActionFooter
         ? _buildFooterBar(
             activeSources: _citedSources(_displayedContent),
@@ -1494,11 +1567,37 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
           )
         : null;
 
+    final parts = widget.answerIds ?? const <String>[];
+    final place = parts.indexOf(_messageId);
+    final goesOn = place >= 0 && place < parts.length - 1;
+    // Hermes stores a message for each step of an answer, which is one text while it
+    // is written. So its parts stand as the blocks of one text.
+    final isHermes =
+        parts.length > 1 &&
+        ref.watch(
+          activeConversationProvider.select(
+            (chat) => isAnswerOfHermes(chat, widget.message as ChatMessage),
+          ),
+        );
+    _wordsGoOn =
+        isHermes && goesOn && footer == null && _getActiveError() == null;
+    _wordsGoOnFrom =
+        isHermes &&
+        parts
+            .take(place < 0 ? 0 : place)
+            .any(
+              (id) => ref.watch(
+                chatMessageByIdProvider(
+                  id,
+                ).select((part) => part?.content.trim().isNotEmpty ?? false),
+              ),
+            );
+
     final content = Container(
       width: double.infinity,
       // The reply runs to the same trailing margin as the bubbles, composer
       // and header, so a table or code card ends where they do.
-      margin: const EdgeInsets.only(bottom: 16),
+      margin: EdgeInsets.only(bottom: _wordsGoOn ? 0 : 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1509,11 +1608,16 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
           // Every saved answer of a multi-model turn stays reachable, whether
           // or not Advanced is on: only comparison setup depends on it.
           if (_comparisonGroup case final group? when group.isComparison) ...[
-            ChatComparisonTabs(
-              group: group,
-              activeMessageId: _activeAnswerId,
-              onSelected: (answer) =>
-                  _setActiveVersionIndex(answer.versionIndex ?? -1),
+            PressedSpot(
+              below: false,
+              child: ChatComparisonTabs(
+                group: group,
+                activeMessageId: _activeAnswerId,
+                onSelected: (answer) => _setActiveVersionIndex(
+                  answer.versionIndex ?? -1,
+                  pressedBelow: false,
+                ),
+              ),
             ),
             const SizedBox(height: Spacing.sm),
           ],
@@ -1566,6 +1670,7 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
 
                 if (hasStatusTimeline) ...[
                   AnswerStatusTimeline(
+                    answerId: widget.message.id as String,
                     updates: displayStatusHistory,
                     isStreaming: _uiTreatsAsStreaming,
                   ),
@@ -1573,7 +1678,11 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
                 ],
 
                 if (showQueuedAsEmptyState)
-                  _buildQueuedCompletionBanner(queuedCompletion)
+                  QueuedAnswerCard(
+                    info: queuedCompletion,
+                    model: () => _modelByIdOrSelected(_answerModelId),
+                    onFailed: _handleQueuedCompletionActionError,
+                  )
                 else if (suppressEmptyQueuedContent)
                   const SizedBox.shrink()
                 else
@@ -1589,7 +1698,11 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
 
                 if (showQueuedRecoveryBanner) ...[
                   const SizedBox(height: Spacing.sm),
-                  _buildQueuedCompletionBanner(queuedCompletion),
+                  QueuedAnswerCard(
+                    info: queuedCompletion,
+                    model: () => _modelByIdOrSelected(_answerModelId),
+                    onFailed: _handleQueuedCompletionActionError,
+                  ),
                 ],
 
                 if (_activeMergedResponse case final merged?
@@ -1613,6 +1726,13 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
                   message: widget.message,
                   versionIndex: _activeVersionIndex,
                 ),
+                // An earlier version keeps no record of what its tools did.
+                if (!showingVersion)
+                  HermesShownLines(
+                    message: widget.message,
+                    answerIds: goesOn ? const [] : widget.answerIds,
+                    onOpen: (address) => _handleMarkdownLinkTap(address, ''),
+                  ),
 
                 // Display error banner if message or active version has an error
                 if (_getActiveError() != null) ...[
@@ -1629,18 +1749,10 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
                 // Files a Hermes reply's tools edited, as a diff card. An
                 // earlier version keeps no record of what its tools did.
                 if (!showingVersion)
-                  _hasHermesDiff(widget.message.statusHistory)
-                      ? Consumer(
-                          builder: (context, ref, _) => HermesChangedFilesCard(
-                            statuses: widget.message.statusHistory,
-                            workingDirectory: ref.watch(
-                              hermesReplyWorkingDirectoryProvider(
-                                hermesSessionNamedBy(widget.message),
-                              ),
-                            ),
-                          ),
-                        )
-                      : const SizedBox.shrink(),
+                  HermesAnswerFilesCard(
+                    message: widget.message,
+                    answerIds: goesOn ? const [] : widget.answerIds,
+                  ),
 
                 QuestionRanOutLine(answerId: _activeAnswerId),
 
@@ -1690,6 +1802,9 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
                 footer: footer,
                 hasFollowUps: hasFollowUps,
                 activeFollowUps: followUps.offered,
+                question: shouldBuildActionFooter && !holdsSuggestions
+                    ? _questionToAnswer()
+                    : null,
               ),
             ),
         ],
@@ -1711,6 +1826,7 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     required Widget? footer,
     required bool hasFollowUps,
     required List<String> activeFollowUps,
+    required HermesLineQuestion? question,
   }) {
     if (_showActionRowNow) {
       final children = <Widget>[];
@@ -1726,6 +1842,20 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
         children.add(const SizedBox(height: Spacing.xs));
         children.add(_buildFollowUpSuggestions(activeFollowUps));
       }
+      if (question != null) {
+        children.add(const SizedBox(height: Spacing.xs));
+        children.add(
+          HermesAnswerButtons(
+            // With the text, as another question can come under the same id.
+            key: ValueKey((
+              'answers|${_markdownStateScopeId()}',
+              '${widget.message.content}'.trim(),
+            )),
+            question: question,
+            onAnswer: _handleFollowUpTap,
+          ),
+        );
+      }
       if (footer != null && !hasFollowUps) {
         // The block's gap under the row, which suggestions replace with
         // their own. With it, the row and the typing indicator it replaces
@@ -1737,180 +1867,22 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
         );
       }
       if (children.isNotEmpty) {
-        return KeyedSubtree(
-          key: const ValueKey('actions'),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: children,
+        return AnswerButtons(
+          key: const ValueKey('answer-buttons'),
+          keeper: answerKeeper,
+          room: const AnswerButtonsRoom(),
+          child: KeyedSubtree(
+            key: const ValueKey('actions'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: children,
+            ),
           ),
         );
       }
     }
 
     return const SizedBox.shrink(key: ValueKey('footer-empty'));
-  }
-
-  Widget _buildQueuedCompletionBanner(QueuedCompletionInfo info) {
-    final l10n = AppLocalizations.of(context)!;
-    final conduitTheme = context.conduitTheme;
-    final errorColor = Theme.of(context).colorScheme.error;
-    final accentColor = info.showsFailed
-        ? errorColor
-        : conduitTheme.accentTextOnTint;
-    final tint = info.showsFailed ? errorColor : conduitTheme.buttonPrimary;
-    final card = queuedCard(
-      failed: info.showsFailed,
-      parentGone: info.parentGone,
-      offline: info.isOffline,
-      settingsUnread: info.settingsUnread,
-      httpsOnly: info.httpsOnly,
-      notAllowed: info.notAllowed,
-      proxyAsks: ref.watch(proxySignInNeededProvider) != null,
-      alwaysRefused: info.showsFailed
-          ? null
-          : ref.watch(queuedAlwaysRefusalProvider),
-    );
-    final (:title, :message) = queuedCardWords(
-      card.title,
-      card.line,
-      l10n,
-      proxySignIn: proxySignInMessage(ref, l10n),
-    );
-    final icon = queuedCardIcon(card.title, failed: info.showsFailed);
-
-    return Container(
-      constraints: const BoxConstraints(maxWidth: 560),
-      padding: const EdgeInsets.all(Spacing.md),
-      decoration: BoxDecoration(
-        color: tint.withValues(alpha: 0.08),
-        border: Border.all(color: tint.withValues(alpha: 0.22)),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(icon, size: 20, color: accentColor),
-              const SizedBox(width: Spacing.sm),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      title,
-                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                        color: conduitTheme.textPrimary,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    if (message != null) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        message,
-                        style: Theme.of(context).textTheme.bodySmall
-                            ?.copyWith(color: conduitTheme.textSecondary),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: Spacing.sm),
-          Wrap(
-            spacing: Spacing.xs,
-            runSpacing: Spacing.xs,
-            children: [
-              ?switch (card.button) {
-                QueuedCardButton.none => null,
-                QueuedCardButton.useHttps => const UseHttpsButton(),
-                QueuedCardButton.signInToProxy =>
-                  const ProxySignInAgainButton(),
-                QueuedCardButton.retry => ConduitButton(
-                  onPressed: () => _retryQueuedCompletion(info),
-                  text: l10n.retry,
-                  icon: Platform.isIOS ? CupertinoIcons.refresh : Icons.refresh,
-                  isCompact: true,
-                ),
-              },
-              if (_isQueuedReasoningEffortRejection(info))
-                ConduitButton(
-                  onPressed: () => _retryQueuedWithoutReasoningEffort(info),
-                  text: l10n.retryWithoutReasoningEffort,
-                  icon: Platform.isIOS
-                      ? CupertinoIcons.slash_circle
-                      : Icons.highlight_off,
-                  isCompact: true,
-                  isSecondary: true,
-                ),
-              ConduitButton(
-                onPressed: () => _cancelQueuedCompletion(info),
-                text: l10n.cancel,
-                icon: Platform.isIOS ? CupertinoIcons.xmark : Icons.close,
-                isCompact: true,
-                isSecondary: true,
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _retryQueuedCompletion(QueuedCompletionInfo info) {
-    unawaited(() async {
-      try {
-        await ref.read(queuedCompletionActionsProvider).retry(info);
-      } catch (error, stackTrace) {
-        _handleQueuedCompletionActionError(error, stackTrace);
-      }
-    }());
-  }
-
-  /// Recovery for a completion the provider rejected for its frozen
-  /// `reasoning_effort`: clear the opt-ins for later turns and re-arm the op
-  /// with the parameter stripped from its stored settings snapshot. The
-  /// clearing is best effort here — the replay itself is fixed by the strip,
-  /// so a failed clear must not block the retry. It is still said out loud:
-  /// an unconfirmed clear can leave an opt-in effective for later sends, and
-  /// which half failed (model pick, chat override) the boolean cannot say.
-  void _retryQueuedWithoutReasoningEffort(QueuedCompletionInfo info) {
-    unawaited(() async {
-      try {
-        final cleared = await clearReasoningEffortForRetry(
-          ref,
-          _modelForQueuedRetry(),
-        );
-        if (!mounted) return;
-        if (!cleared) {
-          AdaptiveSnackBar.show(
-            context,
-            message: AppLocalizations.of(context)!
-                .reasoningEffortClearIncomplete,
-            type: AdaptiveSnackBarType.warning,
-          );
-        }
-        await ref
-            .read(queuedCompletionActionsProvider)
-            .retryWithoutReasoningEffort(info);
-      } catch (error, stackTrace) {
-        _handleQueuedCompletionActionError(error, stackTrace);
-      }
-    }());
-  }
-
-  void _cancelQueuedCompletion(QueuedCompletionInfo info) {
-    unawaited(() async {
-      try {
-        await ref.read(queuedCompletionActionsProvider).cancel(info);
-      } catch (error, stackTrace) {
-        _handleQueuedCompletionActionError(error, stackTrace);
-      }
-    }());
   }
 
   /// Stops this answer's task. The answer keeps running when the server refuses,
@@ -1957,19 +1929,19 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
   bool _viewingVersion(ChatMessage message) =>
       _activeVersionIndex >= 0 && _activeVersionIndex < message.versions.length;
 
-  /// The card for a failed Hermes turn Hermes classified, or null for any
-  /// other error (shown as the banner).
+  /// The card for a failed Hermes turn that Hermes classified.
   Widget? _buildHermesErrorCard() {
     final message = widget.message;
     if (message is! ChatMessage || _activeVersionIndex >= 0) return null;
     final surface = hermesErrorSurfaceOf(message);
     if (surface == null) return null;
+    final retries = !widget.readOnly && widget.allowsRegenerate;
     return HermesErrorCard(
       surface: surface,
       errorText: message.error?.failure?.known == null
           ? message.error?.content
           : assistantErrorText(AppLocalizations.of(context)!, message.error!),
-      onRetry: widget.readOnly ? null : widget.onRegenerate,
+      onRetry: retries ? widget.onRegenerate : null,
       onContinue: widget.readOnly ? null : () => _handleFollowUpTap('continue'),
     );
   }
@@ -2036,6 +2008,11 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     await launchExternalLink(url, scope: scope);
   }
 
+  Future<bool> Function(String text)? get _sendPageMessage =>
+      !widget.readOnly && !_uiTreatsAsStreaming && _responseCompleted
+      ? widget.onVisualizationMessage
+      : null;
+
   Widget _buildEnhancedMarkdownContent(
     String content, {
     int piece = 0,
@@ -2053,25 +2030,30 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     final bodyTreatsAsStreaming = _uiTreatsAsStreaming;
 
     Widget buildDefault(BuildContext context) {
-      final markdown = StreamingMarkdownWidget(
-        content: processedContent,
-        isStreaming: bodyTreatsAsStreaming,
-        // Tokens should appear on the frame they arrive. The surrounding body
-        // already owns the single first-content reveal; re-fading every suffix
-        // makes streaming trail the model.
-        enableStreamingTextFade: false,
-        askConduitComposerTargetId: chatComposerTextInsertionTargetId,
-        stateScopeId: '${_markdownStateScopeId()}${piece > 0 ? '|$piece' : ''}',
-        onTapLink: _markdownLinkTapCallback,
-        sources: activeSources,
-        imageBuilderOverride: _markdownImageBuilder,
+      final scopeId =
+          '${_markdownStateScopeId()}${piece > 0 ? '|$piece' : ''}';
+      final markdown = _paced(
+        processedContent,
+        scopeId: scopeId,
+        builder: (text, {required isStreaming, required fades}) =>
+            StreamingMarkdownWidget(
+          content: text,
+          isStreaming: isStreaming,
+          enableStreamingTextFade: fades,
+          isFirst: !_wordsGoOnFrom,
+          isLast: !_wordsGoOn,
+          askConduitComposerTargetId: chatComposerTextInsertionTargetId,
+          stateScopeId: scopeId,
+          answerId: _messageId,
+          onTapLink: _markdownLinkTapCallback,
+          keeper: answerKeeper,
+          sources: activeSources,
+          imageBuilderOverride: _markdownImageBuilder,
+        ),
       );
-      // A visualization in the answer may send when a follow-up may.
-      final canSend =
-          !widget.readOnly && !bodyTreatsAsStreaming && _responseCompleted;
       return VisualizationMessageScope(
         output: output,
-        send: canSend ? widget.onVisualizationMessage : null,
+        send: _sendPageMessage,
         child: markdown,
       );
     }
@@ -2094,20 +2076,26 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     if (selectedVersionIndex >= 0 &&
         selectedVersionIndex < widget.message.versions.length) {
       final versionId = widget.message.versions[selectedVersionIndex].id;
-      return '${widget.message.id}|version:$versionId';
+      return '${firstShownId(ref, widget.message.id)}|version:$versionId';
     }
-    return '${widget.message.id}|current';
+    return '${firstShownId(ref, widget.message.id)}|current';
   }
 
-  String _followUpStateScopeId() {
-    final selectedVersionIndex = _activeVersionIndex;
-    if (selectedVersionIndex >= 0 &&
-        selectedVersionIndex < widget.message.versions.length) {
-      final versionId = widget.message.versions[selectedVersionIndex].id;
-      return 'follow-ups|${widget.message.id}|version:$versionId';
-    }
-    return 'follow-ups|${widget.message.id}|current';
-  }
+  /// What the answer asks that its buttons can answer. An earlier version's
+  /// question isn't the one Hermes waits with.
+  HermesLineQuestion? _questionToAnswer() => _activeVersionIndex >= 0
+      ? null
+      : hermesQuestionToAnswer(
+          widget.message.content as String? ?? '',
+          chatId: ref.read(activeConversationProvider)?.id,
+          model: widget.message.model as String?,
+          isLast: widget.showFollowUps,
+          finished: _responseCompleted,
+          readOnly: widget.readOnly,
+          waiting: () => ref.watch(activeChatHasWaitingMessageProvider),
+        );
+
+  String _followUpStateScopeId() => 'follow-ups|${_markdownStateScopeId()}';
 
   List<Map<String, dynamic>>? _resolveActiveEmbeds() {
     final rawEmbeds =
@@ -2115,7 +2103,10 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
             _activeVersionIndex < widget.message.versions.length
         ? widget.message.versions[_activeVersionIndex].embeds
         : widget.message.embeds;
-    final embeds = normalizeEmbedList(rawEmbeds);
+    final embeds = [
+      for (final embed in normalizeEmbedList(rawEmbeds))
+        if (!isPluginDrawingPage(embed)) embed,
+    ];
     if (embeds.isEmpty) {
       return null;
     }
@@ -2212,8 +2203,10 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
           if (source == null || source.isEmpty) {
             return null;
           }
-          return KeyedSubtree(
+          return PageMessageAsker(
             key: ValueKey('message-embed-$index-$source'),
+            page: ('${_markdownStateScopeId()}|embed:$index', source),
+            sender: () => mounted ? _sendPageMessage : null,
             child: RepaintBoundary(
               child: WebContentEmbed(
                 source: source,
@@ -2474,7 +2467,7 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     ];
     final pagerIndices = _pagerIndices();
     final versionPager = pagerIndices.length > 1
-        ? _buildVersionPager(pagerIndices)
+        ? PressedSpot(below: true, child: _buildVersionPager(pagerIndices))
         : null;
     // While an alternative is previewed (a regeneration through the pager, or
     // another model's response of a comparison through its tabs), continuing
@@ -2770,7 +2763,7 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
   /// The model the queued completion replays under: always the one the
   /// answer (the queued op's placeholder) carries, never whichever model is
   /// selected now — a parked turn re-drains with its stored model.
-  Model? _modelForQueuedRetry() => _modelByIdOrSelected(_answerModelId);
+
 
   /// The chat's own saved `reasoning_effort`, which a model that advertises
   /// support is sent over the picker's value.
@@ -2780,24 +2773,6 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
         errorText: errorText,
         retryModel: retryModel,
       );
-
-  /// Retry Without Reasoning Effort on a parked queued completion, as the
-  /// core decides it for every UI ([queuedCompletionRejectsReasoningEffort]):
-  /// the replay sends the snapshot frozen at enqueue time, so the rejected
-  /// value can still be on the wire after the picker and the chat override
-  /// went back to automatic (issue #779).
-  bool _isQueuedReasoningEffortRejection(QueuedCompletionInfo info) {
-    final retryModel = _modelForQueuedRetry();
-    return queuedCompletionRejectsReasoningEffort(
-      info,
-      retryModel,
-      liveOptIn: reasoningEffortOptedIn(
-        ref,
-        chatParams: ref.read(activeConversationProvider)?.chatParams,
-        model: retryModel,
-      ),
-    );
-  }
 
   Future<void> _retryWithoutReasoningEffort() async {
     // "Automatic" clears the local pick and, for a model that was sent it,
@@ -3190,7 +3165,10 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
               : Icons.chevron_left,
           label: l10n.previousLabel,
           onTap: current > 0
-              ? () => _setActiveVersionIndex(indices[current - 1])
+              ? () => _setActiveVersionIndex(
+                  indices[current - 1],
+                  pressedBelow: true,
+                )
               : null,
         ),
         Text(
@@ -3206,7 +3184,10 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
               : Icons.chevron_right,
           label: l10n.nextLabel,
           onTap: current < indices.length - 1
-              ? () => _setActiveVersionIndex(indices[current + 1])
+              ? () => _setActiveVersionIndex(
+                  indices[current + 1],
+                  pressedBelow: true,
+                )
               : null,
         ),
       ],
@@ -3339,7 +3320,3 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
 String _buildTtsPlainTextWorker(Map<String, dynamic> payload) {
   return readAloudTextOf(payload['raw'] as String? ?? '');
 }
-
-/// Whether any of [statuses] carries the diff of a Hermes edit.
-bool _hasHermesDiff(List<ChatStatusUpdate> statuses) =>
-    statuses.any((status) => status.items.any(isHermesInlineDiffItem));

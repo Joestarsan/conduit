@@ -4,13 +4,18 @@ import 'package:conduit_core/database/app_database.dart';
 import 'package:conduit_core/database/daos/chats_dao.dart' show AnswerTextSave;
 import 'package:conduit_core/database/daos/outbox_completion_answers.dart';
 import 'package:conduit_core/database/daos/outbox_dao.dart' show OutboxKind;
+import 'package:conduit_core/database/daos/server_prints.dart';
 import 'package:conduit_core/database/mappers/conversation_assembler.dart';
 import 'package:conduit_core/features/chat/utils/shown_question_text.dart';
 import 'package:conduit_core/network/unanswered.dart';
+import 'package:conduit_core/services/server_said.dart';
 import 'package:conduit_core/sync/chat_locks.dart';
+import 'package:conduit_core/sync/chat_merger.dart' show MergeOutcome;
 import 'package:conduit_core/sync/pull_sync.dart'
-    show ChatRowsParseOffload, parseChatRowsWorker;
+    show PulledChatParseOffload, parsePulledChatWorker;
 import 'package:conduit_core/utils/message_tree_utils.dart';
+import 'package:conduit_markdown/conduit_markdown.dart'
+    show spokenAroundPluginDrawings;
 import 'package:dio/dio.dart' show DioException;
 import 'package:meta/meta.dart';
 
@@ -55,12 +60,15 @@ enum ChatBranchFailure {
 }
 
 final class ChatBranchException implements Exception {
-  const ChatBranchException(this.reason, {this.notReached = false});
+  const ChatBranchException(this.reason, {this.notReached = false, this.said});
 
   final ChatBranchFailure reason;
 
   /// Whether it did not happen because the server was not reached.
   final bool notReached;
+
+  /// What the server said, where no [reason] of the app's own tells it.
+  final ServerSaid? said;
 
   @override
   String toString() => 'ChatBranchException(${reason.name})';
@@ -127,6 +135,8 @@ final class ChatBranchGraph {
   final Map<String, _Node> _nodes;
 
   bool contains(String messageId) => _nodes.containsKey(messageId);
+
+  Set<String> get messageIds => _nodes.keys.toSet();
 
   /// The leaf selecting [messageId] leads to: from it, always the last child.
   String? leafBelow(String messageId) => deepestLastChildId<_Node>(
@@ -203,7 +213,7 @@ String _previewOf(Object? content, {required bool question}) {
   } else {
     return '';
   }
-  if (question) text = shownQuestionText(text);
+  text = question ? shownQuestionText(text) : spokenAroundPluginDrawings(text);
   // Read only enough normalized text to distinguish a full preview from a
   // truncated one. Bound each match too: a single word can be megabytes long.
   final preview = StringBuffer();
@@ -251,6 +261,16 @@ final class ChatBranchSiblings {
 
   bool contains(String candidateId) => ids.contains(candidateId);
 }
+
+/// Whether the branch ending at [leafId] is to be made the active one of [chatId],
+/// whose current message is [current] and which has [messageIds]. Asked under the
+/// chat's lock, right before the write: nothing changes the chat in between.
+typedef ChatBranchStands = bool Function({
+  required String chatId,
+  required String? current,
+  required Set<String> messageIds,
+  required String leafId,
+});
 
 /// Top-level so a worker isolate can run it.
 ChatBranchGraph parseChatBranchGraphWorker(Map<String, dynamic> envelope) =>
@@ -342,7 +362,7 @@ final class ChatBranchService {
   final ChatBranchGraphOffload? graphOffload;
 
   /// Decomposes a large server envelope off the UI isolate. Null parses inline.
-  final ChatRowsParseOffload? rowsParseOffload;
+  final PulledChatParseOffload? rowsParseOffload;
 
   /// Loads a chat whose body is not stored yet. Without one, such a chat has no
   /// graph to branch.
@@ -394,11 +414,13 @@ final class ChatBranchService {
   ///
   /// One locked unit: the owner and the running-response check, the graph read,
   /// the leaf resolution and the transactional write. A running response on the
-  /// chat blocks it, and it never stops one.
+  /// chat blocks it, and it never stops one. Where [stands] says no, nothing is
+  /// written.
   Future<ChatBranchSelection> selectBranch({
     required String chatId,
     required String messageId,
     String? alternativeTo,
+    ChatBranchStands? stands,
   }) async {
     _requireOwner();
     if (await _needsBody(chatId)) await _materialize(chatId);
@@ -419,6 +441,20 @@ final class ChatBranchService {
       final leafId = graph.leafBelow(messageId);
       if (leafId == null) {
         throw const ChatBranchException(ChatBranchFailure.messageNotFound);
+      }
+      if (stands != null) {
+        final current = (await database.chatsDao.getChat(
+          chatId,
+        ))?.currentMessageId;
+        _requireOwner();
+        if (!stands(
+          chatId: chatId,
+          current: current,
+          messageIds: graph.messageIds,
+          leafId: leafId,
+        )) {
+          return ChatBranchSelection(leafId: current ?? leafId, changed: false);
+        }
       }
       final written = await database.chatsDao.patchChatCurrentMessageWithOutbox(
         chatId,
@@ -527,9 +563,11 @@ final class ChatBranchService {
     } on ChatBranchException {
       rethrow;
     } catch (error) {
+      final reason = chatBranchFailureForForkError(error);
       throw ChatBranchException(
-        chatBranchFailureForForkError(error),
+        reason,
         notReached: gotNoAnswer(error),
+        said: reason == ChatBranchFailure.forkFailed ? serverSaid(error) : null,
       );
     }
   }
@@ -732,10 +770,10 @@ final class ChatBranchService {
       _ => 0,
     };
     final offload = rowsParseOffload;
-    final rows =
+    final (:rows, :prints) =
         offload != null && messageCount > kLocalConversationWorkerThreshold
         ? await offload(envelope)
-        : parseChatRowsWorker(envelope);
+        : parsePulledChatWorker(envelope);
     _requireOwner();
 
     final rawMeta = envelope['meta'];
@@ -752,13 +790,23 @@ final class ChatBranchService {
       if (read.generation != locks.generation) {
         throw ChatBranchException(staleFailure);
       }
-      final write = await database.chatsDao.mergeServerChat(
-        server: rows,
-        readAt: read.readAt,
-        shareId: shareId is String ? shareId : null,
-        userId: envelope['user_id']?.toString(),
-        meta: meta,
-      );
+      final write = await database.transaction(() async {
+        final write = await database.chatsDao.mergeServerChat(
+          server: rows,
+          readAt: read.readAt,
+          shareId: shareId is String ? shareId : null,
+          userId: envelope['user_id']?.toString(),
+          meta: meta,
+        );
+        if (write.stored) {
+          await database.messagesDao.notePulledCopy(
+            chatId,
+            prints,
+            rowsKept: write.outcome == MergeOutcome.noRemoteChange,
+          );
+        }
+        return write;
+      });
       if (write.deletedHere) throw ChatBranchException(staleFailure);
     });
   }

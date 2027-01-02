@@ -7,7 +7,7 @@ use crate::stores::layout::LayoutStore;
 use crate::views::panes::AreaPane;
 use crate::views::sheet::bench::bench;
 
-fn area<'a>(
+pub(super) fn area<'a>(
     stores: &Stores,
     vcx: &'a mut VisualTestContext,
 ) -> (Entity<AreaPane>, &'a mut VisualTestContext) {
@@ -18,7 +18,7 @@ fn area<'a>(
 }
 
 /// Shows channel `id`, or a chat.
-fn show(
+pub(super) fn show(
     stores: &Stores,
     area: &Entity<AreaPane>,
     id: Option<&str>,
@@ -39,19 +39,30 @@ fn show(
     area.read_with(vcx, |p, _| p.channel.clone())
 }
 
-fn write(pane: &Entity<ChannelPane>, text: &str, vcx: &mut VisualTestContext) {
+pub(super) fn write(pane: &Entity<ChannelPane>, text: &str, vcx: &mut VisualTestContext) {
     pane.update_in(vcx, |p, window, cx| {
         p.composer.update(cx, |c, cx| c.set_text(text, window, cx))
     });
     vcx.run_until_parked();
 }
 
-fn written(pane: &Entity<ChannelPane>, vcx: &mut VisualTestContext) -> String {
+pub(super) fn written(pane: &Entity<ChannelPane>, vcx: &mut VisualTestContext) -> String {
     pane.read_with(vcx, |p, cx| p.composer.read(cx).text(cx))
 }
 
+/// The channel's messages that weren't sent.
+fn unsent(pane: &Entity<ChannelPane>, vcx: &mut VisualTestContext) -> Vec<String> {
+    pane.read_with(vcx, |p, cx| {
+        let store = p.store.read(cx);
+        (store.shown(None).iter())
+            .filter(|m| store.sending(&m.id).is_some_and(|s| s.failed))
+            .map(|m| m.content.clone())
+            .collect()
+    })
+}
+
 /// The message the next post answers.
-fn answers(pane: &Entity<ChannelPane>, vcx: &mut VisualTestContext) -> Option<String> {
+pub(super) fn answers(pane: &Entity<ChannelPane>, vcx: &mut VisualTestContext) -> Option<String> {
     pane.read_with(vcx, |p, cx| p.store.read(cx).replying_to.clone())
 }
 
@@ -107,6 +118,7 @@ fn a_file_for_an_https_address_says_why_in_a_channel_too(cx: &mut TestAppContext
                     id: Some(7),
                     name: "slipway.pdf".into(),
                     https_only: Some(crate::stores::composer::HttpsOnly::OpenWebUi),
+                    said: None,
                 },
                 vec![words.clone()],
             ),
@@ -119,6 +131,67 @@ fn a_file_for_an_https_address_says_why_in_a_channel_too(cx: &mut TestAppContext
             });
             assert_eq!(shown, said);
         }
+    }
+}
+
+/// A file is refused once another account is in use, whether its channel was left
+/// before or is still shown: the next account hears nothing of it.
+#[gpui_kit::test]
+fn a_file_refused_after_a_switch_is_not_named_to_the_next_account(cx: &mut TestAppContext) {
+    use crate::stores::accounts::tests::{account, list};
+    use crate::stores::composer::{ComposerEvent, HttpsOnly};
+    use crate::views::sheet::bench::switch_account;
+
+    let mut said = conduit_daemon::protocol::error("rpc.serverError", "upload failed");
+    for (key, value) in [("name", "Harbour"), ("detail", "Not a type we take")] {
+        said.args.insert(key.into(), value.into());
+    }
+    let refusals = [
+        (None, Some(Box::new(said))),
+        (Some(HttpsOnly::OpenWebUi), None),
+    ];
+    for left in [true, false] {
+        let (_daemon, stores, vcx) = bench(cx);
+        let (area, vcx) = area(&stores, vcx);
+        let accounts = vec![
+            account("a", "Avery", true, true),
+            account("b", "Blake", false, true),
+        ];
+        (stores.accounts).update(vcx, |a, cx| a.adopt(list(accounts), cx));
+        vcx.run_until_parked();
+        let pane = show(&stores, &area, Some("c1"), vcx).unwrap();
+        write(&pane, "Kelp on the slipway", vcx);
+        let boxes = pane.read_with(vcx, |p, _| {
+            [p.composer_store.clone(), p.thread_store.clone()]
+        });
+        drop(pane);
+        // One after the other: no more than three notices show at once.
+        let refuse = |vcx: &mut VisualTestContext| {
+            let mut told = 0;
+            for store in &boxes {
+                for (id, (https_only, said)) in refusals.iter().cloned().enumerate() {
+                    store.update(vcx, |_, cx| {
+                        cx.emit(ComposerEvent::AttachmentFailed {
+                            id: Some(id as u64),
+                            name: "slipway.pdf".into(),
+                            https_only,
+                            said,
+                        })
+                    });
+                    vcx.run_until_parked();
+                    told += stores
+                        .toasts
+                        .update(vcx, |t, _| std::mem::take(&mut t.toasts).len());
+                }
+            }
+            told
+        };
+        assert_eq!(refuse(vcx), 4, "its own account in use, left {left}");
+        if left {
+            show(&stores, &area, None, vcx);
+        }
+        switch_account(&stores, vcx);
+        assert_eq!(refuse(vcx), 0, "another one in use, left {left}");
     }
 }
 
@@ -141,7 +214,7 @@ fn a_thread_a_file_and_an_edit_are_there_again_too(cx: &mut TestAppContext) {
         p.thread_composer
             .update(cx, |c, cx| c.set_text("In the thread", window, cx));
         p.store.update(cx, |s, cx| {
-            s.start_editing(Some("m2".into()), cx);
+            s.start_editing(Some("m2".into()), false, cx);
             s.edit_draft = Some("Kelp, all of it".into());
             s.reply_to(Some("m3".into()), cx);
         });
@@ -297,7 +370,7 @@ fn words_of_a_person_not_known_go_with_the_sign_in(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_reply_chosen_and_nothing_written_is_there_again(cx: &mut TestAppContext) {
-    let (_daemon, stores, vcx) = bench(cx);
+    let (daemon, stores, vcx) = bench(cx);
     let (area, vcx) = area(&stores, vcx);
     let pane = show(&stores, &area, Some("c1"), vcx).unwrap();
     pane.update_in(vcx, |p, window, cx| p.reply_to("m3".into(), window, cx));
@@ -305,26 +378,26 @@ fn a_reply_chosen_and_nothing_written_is_there_again(cx: &mut TestAppContext) {
     show(&stores, &area, Some("c2"), vcx);
     let pane = show(&stores, &area, Some("c1"), vcx).unwrap();
     assert_eq!(answers(&pane, vcx).as_deref(), Some("m3"));
+    // The daemon is told again, or it wouldn't say that it is gone.
+    let said: Vec<_> = (daemon.calls::<methods::ChannelsAnswering>().iter())
+        .map(|c| {
+            assert_eq!(c["channelId"], "c1");
+            c["messageId"].as_str().map(String::from)
+        })
+        .collect();
+    assert_eq!(said, [Some("m3".to_string()), None, Some("m3".to_string())]);
 }
 
-/// The channel is open again by the time its post is refused: what the post
-/// answered comes back with its words, unless another reply was chosen.
+/// The channel is open again by the time its post is refused, or not yet: the message
+/// stands among the others with what it answers, and the box keeps what was begun since.
 #[gpui_kit::test]
-fn a_refused_reply_reaches_the_channel_opened_again(cx: &mut TestAppContext) {
-    let (daemon, stores, vcx) = bench(cx);
-    daemon.on::<methods::ChannelsPost>(|_| {
-        Err(conduit_daemon::protocol::error("rpc.timeout", "slow"))
-    });
-    let (area, vcx) = area(&stores, vcx);
-    // Chosen in the channel opened again; an empty one is taken back at once.
-    for (chosen, left_again, then) in [
-        (None, false, Some("m3")),
-        (Some("m5"), false, Some("m5")),
-        (Some(""), false, None),
-        (None, true, Some("m3")),
-        (Some("m5"), true, Some("m5")),
-        (Some(""), true, None),
-    ] {
+fn a_refused_message_reaches_the_channel_opened_again(cx: &mut TestAppContext) {
+    for (opened, chosen) in [(true, None), (true, Some("m5")), (false, None)] {
+        let (daemon, stores, vcx) = bench(cx);
+        daemon.on::<methods::ChannelsPost>(|_| {
+            Err(conduit_daemon::protocol::error("rpc.timeout", "slow"))
+        });
+        let (area, vcx) = area(&stores, vcx);
         let pane = show(&stores, &area, Some("c1"), vcx).unwrap();
         write(&pane, "Kelp on the slipway", vcx);
         let held = daemon.hold_one::<methods::ChannelsPost>(0);
@@ -333,33 +406,34 @@ fn a_refused_reply_reaches_the_channel_opened_again(cx: &mut TestAppContext) {
             p.composer.update(cx, |c, cx| c.submit(window, cx));
         });
         vcx.run_until_parked();
-        assert_eq!(answers(&pane, vcx), None);
         drop(pane);
-        show(&stores, &area, Some("c2"), vcx);
-        let pane = show(&stores, &area, Some("c1"), vcx).unwrap();
-        if let Some(id) = chosen {
-            pane.update_in(vcx, |p, window, cx| {
-                p.reply_to("m5".into(), window, cx);
-                if id.is_empty() {
-                    p.store.update(cx, |s, cx| s.reply_to(None, cx));
-                }
-            });
-        }
-        drop(pane);
-        if left_again {
-            show(&stores, &area, Some("c2"), vcx);
+        let other = show(&stores, &area, Some("c2"), vcx).unwrap();
+        if opened {
+            let pane = show(&stores, &area, Some("c1"), vcx).unwrap();
+            write(&pane, "Bring boots", vcx);
+            if let Some(id) = chosen {
+                pane.update_in(vcx, |p, window, cx| p.reply_to(id.into(), window, cx));
+            }
+        } else {
+            assert!(unsent(&other, vcx).is_empty());
         }
         held.release();
         vcx.run_until_parked();
         let pane = show(&stores, &area, Some("c1"), vcx).unwrap();
-        assert_eq!(written(&pane, vcx), "Kelp on the slipway");
-        assert_eq!(answers(&pane, vcx).as_deref(), then, "{chosen:?}");
-        write(&pane, "", vcx);
+        assert_eq!(unsent(&pane, vcx), ["Kelp on the slipway"], "{opened}");
+        let words = if opened { "Bring boots" } else { "" };
+        assert_eq!(written(&pane, vcx), words);
+        assert_eq!(answers(&pane, vcx).as_deref(), chosen);
+
+        // And it goes out from there as it was.
         pane.update(vcx, |p, cx| {
-            p.store.update(cx, |s, cx| s.reply_to(None, cx))
+            let id = p.store.read(cx).shown(None).last().unwrap().id.clone();
+            p.send_again(&id, cx)
         });
-        drop(pane);
-        show(&stores, &area, Some("c2"), vcx);
+        vcx.run_until_parked();
+        let post = daemon.calls::<methods::ChannelsPost>().pop().unwrap();
+        assert_eq!(post["content"], "Kelp on the slipway");
+        assert_eq!(post["replyToId"], "m3");
     }
 }
 
@@ -374,7 +448,7 @@ fn an_edit_begun_in_two_places_keeps_the_words_typed_last(cx: &mut TestAppContex
     vcx.run_until_parked();
     pane.update(vcx, |p, cx| {
         p.store
-            .update(cx, |s, cx| s.start_editing(Some("m1".into()), cx))
+            .update(cx, |s, cx| s.start_editing(Some("m1".into()), false, cx))
     });
     let sides = pane.read_with(vcx, |p, _| [p.timeline.clone(), p.thread.clone().unwrap()]);
     let fields =
@@ -422,6 +496,8 @@ fn words_that_went_with_their_person_stay_gone(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     let composer = words.read_with(vcx, |w, _| w.composer.clone());
     assert_eq!(composer.read_with(vcx, |c, cx| c.text(cx)), "");
+    let pane = show(&stores, &area, Some("c1"), vcx).unwrap();
+    assert!(unsent(&pane, vcx).is_empty());
     assert!(words.read_with(vcx, |w, _| w.sends_no_file()));
 }
 
@@ -460,26 +536,56 @@ fn a_refused_thread_post_leaves_the_channels_reply(cx: &mut TestAppContext) {
     assert_eq!(answers(&pane, vcx), None);
 }
 
+/// What wasn't sent stays where it stood as the channel is left and shown again, as often
+/// as that is, and the box keeps its own words.
 #[gpui_kit::test]
-fn a_post_refused_after_the_channel_was_left_gives_its_words_back(cx: &mut TestAppContext) {
+fn a_message_that_was_not_sent_stays_in_the_list(cx: &mut TestAppContext) {
     let (daemon, stores, vcx) = bench(cx);
-    daemon.on::<methods::ChannelsPost>(|_| {
-        Err(conduit_daemon::protocol::error("rpc.timeout", "slow"))
-    });
     let (area, vcx) = area(&stores, vcx);
+    daemon.on::<methods::ChannelsPost>(|_| {
+        Err(conduit_daemon::protocol::error(
+            "net.connectionFailed",
+            "away",
+        ))
+    });
     let pane = show(&stores, &area, Some("c1"), vcx).unwrap();
-    write(&pane, "Kelp on the slipway", vcx);
-    let held = daemon.hold_one::<methods::ChannelsPost>(0);
+    write(&pane, "Low tide at six", vcx);
     pane.update_in(vcx, |p, window, cx| {
         p.composer.update(cx, |c, cx| c.submit(window, cx))
     });
     vcx.run_until_parked();
-    assert_eq!(written(&pane, vcx), "");
+    write(&pane, "Bring boots", vcx);
     drop(pane);
+    for _ in 0..2 {
+        let other = show(&stores, &area, Some("c2"), vcx).unwrap();
+        assert!(unsent(&other, vcx).is_empty());
+        let pane = show(&stores, &area, Some("c1"), vcx).unwrap();
+        assert_eq!(unsent(&pane, vcx), ["Low tide at six"]);
+        assert_eq!(written(&pane, vcx), "Bring boots");
+    }
+}
 
-    show(&stores, &area, Some("c2"), vcx);
-    held.release();
-    vcx.run_until_parked();
+#[gpui_kit::test]
+fn who_types_in_a_thread_doesnt_type_in_the_channel(cx: &mut TestAppContext) {
+    let (daemon, stores, vcx) = bench(cx);
+    let (area, vcx) = area(&stores, vcx);
     let pane = show(&stores, &area, Some("c1"), vcx).unwrap();
-    assert_eq!(written(&pane, vcx), "Kelp on the slipway");
+    pane.update_in(vcx, |p, window, cx| p.open_thread("m1".into(), window, cx));
+    vcx.run_until_parked();
+    for (in_thread, told) in [(true, 0), (false, 1)] {
+        pane.update_in(vcx, |p, window, cx| {
+            let composer = match in_thread {
+                true => &p.thread_composer,
+                false => &p.composer,
+            };
+            composer.update(cx, |c, cx| {
+                c.set_text("Kelp", window, cx);
+                // As a key does it.
+                c.input.update(cx, |_, cx| cx.emit(InputEvent::Change));
+            })
+        });
+        vcx.run_until_parked();
+        let typing = daemon.calls::<methods::ChannelsTyping>().len();
+        assert_eq!(typing, told, "in the thread: {in_thread}");
+    }
 }

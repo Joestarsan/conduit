@@ -14,6 +14,7 @@ import '../models/computer_models.dart';
 import '../models/terminal_models.dart';
 import '../services/computer_port_access.dart';
 import '../services/computer_service.dart';
+import 'chat_terminals.dart';
 import 'terminal_providers.dart';
 
 final computerServiceProvider = FutureProvider.autoDispose<ComputerService?>((
@@ -24,18 +25,39 @@ final computerServiceProvider = FutureProvider.autoDispose<ComputerService?>((
   // Browser tabs belong to a saved chat. Never attach a draft to the unscoped
   // terminal's last tab, which may belong to a different conversation.
   if (!isSavedTerminalChatScopeId(scope) ||
-      ref.watch(selectedTerminalIdProvider) == null) {
+      selectedTerminalIdForChat(ref.watch) == null) {
     return null;
   }
   final terminal = ref.watch(terminalServiceProvider);
   if (terminal == null) return null;
-  final server = await ref.watch(terminalSelectedServerProvider.future);
+  // The list of terminals is read again whenever the connection comes back. A
+  // machine that is still the same keeps its service, and its open page.
+  await ref.watch(terminalSelectedServerProvider.selectAsync(_machine));
+  final server = await ref.read(terminalSelectedServerProvider.future);
   if (server == null) return null;
   return ComputerService(terminal, server, scope);
 });
 
+/// What of [server] a [ComputerService] goes by.
+Object? _machine(TerminalServerInfo? server) => server == null
+    ? null
+    : (
+        server.kind,
+        server.selectionId,
+        server.baseUrl,
+        server.systemServerId,
+        server.systemRoot,
+        server.apiKey,
+        server.requiresSavedChatContext,
+        server.requiresModelContext,
+        server.modelId,
+      );
+
 final computerCapabilitiesProvider =
     FutureProvider.autoDispose<ComputerCapabilities>((ref) async {
+      // The same machine can offer something else since. What it offered
+      // stands until it has answered.
+      ref.listen(terminalsChangedProvider, (_, _) => ref.invalidateSelf());
       final service = await ref.watch(computerServiceProvider.future);
       return service == null
           ? const ComputerCapabilities()
@@ -74,7 +96,9 @@ final computerAvailableProvider = Provider<bool>((ref) {
   return !service.isLoading &&
       !service.hasError &&
       service.value != null &&
-      !capabilities.isLoading &&
+      // Another machine's, where it is not only asked again.
+      !capabilities.isReloading &&
+      capabilities.hasValue &&
       !capabilities.hasError &&
       capabilities.value?.available == true;
 });

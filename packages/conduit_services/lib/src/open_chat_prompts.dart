@@ -12,6 +12,35 @@ part of 'turns_service.dart';
 /// root, and only while the root still has that chat open for the account
 /// that was asked; nothing here answers one by itself.
 extension OpenChatPrompts on TurnsService {
+  /// Whether the answer of [turn] waits for the person in the chat.
+  bool _waitsForPerson(_ChatSession session, _Turn turn) {
+    final answer = TurnsService._answerOf(session, turn);
+    return answer != null &&
+        answerWaitsForPerson(
+          answer,
+          asksHere: session.scope.container.read(openWebUiAsksHereProvider),
+        );
+  }
+
+  /// Whether the answer of [turn], which this ends, is over in time; not where
+  /// its stop is refused.
+  Future<bool> _overInTime(_ChatSession session, _Turn turn) =>
+      talkedOverInTime(
+        _over(session, turn),
+      ).onError<RpcError>((_, _) => false);
+
+  /// Once the answer of [turn] is over, which this ends. The call has asked for
+  /// its stop already, and the turn can be finished by that while a Hermes or
+  /// Direct run has not let go. A send that lasts on for an upload is over. An
+  /// answer not begun here has no send to go by, only its stop.
+  Future<void> _over(_ChatSession session, _Turn turn) async {
+    final stop = turn.finished ? null : _stopTurn(session, turn);
+    final sending = turn.pending?.sending;
+    if (!turn.clientOwned || sending == null) return stop;
+    stop?.ignore();
+    await Future.any([sending, ?turn.pending?.answerStored]);
+  }
+
   /// Follows the root's live prompt for [session] until it closes, and its
   /// saved one again once the chat has loaded.
   void _followAppChatPrompts(_ChatSession session) {
@@ -184,5 +213,85 @@ extension OpenChatPrompts on TurnsService {
       expiresAt: next.expiresAt,
       reconnecting: next.reconnecting,
     );
+  }
+}
+
+/// Answers to the prompts Open WebUI saved.
+extension StoredPromptAnswers on TurnsService {
+  /// Answers [pending], a prompt saved in [chatId]'s answer: the server
+  /// resolves the tool call, and the answer goes on where it stopped, as a
+  /// turn of its own (the windows see it stream again).
+  Future<void> resolveStoredPrompt(
+    String chatId,
+    OpenWebUiPendingToolPrompt pending,
+    OpenWebUiToolCallAction action,
+    Map<String, dynamic>? answers,
+  ) async {
+    final account = AccountScope.capture(_container);
+    if (_moved(chatId) case final moved?) chatId = await moved;
+    final session = await _sessionFor(chatId, account: account);
+    _Claim? claim;
+    Object? outcome;
+    try {
+      final running = session.turn;
+      if (running != null &&
+          !running.finished &&
+          running.messageId == pending.messageId) {
+        // A coding agent waits on its card inside the turn still running:
+        // the server hands that turn the answer and it goes on, so nothing
+        // new is started and the busy check does not apply.
+        await resolvePersistedOpenWebUiPrompt(
+          _actOn(session),
+          ownerConversationId: session.chatId ?? chatId,
+          pending: pending,
+          action: action,
+          answers: answers,
+          isMounted: () => !session.scope.isDisposed,
+        );
+        return;
+      }
+      claim = await _requireIdle(session);
+      final answer = session.scope.messages
+          .where((m) => m.id == pending.messageId)
+          .lastOrNull;
+      if (answer == null) {
+        throw const RpcError(
+          code: ConduitErrorCodes.notFound,
+          debugMessage: 'the answer that asked is no longer in that chat',
+        );
+      }
+      await _run(
+        session,
+        account: account,
+        refuseIfBusy: true,
+        modelId: answer.model ?? '',
+        userMessageId: null,
+        assistantMessageId: pending.messageId,
+        start: (_) async {
+          try {
+            await resolvePersistedOpenWebUiPrompt(
+              session.scope.container,
+              ownerConversationId: session.chatId ?? chatId,
+              pending: pending,
+              action: action,
+              answers: answers,
+              isMounted: () => !session.scope.isDisposed,
+            );
+          } on Object catch (error) {
+            if (error is PromptAlreadySettled || answerMayHaveArrived(error)) {
+              outcome = error;
+            }
+            rethrow;
+          }
+        },
+      );
+    } on RpcError {
+      // A turn that doesn't start is told in the windows' words.
+      if (outcome case final told?) throw told;
+      rethrow;
+    } finally {
+      claim?.end();
+      _release(session);
+    }
   }
 }

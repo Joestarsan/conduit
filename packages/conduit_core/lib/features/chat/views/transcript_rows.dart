@@ -17,12 +17,14 @@ import '../../../services/chat_completion_transport.dart'
         isSavedServersUnreadError,
         isTailscaleNotConnectedError,
         isTailscaleNoRouteError,
+        isTailscaleNotAllowedError,
         isTailscaleNotInBuildError,
         isReplyStillRunningError;
 import '../../../utils/model_display_name.dart';
 import '../../../services/file_refusal.dart';
 import '../../hermes/models/hermes_model.dart' show kHermesModelIdPrefix;
-import '../../hermes/services/hermes_answer_text.dart' show hermesThoughtsOf;
+import '../../hermes/services/hermes_answer_text.dart'
+    show HermesThought, hermesThoughtsOf, withHermesThoughts;
 import '../../librechat/models/librechat_model.dart'
     show isLibreChatLabel, kLibreChatModelIdPrefix;
 import '../../direct_connections/services/direct_adapter_helpers.dart'
@@ -352,14 +354,104 @@ List<List<ChatStatusUpdate>> groupHermesToolStatuses(
   ]);
 }
 
+/// The [parts] of one answer as their rows show them: Hermes's tools on the first row with
+/// one ([groupHermesToolStatuses]), and what was thought in a step without words with what
+/// was thought before the next words, as it stands while the answer is written. Each part
+/// itself where nothing moves.
+List<ChatMessage> answerPartsAsShown(List<ChatMessage> parts) {
+  final tools = groupHermesToolStatuses([
+    for (final part in parts) part.statusHistory,
+  ]);
+  final shown = [
+    for (final (index, part) in parts.indexed)
+      identical(tools[index], part.statusHistory)
+          ? part
+          : part.copyWith(statusHistory: tools[index]),
+  ];
+  // What was thought since the last words, and the last part that holds any of it.
+  final waiting = <String>[];
+  var holder = -1;
+  void stand(int index, List<HermesThought> own) {
+    shown[index] = shown[index].copyWith(
+      metadata: withHermesThoughts(shown[index].metadata, [
+        (at: 0, text: waiting.join('\n\n')),
+        for (final thought in own)
+          if (thought.at > 0) thought,
+      ]),
+    );
+    waiting.clear();
+  }
+
+  for (final (index, part) in parts.indexed) {
+    final thoughts = hermesThoughtsOf(part.metadata);
+    final hasWords = part.content.trim().isNotEmpty || part.isStreaming;
+    if (thoughts.isEmpty && !(hasWords && waiting.isNotEmpty)) continue;
+    if (waiting.isNotEmpty) {
+      shown[holder] = shown[holder].copyWith(
+        metadata: withHermesThoughts(shown[holder].metadata, const []),
+      );
+    } else if (hasWords) {
+      continue;
+    }
+    holder = index;
+    waiting.addAll([
+      for (final thought in thoughts)
+        if (!hasWords || thought.at == 0) thought.text,
+    ]);
+    if (hasWords) stand(index, thoughts);
+  }
+  if (waiting.length > 1) stand(holder, const []);
+  return shown;
+}
+
+/// What the tools of a whole answer report, for the message [id] of [messages]
+/// where the answer ends: of all its messages, as [resolveAssistantGrouping]
+/// puts them together. None for one that the answer goes on after, and null where
+/// [messages] don't have it. [displayModelName] is asked for the messages beside
+/// it alone.
+///
+/// Hermes stores what it says after a tool as a message of its own; what stands
+/// under an answer stands under the last of them.
+List<ChatStatusUpdate>? toolsOfAnswerEndingAt(
+  List<ChatMessage> messages,
+  String id, {
+  required String? Function(ChatMessage message) displayModelName,
+}) {
+  final at = messages.lastIndexWhere((message) => message.id == id);
+  if (at < 0) return null;
+  bool asks(ChatMessage message) =>
+      chatGroupingRowOf(message, displayModelName: null).isUser;
+  var start = at;
+  while (start > 0 && !asks(messages[start - 1])) {
+    start--;
+  }
+  var end = at + 1;
+  while (end < messages.length && !asks(messages[end])) {
+    end++;
+  }
+  final rows = messages.sublist(start, end);
+  final place = resolveAssistantGrouping([
+    for (final row in rows)
+      chatGroupingRowOf(
+        row,
+        displayModelName: rows.length == 1 ? null : displayModelName(row),
+      ),
+  ])[at - start];
+  return [
+    if (place.showActionBar)
+      for (final member in place.groupIndices) ...rows[member].statusHistory,
+  ];
+}
+
 bool _isHermesToolStatus(ChatStatusUpdate status) =>
     status.action?.startsWith('hermes_tool_') ?? false;
 
 /// Whether [message] says or holds anything of an answer, a tool's work alone
-/// included: not one that was stopped before its first word.
-bool holdsAnswer(ChatMessage message) =>
+/// included: not one that was stopped before its first word. What Hermes thought
+/// counts where that is [thoughtsShown].
+bool holdsAnswer(ChatMessage message, {bool thoughtsShown = true}) =>
     message.content.trim().isNotEmpty ||
-    hermesThoughtsOf(message.metadata).isNotEmpty ||
+    (thoughtsShown && hermesThoughtsOf(message.metadata).isNotEmpty) ||
     (message.attachmentIds?.isNotEmpty ?? false) ||
     (message.files?.isNotEmpty ?? false) ||
     (message.output?.isNotEmpty ?? false) ||
@@ -375,10 +467,11 @@ bool canCollapseGroupedAssistantRow(
   ChatMessage message, {
   required bool showModelHeader,
   required bool showActionBar,
+  bool thoughtsShown = true,
 }) {
   return !showModelHeader &&
       !showActionBar &&
-      !holdsAnswer(message) &&
+      !holdsAnswer(message, thoughtsShown: thoughtsShown) &&
       message.statusHistory.isEmpty &&
       message.followUps.isEmpty &&
       message.error == null;
@@ -415,13 +508,6 @@ AssistantFollowUpsView assistantFollowUpsView({
 /// The model name a row shows, and the listed model it names when there is
 /// one.
 typedef ChatModelPresentation = ({String? displayName, Model? matchedModel});
-
-/// The model name [message] stored with it, when it kept one.
-String? messageModelNameFallback(ChatMessage message) {
-  final raw = message.metadata?['modelName'] ?? message.metadata?['model_name'];
-  final value = raw?.toString().trim();
-  return value == null || value.isEmpty ? null : value;
-}
 
 /// [models] by id and by name, for [chatModelPresentation]; null when there
 /// are none. A Direct model reached through an Open WebUI server is also
@@ -531,7 +617,7 @@ ChatModelPresentation transcriptRowModelPresentation(
   }
   return chatModelPresentation(
     rawModel: message.model,
-    fallbackModelName: messageModelNameFallback(message),
+    fallbackModelName: messageModelName(message),
     models: models,
     modelLookup: modelLookup,
   );
@@ -585,6 +671,9 @@ enum AssistantErrorWording {
   /// Its server is set to Always use Tailscale, which has no route to its
   /// address.
   tailscaleAlwaysNoRoute,
+
+  /// Its server's device turned this one away on the tailnet.
+  tailscaleNotAllowed,
 
   /// A list of saved servers could not be read: nothing went to the server.
   savedServersUnread,
@@ -645,6 +734,9 @@ AssistantErrorWording assistantErrorWording(ChatMessageError error) {
   }
   if (isTailscaleNoRouteError(content)) {
     return AssistantErrorWording.tailscaleAlwaysNoRoute;
+  }
+  if (isTailscaleNotAllowedError(content)) {
+    return AssistantErrorWording.tailscaleNotAllowed;
   }
   if (isSavedServersUnreadError(content)) {
     return AssistantErrorWording.savedServersUnread;

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -18,26 +20,27 @@ class HermesRoomComposer extends StatefulWidget {
   const HermesRoomComposer({
     super.key,
     required this.members,
+    required this.words,
+    required this.onTyped,
     required this.onSend,
     this.onStop,
     this.enabled = true,
-    this.sending = false,
-    this.unsentText,
   });
 
   final List<HermesRoomMember> members;
 
-  /// Sends the words; true once Hermes has them, which clears the field.
-  final Future<bool> Function(String text) onSend;
+  /// What was typed here before; a key for each room gives each its own.
+  final Future<String> Function() words;
+
+  /// What is in the field now.
+  final ValueChanged<String> onTyped;
+
+  /// Takes the words, which leave the field at once.
+  final ValueChanged<String> onSend;
 
   /// Stops the room's work; shown instead of Send while nothing is typed.
   final VoidCallback? onStop;
   final bool enabled;
-  final bool sending;
-
-  /// A message whose send was answered unclearly, until the room log
-  /// settles it.
-  final String? unsentText;
 
   @override
   State<HermesRoomComposer> createState() => _HermesRoomComposerState();
@@ -48,37 +51,21 @@ class _HermesRoomComposerState extends State<HermesRoomComposer> {
   final _focus = FocusNode();
   HermesRoomMentionQuery? _mention;
 
-  /// Sends this field started, and how many of them the last widget update
-  /// had seen: an update after one started is that send's outcome.
-  int _sends = 0;
-  int _sendsSeen = 0;
-
   @override
   void initState() {
     super.initState();
     _controller.addListener(_onChanged);
+    unawaited(_bring());
   }
 
-  @override
-  void didUpdateWidget(HermesRoomComposer oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    // The room log showed an unclearly answered message (it settled with no
-    // send under way): the field gives up those words, so Send cannot post
-    // them a second time. A refused send settles during its send, and its
-    // words stay for editing: its updates may all land in one frame, so a
-    // send started since the last update is what settled it.
-    final sentSince = _sends != _sendsSeen;
-    _sendsSeen = _sends;
-    if (hermesRoomDraftSettled(
-      previous: oldWidget.unsentText,
-      unsent: widget.unsentText,
-      sentSince: sentSince,
-      wasSending: oldWidget.sending,
-      sending: widget.sending,
-      draft: _controller.text,
-    )) {
-      _controller.clear();
-    }
+  String _known = '';
+
+  Future<void> _bring() async {
+    final words = await widget.words();
+    // Not over what was typed meanwhile.
+    if (!mounted || words.isEmpty || _controller.text.isNotEmpty) return;
+    _known = words;
+    _controller.text = words;
   }
 
   @override
@@ -89,6 +76,10 @@ class _HermesRoomComposerState extends State<HermesRoomComposer> {
   }
 
   void _onChanged() {
+    if (_controller.text != _known) {
+      _known = _controller.text;
+      widget.onTyped(_known);
+    }
     final selection = _controller.selection;
     final mention = selection.isValid && selection.isCollapsed
         ? hermesRoomMentionQuery(_controller.text, selection.baseOffset)
@@ -115,20 +106,14 @@ class _HermesRoomComposerState extends State<HermesRoomComposer> {
   ({String? send, bool stop}) get _actions => hermesRoomComposerActions(
     draft: _controller.text,
     enabled: widget.enabled,
-    sending: widget.sending,
     canStop: widget.onStop != null,
   );
 
-  Future<void> _send() async {
-    final typed = _controller.text;
+  void _send() {
     final text = _actions.send;
     if (text == null) return;
-    _sends++;
-    // The field stays editable while Hermes answers: words typed since
-    // the send are the next message, so they stay.
-    if (await widget.onSend(text) && mounted && _controller.text == typed) {
-      _controller.clear();
-    }
+    widget.onSend(text);
+    _controller.clear();
   }
 
   @override

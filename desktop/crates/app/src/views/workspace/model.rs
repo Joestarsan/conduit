@@ -8,11 +8,12 @@
 //! the editor does not show are kept by the daemon, which saves over the
 //! model as the server has it.
 
+pub mod kept;
+
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use base64::Engine as _;
 use conduit_components::ActiveConduitTheme as _;
 use conduit_components::assets::IconName;
 use conduit_components::views::kit::{Button, IconButton, Switch, grouped_section};
@@ -24,19 +25,19 @@ use conduit_protocol::{
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, AsyncApp, Context, ElementId, Entity, EventEmitter, FontWeight, Image,
-    ImageFormat, PathPromptOptions, Role, SharedString, Subscription, Task, WeakEntity, Window,
-    div, img, px, relative,
+    AnyElement, App, AsyncApp, Context, ElementId, Entity, EventEmitter, FontWeight, Image, Role,
+    SharedString, Subscription, Task, WeakEntity, Window, div, img, px,
 };
 
 mod options;
+mod picture;
 
+use self::picture::{data_url_image, remote_picture_prompt};
 use super::editor::{self, EditorEvent, Frame, ItemEditor, refused_text};
 use super::{WorkspacePane, prompt::command_from_name};
 use crate::actions::SettingsChoice;
 use crate::l10n::{ActiveL10n as _, L10n};
 use crate::stores::Stores;
-use crate::stores::media;
 use crate::stores::navigation::WorkspaceSection;
 use crate::stores::rpc::Rpc;
 use crate::views::forms;
@@ -57,10 +58,6 @@ pub const CAPABILITIES: [&str; 7] = [
 
 /// The features a new chat with the model can start with.
 pub const DEFAULT_FEATURES: [&str; 3] = ["web_search", "image_generation", "code_interpreter"];
-
-/// The biggest profile image the editor sends (the server stores it in
-/// the model's record).
-const MAX_IMAGE_BYTES: usize = 1024 * 1024;
 
 fn capability_label(key: &str, l: &L10n) -> String {
     match key {
@@ -219,24 +216,6 @@ pub fn parse_params(text: &str) -> Option<serde_json::Value> {
     }
 }
 
-/// An image in a `data:` URL, decoded to show.
-pub fn data_url_image(url: &str) -> Option<Arc<Image>> {
-    let rest = url.strip_prefix("data:")?;
-    let (meta, data) = rest.split_once(',')?;
-    let mime = meta.strip_suffix(";base64")?;
-    let format = match mime {
-        "image/png" => ImageFormat::Png,
-        "image/jpeg" | "image/jpg" => ImageFormat::Jpeg,
-        "image/gif" => ImageFormat::Gif,
-        "image/webp" => ImageFormat::Webp,
-        _ => return None,
-    };
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data)
-        .ok()?;
-    Some(Arc::new(Image::from_bytes(format, bytes)))
-}
-
 /// The form's errors, by field: none until the first save, then each
 /// field's own.
 #[derive(Debug, Default, PartialEq)]
@@ -287,9 +266,11 @@ pub struct ModelEditor {
     drew_picture: std::cell::Cell<bool>,
     id_typed: bool,
     submitted: bool,
+    /// Counts the Saves refused for what is missing or wrong: each comes into view.
+    refusals: u64,
     saving: bool,
-    loading: bool,
     failure: Option<String>,
+    listed: std::rc::Rc<std::cell::RefCell<Option<String>>>,
     _subscriptions: Vec<Subscription>,
     _load: Option<Task<()>>,
     _options: Option<Task<()>>,
@@ -398,9 +379,10 @@ impl ModelEditor {
             drew_picture: std::cell::Cell::new(false),
             id_typed: false,
             submitted: false,
+            refusals: 0,
             saving: false,
-            loading: false,
             failure: None,
+            listed: Default::default(),
             _subscriptions: subscriptions,
             _load: None,
             _options: None,
@@ -412,96 +394,11 @@ impl ModelEditor {
         this
     }
 
-    /// Where the saved model's picture is on its server, when the window
-    /// loads it from there: the model is saved, keeps no `data:` picture
-    /// and none on another site.
-    fn server_picture(
-        &self,
-        m: &WorkspaceModelDto,
-        cx: &App,
-    ) -> Option<crate::stores::files::ModelImageRef> {
-        if m.id.is_empty() || m.image_source != WorkspaceImageSource::Server {
-            return None;
-        }
-        let server_id = self
-            .stores
-            .accounts
-            .read(cx)
-            .active()
-            .map(|a| a.connection.id.clone())?;
-        Some(crate::stores::files::ModelImageRef {
-            server_id,
-            model_id: m.id.clone(),
-        })
-    }
-
-    /// The picture the editor shows: one drawn here, else the server's
-    /// once loaded, else one on another site once the user lets it load;
-    /// None for the model's initial.
-    fn picture(&self, window: &mut Window, cx: &mut App) -> Option<gpui_kit::ImageSource> {
-        if let Some(image) = &self.image {
-            return Some(gpui_kit::ImageSource::Image(image.clone()));
-        }
-        if self.image_removed {
-            return None;
-        }
-        if let Some((url, host)) = self.remote_picture(cx) {
-            if !media::may_load(&url, &host, cx) {
-                return None;
-            }
-            return match media::image_state(&url, window, cx)? {
-                Ok(loaded) => Some(gpui_kit::ImageSource::Render(loaded.tile.render)),
-                Err(_) => None,
-            };
-        }
-        // The server's: only for a model it has.
-        self.id.as_ref()?;
-        let picture = self.server_picture(&self.model, cx)?;
-        match crate::stores::files::model_image_state(&picture, window, cx)? {
-            Ok(image) => Some(gpui_kit::ImageSource::Render(image)),
-            Err(_) => None,
-        }
-    }
-
-    /// A picture on another site ([`WorkspaceImageSource::Remote`]): its
-    /// address and host. It follows an answer's pictures' rule
-    /// ([`media::classify`]): fetching it tells that site the user opened
-    /// the model, so it loads only after Load Image (until the app quits)
-    /// or while its host is in Settings › Chats › Remote Content, and then
-    /// through the daemon's anonymous `/media/image`.
-    fn remote_picture(&self, cx: &App) -> Option<(String, String)> {
-        if self.image.is_some()
-            || self.image_removed
-            || self.model.image_source != WorkspaceImageSource::Remote
-        {
-            return None;
-        }
-        let raw = self.model.image_url.as_deref()?;
-        match media::classify(raw, media::ServerOrigin::active(cx).as_ref()) {
-            media::LinkTarget::Remote { url, host } => Some((url, host)),
-            _ => None,
-        }
-    }
-
-    /// Whether the model has a picture on another site that has not been
-    /// let load: the E2E pass.
-    pub fn remote_picture_waits(&self, cx: &App) -> Option<String> {
-        self.remote_picture(cx)
-            .filter(|(url, host)| !media::may_load(url, host, cx))
-            .map(|(_, host)| host)
-    }
-
     /// The built-in tools field's error, once a save was tried: the E2E
     /// pass.
     pub fn builtin_tools_error(&self, cx: &App) -> Option<String> {
         let l = cx.l10n().clone();
         self.errors(false, &l, cx).builtin_tools
-    }
-
-    /// Whether the last frame drew a picture (not the initial): the E2E
-    /// pass. (The picture itself loads only while drawing.)
-    pub fn shows_picture(&self) -> bool {
-        self.drew_picture.get()
     }
 
     fn writable(&self) -> bool {
@@ -624,10 +521,12 @@ impl ModelEditor {
         self.initial_builtin = builtin;
         self.id_typed = true;
         self.submitted = false;
+        cx.emit(EditorEvent::Adopted);
         cx.notify();
     }
 
     fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.failure = None;
         match self.detail.clone() {
             Some(detail) => self.adopt(detail, window, cx),
             None => cx.emit(EditorEvent::Closed),
@@ -670,61 +569,6 @@ impl ModelEditor {
         self.errors(true, &l, cx) == FieldErrors::default()
     }
 
-    // ── Image ──────────────────────────────────────────────────────────
-
-    fn pick_image(&mut self, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let Ok(Ok(Some(mut paths))) = paths.await else {
-                return;
-            };
-            let Some(path) = paths.pop() else {
-                return;
-            };
-            let _ = this.update(cx, |s, cx| s.set_image_from(&path, cx));
-        })
-        .detach();
-    }
-
-    /// The profile image from the file at `path`, as a `data:` URL.
-    pub fn set_image_from(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        let l = cx.l10n().clone();
-        let mime = match path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            Some("png") => "image/png",
-            Some("jpg" | "jpeg") => "image/jpeg",
-            Some("gif") => "image/gif",
-            Some("webp") => "image/webp",
-            _ => {
-                self.failure = Some(l.desktop_workspace_model_image_failed());
-                cx.notify();
-                return;
-            }
-        };
-        match std::fs::read(path) {
-            Ok(bytes) if bytes.len() <= MAX_IMAGE_BYTES => {
-                let url = format!(
-                    "data:{mime};base64,{}",
-                    base64::engine::general_purpose::STANDARD.encode(&bytes)
-                );
-                self.image = data_url_image(&url);
-                self.model.image_url = Some(url);
-            }
-            Ok(_) => self.failure = Some(l.desktop_workspace_image_too_large()),
-            Err(_) => self.failure = Some(l.desktop_workspace_model_image_failed()),
-        }
-        cx.notify();
-    }
-
     // ── Relationships ──────────────────────────────────────────────────
 
     fn choose(&mut self, relation: Relation, window: &mut Window, cx: &mut Context<Self>) {
@@ -734,7 +578,7 @@ impl ModelEditor {
         let selected = relation.selected(&self.model);
         let editor = cx.entity().downgrade();
         let title = relation.label(cx.l10n());
-        sheet::open(window, 460., cx, move |_, _| RelationSheet {
+        let opened = sheet::open(window, 460., cx, move |_, _| RelationSheet {
             title,
             options,
             selected: selected.clone(),
@@ -742,6 +586,9 @@ impl ModelEditor {
             relation,
             editor,
         });
+        if let Some(opened) = opened {
+            sheet::belongs_to_account(opened.entity_id(), cx);
+        }
     }
 
     /// The sheet's choice for `relation`.
@@ -1002,7 +849,12 @@ impl Render for RelationSheet {
 
 /// Hide from Selector / Show in Selector, from a context menu: the model
 /// saved with `hidden` flipped.
-pub fn toggle_hidden(pane: &mut WorkspacePane, id: String, cx: &mut Context<WorkspacePane>) {
+pub fn toggle_hidden(
+    pane: &mut WorkspacePane,
+    id: String,
+    hidden: bool,
+    cx: &mut Context<WorkspacePane>,
+) {
     let rpc = pane.rpc().clone();
     let toasts = pane.stores().toasts.clone();
     let account = super::active_account(pane.stores(), cx);
@@ -1021,10 +873,13 @@ pub fn toggle_hidden(pane: &mut WorkspacePane, id: String, cx: &mut Context<Work
             if !same {
                 return;
             }
+            // As the menu said it, should the model not be read.
+            let mut hides = !hidden;
             let result = match detail {
                 Ok(mut detail) => {
                     if let Some(m) = detail.model.as_mut() {
                         m.hidden = !m.hidden;
+                        hides = m.hidden;
                     }
                     rpc.call::<methods::WorkspaceSave>(&WorkspaceSave {
                         detail,
@@ -1038,12 +893,17 @@ pub fn toggle_hidden(pane: &mut WorkspacePane, id: String, cx: &mut Context<Work
             let _ = this.update(cx, |p, cx| {
                 let l = cx.l10n().clone();
                 match result {
+                    // Another account's workspace by now.
+                    _ if super::active_account(p.stores(), cx) != account => {}
                     Ok(_) => p.load(WorkspaceSection::Models, false, cx),
                     Err(e) => {
                         log::warn!("hide model: {e}");
-                        toasts.update(cx, |t, cx| {
-                            t.show(NoticeLevel::Error, editor::failure_text(&e, &l), cx)
+                        let what = l.named_action_failed(&match hides {
+                            true => l.workspace_model_hide(),
+                            false => l.workspace_model_unhide(),
                         });
+                        let text = editor::refused_text(&e, what, &l);
+                        toasts.update(cx, |t, cx| t.show(NoticeLevel::Error, text, cx));
                     }
                 }
             });
@@ -1106,9 +966,33 @@ impl ModelEditor {
     }
 }
 
+impl ModelEditor {
+    /// The model's switch was turned `on`, here or in the list: nothing of it is left to
+    /// save.
+    pub(super) fn has_active(&mut self, on: bool) {
+        self.model.active = on;
+        self.initial.active = on;
+    }
+
+    /// The server has the model's switch `on`. One changed here and not saved stays.
+    pub(super) fn active_is(&mut self, on: bool) {
+        if self.model.active == self.initial.active {
+            self.model.active = on;
+        }
+        self.initial.active = on;
+        if let Some(model) = self.detail.as_mut().and_then(|d| d.model.as_mut()) {
+            model.active = on;
+        }
+    }
+}
+
 impl ItemEditor for ModelEditor {
     fn item_id(&self) -> Option<String> {
         self.id.clone()
+    }
+
+    fn unread(&self) -> Option<&String> {
+        self.id.as_ref().filter(|_| self.detail.is_none())
     }
 
     fn is_dirty(&self, cx: &App) -> bool {
@@ -1125,24 +1009,19 @@ impl ItemEditor for ModelEditor {
         let Some(id) = self.id.clone() else {
             return;
         };
-        self.loading = self.detail.is_none();
-        let call = self.rpc.call::<methods::WorkspaceGet>(&WorkspaceRef {
-            kind: WorkspaceKind::Models,
-            id,
-        });
+        self.failure.take_if(|_| self.detail.is_none());
+        let kind = WorkspaceKind::Models;
+        let item = WorkspaceRef { kind, id };
+        let call = self.rpc.call::<methods::WorkspaceGet>(&item);
         let handle = window.window_handle();
         self._load = Some(
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                 let result = call.await;
                 let _ = handle.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |s, cx| {
-                        s.loading = false;
-                        match result {
+                        match editor::item_read(result, item, &s.stores, cx) {
                             Ok(detail) => s.adopt(detail, window, cx),
-                            Err(e) => {
-                                log::warn!("workspace.get model: {e}");
-                                s.failure = Some(editor::failure_text(&e, &cx.l10n().clone()));
-                            }
+                            Err(why) => s.failure = Some(why),
                         }
                         cx.notify();
                     });
@@ -1158,6 +1037,7 @@ impl ItemEditor for ModelEditor {
         }
         self.submitted = true;
         if !self.valid(cx) {
+            self.refusals += 1;
             cx.notify();
             return;
         }
@@ -1235,6 +1115,8 @@ impl ItemEditor for ModelEditor {
 
 impl Render for ModelEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::views::sheet::show_answers(&self.scroll, window, cx);
+        let attempt = self.refusals;
         let t = cx.conduit().clone();
         let r = t.roles;
         let l = cx.l10n().clone();
@@ -1349,11 +1231,15 @@ impl Render for ModelEditor {
             cx,
         );
         let mut basics = vec![
-            forms::field(
+            forms::field_answered(
                 l.desktop_workspace_model_name(),
                 &self.name,
                 None,
-                name_error.map(Into::into),
+                forms::Answer {
+                    error: name_error.map(Into::into),
+                    attempt,
+                },
+                false,
                 window,
                 cx,
             )
@@ -1361,11 +1247,15 @@ impl Render for ModelEditor {
         ];
         if creating {
             basics.push(
-                forms::field(
+                forms::field_answered(
                     l.desktop_workspace_model_id_label(),
                     &self.model_id,
                     None,
-                    id_error.map(Into::into),
+                    forms::Answer {
+                        error: id_error.map(Into::into),
+                        attempt,
+                    },
+                    false,
                     window,
                     cx,
                 )
@@ -1382,10 +1272,12 @@ impl Render for ModelEditor {
             );
         }
         basics.push(forms::form_row(l.workspace_model_base_model(), base, cx).into_any_element());
+        basics.extend(self.options_unread_row("model-base-retry", cx));
         if let Some(e) = base_error {
             basics.push(
-                forms::group_footer(e, cx)
-                    .text_color(r.danger)
+                forms::part_error("model-base-error", e, attempt, cx)
+                    .px(px(12.))
+                    .pb(px(8.))
                     .into_any_element(),
             );
         }
@@ -1648,10 +1540,14 @@ impl Render for ModelEditor {
                         l.workspace_model_advanced_params(),
                         Textarea::new(&self.params),
                         params_error
-                            .map(SharedString::from)
-                            .or_else(|| Some(l.desktop_workspace_model_params_hint().into())),
+                            .is_none()
+                            .then(|| l.desktop_workspace_model_params_hint().into()),
                         cx,
                     )
+                    .children(params_error.map(|e| {
+                        let name = l.workspace_model_advanced_params();
+                        forms::part_error_named("model-params-error", &name, e, attempt, cx)
+                    }))
                     .into_any_element(),
                     forms::field(
                         l.workspace_model_stop_sequences(),
@@ -1683,11 +1579,15 @@ impl Render for ModelEditor {
                     editor::stacked_row(
                         l.desktop_workspace_model_builtin_tools(),
                         Textarea::new(&self.builtin_tools),
-                        builtin_error.map(SharedString::from).or_else(|| {
-                            Some(l.desktop_workspace_model_builtin_tools_hint().into())
-                        }),
+                        builtin_error
+                            .is_none()
+                            .then(|| l.desktop_workspace_model_builtin_tools_hint().into()),
                         cx,
                     )
+                    .children(builtin_error.map(|e| {
+                        let name = l.desktop_workspace_model_builtin_tools();
+                        forms::part_error_named("model-builtin-error", &name, e, attempt, cx)
+                    }))
                     .into_any_element(),
                 ],
                 None,
@@ -1712,7 +1612,6 @@ impl Render for ModelEditor {
             .as_ref()
             .and_then(|d| editor::subtitle(d.owner_name.as_deref(), d.write_access, &l));
         let dirty = self.is_dirty(cx);
-        let _ = relative(1.);
         editor::frame(
             "model-editor",
             Frame {
@@ -1725,7 +1624,8 @@ impl Render for ModelEditor {
                 can_save: !self.submitted || self.valid(cx),
                 read_only: !writable,
                 creating,
-                loading: self.loading,
+                unread: self.unread().cloned(),
+                listed: self.listed.clone(),
                 failure: self.failure.clone(),
                 scroll: Some(self.scroll.clone()),
             },
@@ -1736,72 +1636,6 @@ impl Render for ModelEditor {
             cx,
         )
     }
-}
-
-/// Beside a model's initial while its picture on another site waits:
-/// where the picture is, Load Image, and a menu with Always Load Images
-/// from that site, as an answer's picture offers.
-fn remote_picture_prompt(
-    url: &str,
-    host: &str,
-    l: &L10n,
-    t: &conduit_components::theme::ConduitTheme,
-) -> AnyElement {
-    use crate::views::chat::remote_image::ImageAction;
-    use gpui_kit::component::native_menu::NativeMenu;
-
-    let r = t.roles;
-    let load_url = url.to_string();
-    let menu = {
-        let load = (l.desktop_load_image(), url.to_string());
-        let always = (l.desktop_always_load_images_from(host), host.to_string());
-        move |position, window: &mut Window, cx: &mut App| {
-            NativeMenu::new()
-                .menu(load.0.clone(), Box::new(ImageAction::Load(load.1.clone())))
-                .separator()
-                .menu(
-                    always.0.clone(),
-                    Box::new(ImageAction::AllowHost(always.1.clone())),
-                )
-                .show(position, window, cx);
-        }
-    };
-    div()
-        .id("model-image-remote")
-        .role(Role::Group)
-        .aria_label(SharedString::from(l.desktop_remote_image_label(host)))
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .min_w_0()
-        .child(
-            div()
-                .truncate()
-                .text_size(px(t.metrics.small))
-                .text_color(r.text_subtle)
-                .child(SharedString::from(l.desktop_remote_image_from(host))),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(
-                    Button::new("model-image-load", l.desktop_load_image())
-                        .on_click(Rc::new(move |_, _, cx| media::load_once(&load_url, cx))),
-                )
-                .child(
-                    IconButton::new(
-                        "model-image-options",
-                        IconName::ChevronDown,
-                        l.desktop_image_options(),
-                    )
-                    .size(24., 14.)
-                    .round()
-                    .on_click(Rc::new(move |e, window, cx| menu(e.position(), window, cx))),
-                ),
-        )
-        .into_any_element()
 }
 
 #[cfg(test)]
@@ -1895,6 +1729,39 @@ mod tests {
         }
     }
 
+    /// Two of a model's fields take JSON: what is wrong with one is heard with its name.
+    #[gpui_kit::test]
+    fn invalid_json_is_heard_with_its_fields_name(cx: &mut gpui_kit::TestAppContext) {
+        use crate::views::sheet::bench::{bench, drawn};
+        use conduit_components::announce::AnnouncementLog;
+        let l = L10n::new("en");
+        for (field, name) in [
+            ("params", l.workspace_model_advanced_params()),
+            ("builtin_tools", l.desktop_workspace_model_builtin_tools()),
+        ] {
+            let (daemon, stores, vcx) = bench(cx);
+            daemon.returns::<methods::WorkspaceGet>(detail("Trail Guide", ""));
+            let access = crate::views::workspace::editor::bench::manage();
+            let (editor, page) = vcx.add_window_view(|window, cx| {
+                AnnouncementLog::install(cx);
+                let (id, none) = (Some("trail-guide".to_string()), WeakEntity::new_invalid());
+                ModelEditor::new(stores.clone(), none, id, access, window, cx)
+            });
+            drawn(page);
+            editor.update_in(page, |e, window, cx| {
+                e.set_field(field, "{", window, cx);
+                e.save(window, cx);
+            });
+            drawn(page);
+            let said = page.update(|_, cx| AnnouncementLog::texts(cx));
+            let wanted = format!("{name}, {}", l.desktop_workspace_model_invalid_json());
+            assert!(
+                said.iter().any(|t| t.as_ref() == wanted),
+                "{field}: {said:?}"
+            );
+        }
+    }
+
     fn set(editor: &Entity<ModelEditor>, field: &str, text: &str, vcx: &mut VisualTestContext) {
         vcx.update(|window, cx| editor.update(cx, |e, cx| e.set_field(field, text, window, cx)));
     }
@@ -1935,6 +1802,46 @@ mod tests {
             assert!(e.is_dirty(cx), "the later words count as saved");
         });
         assert_eq!(daemon.calls::<methods::WorkspaceSave>().len(), 1);
+    }
+
+    /// A model that couldn't be read is told of by what its menu offered.
+    #[gpui_kit::test]
+    fn a_model_not_hidden_or_shown_says_which(cx: &mut gpui_kit::TestAppContext) {
+        let (daemon, stores, vcx) = crate::views::sheet::bench::bench(cx);
+        daemon.on::<methods::WorkspaceGet>(|_| {
+            Err(conduit_daemon::protocol::error("server.error", "no"))
+        });
+        let pane = vcx.update(|window, cx| {
+            let stores = stores.clone();
+            cx.new(|cx| WorkspacePane::new(stores, WorkspaceSection::Models, window, cx))
+        });
+        vcx.run_until_parked();
+        for hidden in [false, true] {
+            pane.update_in(vcx, |p, window, cx| {
+                let item = serde_json::json!({
+                    "kind": "models", "id": "m", "name": "Trail Guide",
+                    "writeAccess": true, "hidden": hidden,
+                });
+                // In no list, as where a search leaves it out of the one shown.
+                let item = serde_json::from_value(item).unwrap();
+                let l10n = cx.l10n().clone();
+                let commands = p.item_commands(WorkspaceSection::Models, &item, &l10n);
+                let hide = (commands.into_iter().flatten())
+                    .map(|(_, command)| command)
+                    .find(|command| matches!(command, super::super::ItemCommand::Hide { .. }));
+                let hide = hide.expect("the menu offers it");
+                p.run(WorkspaceSection::Models, "m".into(), hide, window, cx);
+            });
+            vcx.run_until_parked();
+            let told = stores
+                .toasts
+                .read_with(vcx, |t, _| t.toasts.last().unwrap().message.clone());
+            let named = vcx.update(|_, cx| match hidden {
+                true => cx.l10n().workspace_model_unhide(),
+                false => cx.l10n().workspace_model_hide(),
+            });
+            assert!(told.contains(&named), "{told}");
+        }
     }
 
     #[test]

@@ -27,8 +27,9 @@ use gpui_kit::{
 
 use super::model::initials;
 use crate::l10n::{ActiveL10n as _, L10n};
-use crate::shell::sheet::{SheetSpec, present_sheet};
+use crate::shell::sheet::SheetSpec;
 use crate::stores::Stores;
+use crate::stores::leaving::Leaving;
 use crate::stores::rpc::Rpc;
 use crate::views::sheet::{self, SheetBody};
 use crate::views::words;
@@ -54,6 +55,8 @@ pub struct MembersSheet {
     rpc: Rpc,
     pub channel_id: String,
     pub page: Option<ChannelMemberPage>,
+    /// Those removed here that the daemon has not answered for.
+    leaving: Leaving<ChannelMemberDto>,
     pub mode: Mode,
     pub search: Entity<InputState>,
     /// Add People: what the search found, and who is chosen.
@@ -105,6 +108,7 @@ impl MembersSheet {
             rpc,
             channel_id,
             page: None,
+            leaving: Leaving::default(),
             mode: Mode::Members,
             search,
             found: vec![],
@@ -137,7 +141,7 @@ impl MembersSheet {
                 let result = call.await;
                 let _ = this.update(cx, |s, cx| {
                     match result {
-                        Ok(page) => s.page = Some(page),
+                        Ok(page) => s.adopt(page),
                         Err(e) => {
                             log::warn!("channels.memberPage: {e}");
                             if let Some(p) = s.page.as_mut() {
@@ -149,6 +153,28 @@ impl MembersSheet {
                 });
             }),
         );
+    }
+
+    /// The first page again, of what is in the field now.
+    fn search_again(&mut self, cx: &mut Context<Self>) {
+        let query = match self.mode {
+            Mode::Members => self.search.read(cx).value().trim().to_string(),
+            Mode::Adding => String::new(),
+        };
+        self.load(query, false, cx);
+    }
+
+    /// Shows `page` without who is being removed.
+    fn adopt(&mut self, page: ChannelMemberPage) {
+        self.page = Some(page);
+        self.hide_leaving();
+    }
+
+    fn hide_leaving(&mut self) {
+        if let Some(page) = &mut self.page {
+            let hidden = self.leaving.hide(&mut page.members, |m| &m.id) as i64;
+            page.total = page.total.map(|total| total - hidden);
+        }
     }
 
     pub fn load_more(&mut self, cx: &mut Context<Self>) {
@@ -260,40 +286,41 @@ impl MembersSheet {
         self.busy = true;
         cx.notify();
         let _ = window;
-        self._load = Some(
-            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-                let result = call.await;
-                let _ = this.update(cx, |s, cx| {
-                    s.busy = false;
-                    match result {
-                        Ok(change) => {
-                            s.page = Some(change.page);
-                            if change.result == ChannelMemberChangeResult::Done {
-                                let text = cx.l10n().desktop_channel_members_added();
-                                s.toast(NoticeLevel::Success, text, cx);
-                                // The field empties on the next frame (it needs
-                                // the window).
-                                s.clear_search = true;
-                                s.mode = Mode::Members;
-                                s.chosen.clear();
-                                s.end_search();
-                                s.load(String::new(), false, cx);
-                            } else {
-                                s.failed(change_failure(change.result, cx.l10n()));
-                            }
-                        }
-                        Err(e) => {
-                            log::warn!("channels.addMembers: {e}");
-                            s.failed(cx.l10n().channel_members_change_failed());
+        // No list read, nor a removal, ends it.
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = call.await;
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                match result {
+                    Ok(change) => {
+                        s.adopt(change.page);
+                        if change.result == ChannelMemberChangeResult::Done {
+                            let text = cx.l10n().desktop_channel_members_added();
+                            s.toast(NoticeLevel::Success, text, cx);
+                            // The field empties on the next frame (it needs
+                            // the window).
+                            s.clear_search = true;
+                            s.mode = Mode::Members;
+                            s.chosen.clear();
+                            s.end_search();
+                            s.load(String::new(), false, cx);
+                        } else {
+                            s.failed(change_failure(change.result, cx.l10n()));
                         }
                     }
-                    cx.notify();
-                });
-            }),
-        );
+                    Err(e) => {
+                        log::warn!("channels.addMembers: {e}");
+                        s.failed(cx.l10n().channel_members_change_failed());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    /// Asks, then `channels.removeMember`.
+    /// Asks, then `channels.removeMember`: they leave the list at once, and are
+    /// back in it where that fails.
     pub fn remove(
         &mut self,
         member: ChannelMemberDto,
@@ -313,39 +340,62 @@ impl MembersSheet {
             l.cancel(),
         )
         .destructive();
-        let answer = present_sheet(window, spec, cx);
+        let answer = sheet::ask_for_account(&self.stores, window, spec, cx);
         let rpc = self.rpc.clone();
         let channel_id = self.channel_id.clone();
-        self._load = Some(
-            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-                if !answer.await {
-                    return;
-                }
-                let call = rpc.call::<methods::ChannelsRemoveMember>(&ChannelMemberRemove {
-                    channel_id,
-                    user_id: member.id.clone(),
-                });
-                let result = call.await;
-                let _ = this.update(cx, |s, cx| {
-                    match result {
-                        Ok(change) => {
-                            s.page = Some(change.page);
-                            if change.result == ChannelMemberChangeResult::Done {
-                                let text = cx.l10n().desktop_channel_member_removed(&name);
-                                s.toast(NoticeLevel::Success, text, cx);
-                            } else {
-                                s.failed(change_failure(change.result, cx.l10n()));
-                            }
-                        }
-                        Err(e) => {
-                            log::warn!("channels.removeMember: {e}");
-                            s.failed(cx.l10n().channel_members_change_failed());
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            if !answer.await {
+                return;
+            }
+            let asked = this.update(cx, |s, cx| {
+                let first = s.leaving.leave(&member.id);
+                s.hide_leaving();
+                cx.notify();
+                first.then(|| s.page.as_ref().map(|p| p.query.clone()))
+            });
+            let Ok(Some(query)) = asked else {
+                return;
+            };
+            let call = rpc.call::<methods::ChannelsRemoveMember>(&ChannelMemberRemove {
+                channel_id,
+                user_id: member.id.clone(),
+            });
+            let result = call.await;
+            let _ = this.update(cx, |s, cx| {
+                match result {
+                    Ok(change) => {
+                        s.leaving.gone(&member.id);
+                        // A page asked for before may have them still.
+                        s._load = None;
+                        s.adopt(change.page);
+                        if change.result == ChannelMemberChangeResult::Done {
+                            let text = cx.l10n().desktop_channel_member_removed(&name);
+                            s.toast(NoticeLevel::Success, text, cx);
+                        } else {
+                            s.failed(change_failure(change.result, cx.l10n()));
                         }
                     }
-                    cx.notify();
-                });
-            }),
-        );
+                    Err(e) => {
+                        log::warn!("channels.removeMember: {e}");
+                        let same = s.page.as_ref().map(|p| &p.query) == query.as_ref();
+                        if same
+                            && let Some(page) = &mut s.page
+                            && s.leaving.back(&member.id, &mut page.members, |m| &m.id)
+                        {
+                            page.total = page.total.map(|total| total + 1);
+                        }
+                        s.leaving.gone(&member.id);
+                        // Another search may not find them, or was shown without them.
+                        if !same {
+                            s.search_again(cx);
+                        }
+                        s.failed(cx.l10n().channel_members_change_failed());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// A change answered with a failure: shown under the search, and said
@@ -853,5 +903,177 @@ mod tests {
         drop(held);
         vcx.run_until_parked();
         sheet.read_with(vcx, |s, _| assert!(s.found.is_empty()));
+    }
+
+    /// Two members removed one after the other are gone with the yes, over a page read
+    /// meanwhile; the one refused is back in their place.
+    #[gpui_kit::test]
+    fn a_removed_member_is_gone_at_once(cx: &mut gpui_kit::TestAppContext) {
+        let (daemon, stores, vcx) = bench(cx);
+        let page = |ids: &[&str]| {
+            let members: Vec<_> = ids.iter().map(|id| serde_json::json!({"id": id})).collect();
+            serde_json::json!({
+                "channelId": "c1", "canManage": true, "members": members, "total": ids.len(),
+            })
+        };
+        let all = page(&["ada", "ben", "cy"]);
+        daemon.on::<methods::ChannelsMemberPage>(move |_| Ok(all.clone()));
+        let answers = std::sync::Mutex::new(vec![
+            serde_json::json!({"result": "done", "page": page(&["ada", "cy"])}),
+            serde_json::json!({"result": "denied", "page": page(&["ada", "ben", "cy"])}),
+        ]);
+        daemon.on::<methods::ChannelsRemoveMember>(move |_| {
+            Ok(answers.lock().unwrap().pop().unwrap())
+        });
+        vcx.update(|window, cx| {
+            cx.set_global(crate::shell::sheet::AutoAnswer(Some(true)));
+            open(stores, "c1".into(), window, cx)
+        });
+        vcx.run_until_parked();
+        let sheet = vcx
+            .update(|_, cx| sheet::current::<MembersSheet>(cx))
+            .expect("the sheet opens");
+        let shown = |vcx: &mut gpui_kit::VisualTestContext| {
+            sheet.read_with(vcx, |s, _| {
+                let page = s.page.as_ref().unwrap();
+                let ids: Vec<_> = page.members.iter().map(|m| m.id.as_str()).collect();
+                (ids.join(" "), page.total)
+            })
+        };
+        let held = daemon.hold::<methods::ChannelsRemoveMember>();
+        for id in ["ada", "ben"] {
+            vcx.update(|window, cx| {
+                sheet.update(cx, |s, cx| {
+                    let mut members = s.page.as_ref().unwrap().members.iter();
+                    let member = members.find(|m| m.id == id).unwrap().clone();
+                    s.remove(member, window, cx)
+                })
+            });
+            vcx.run_until_parked();
+        }
+        assert_eq!(shown(vcx), ("cy".to_string(), Some(1)));
+        sheet.update(vcx, |s, cx| s.load(String::new(), false, cx));
+        vcx.run_until_parked();
+        assert_eq!(shown(vcx), ("cy".to_string(), Some(1)));
+        held.release_one();
+        vcx.run_until_parked();
+        assert_eq!(shown(vcx), ("ada cy".to_string(), Some(2)));
+        sheet.read_with(vcx, |s, _| assert!(s.error.is_some()));
+
+        // Somebody is added while the second removal is out.
+        let added = serde_json::json!({"result": "done", "page": page(&["ada", "cy", "dee"])});
+        daemon.on::<methods::ChannelsAddMembers>(move |_| Ok(added.clone()));
+        let adding = daemon.hold::<methods::ChannelsAddMembers>();
+        let dee = AccessPrincipal {
+            r#type: "user".into(),
+            id: "dee".into(),
+            name: "Dee".into(),
+            email: None,
+        };
+        vcx.update(|window, cx| {
+            sheet.update(cx, |s, cx| {
+                s.toggle_chosen(dee, cx);
+                s.add(window, cx)
+            })
+        });
+        vcx.run_until_parked();
+        held.release();
+        vcx.run_until_parked();
+        assert_eq!(shown(vcx), ("ada cy".to_string(), Some(2)));
+        adding.release();
+        vcx.run_until_parked();
+        sheet.read_with(vcx, |s, _| {
+            assert!(!s.busy && s.chosen.is_empty(), "the adding was forgotten")
+        });
+    }
+    #[gpui_kit::test]
+    fn a_refused_removal_is_not_in_a_search_that_does_not_match(cx: &mut gpui_kit::TestAppContext) {
+        refused_after_a_search("cy", "cy", cx);
+    }
+
+    /// Though it was read without them.
+    #[gpui_kit::test]
+    fn a_refused_removal_is_in_a_search_that_matches(cx: &mut gpui_kit::TestAppContext) {
+        refused_after_a_search("be", "ben", cx);
+    }
+
+    /// The removal of `ben` is refused once the search for `query` is shown, which then
+    /// has `found`.
+    fn refused_after_a_search(query: &'static str, found: &str, cx: &mut gpui_kit::TestAppContext) {
+        let (daemon, stores, vcx) = bench(cx);
+        daemon.on::<methods::ChannelsMemberPage>(|asked| {
+            let query = asked["query"].as_str().unwrap_or_default().to_string();
+            let found = ["ada", "ben", "cy"]
+                .into_iter()
+                .filter(|id| id.contains(&query));
+            let members: Vec<_> = found.map(|id| serde_json::json!({"id": id})).collect();
+            Ok(serde_json::json!({
+                "channelId": "c1", "canManage": true, "query": query,
+                "total": members.len(), "members": members,
+            }))
+        });
+        daemon.on::<methods::ChannelsRemoveMember>(|_| {
+            Err(conduit_daemon::protocol::error("net.serverError", "x"))
+        });
+        let held = daemon.hold::<methods::ChannelsRemoveMember>();
+        vcx.update(|window, cx| {
+            cx.set_global(crate::shell::sheet::AutoAnswer(Some(true)));
+            open(stores, "c1".into(), window, cx)
+        });
+        vcx.run_until_parked();
+        let sheet = vcx
+            .update(|_, cx| sheet::current::<MembersSheet>(cx))
+            .expect("the sheet opens");
+        vcx.update(|window, cx| {
+            sheet.update(cx, |s, cx| {
+                let ben = s.page.as_ref().unwrap().members[1].clone();
+                s.remove(ben, window, cx)
+            })
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            sheet.update(cx, |s, cx| {
+                s.search.update(cx, |f, cx| f.set_value(query, window, cx));
+                s.load(query.into(), false, cx)
+            })
+        });
+        vcx.run_until_parked();
+        held.release();
+        vcx.run_until_parked();
+        sheet.read_with(vcx, |s, _| {
+            let page = s.page.as_ref().unwrap();
+            let ids: Vec<_> = page.members.iter().map(|m| m.id.as_str()).collect();
+            assert_eq!((ids.join(" ").as_str(), page.total), (found, Some(1)));
+        });
+    }
+
+    /// Remove is asked of one account, also where the next is LibreChat's.
+    #[gpui_kit::test]
+    fn a_member_is_removed_for_the_account_that_was_asked(cx: &mut gpui_kit::TestAppContext) {
+        use crate::views::sheet::bench::{libre_chat, wrongly_asked};
+        let mut wrong = vec![];
+        for next in [None, Some(libre_chat("l"))] {
+            let (daemon, stores, vcx) = bench(cx);
+            daemon.on::<methods::ChannelsMemberPage>(|_| {
+                Ok(serde_json::json!({
+                    "channelId": "c1", "canManage": true, "allowUsers": true, "allowGroups": true
+                }))
+            });
+            let s = stores.clone();
+            vcx.update(|window, cx| open(s, "c1".into(), window, cx));
+            vcx.run_until_parked();
+            let sheet = vcx
+                .update(|_, cx| sheet::current::<MembersSheet>(cx))
+                .expect("the sheet opens");
+            let member: ChannelMemberDto =
+                serde_json::from_value(serde_json::json!({"id": "noor", "name": "Noor"})).unwrap();
+            let sent = || daemon.calls::<methods::ChannelsRemoveMember>().len();
+            wrong.extend(wrongly_asked(&stores, next, sent, vcx, |vcx| {
+                sheet.update_in(vcx, |s, window, cx| s.remove(member, window, cx))
+            }));
+            vcx.update(|_, cx| sheet::dismiss(cx));
+            vcx.run_until_parked();
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

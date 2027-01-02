@@ -33,6 +33,7 @@ import '../../shared/utils/platform_page_route.dart';
 import '../../shared/widgets/conduit_components.dart';
 import '../../shared/widgets/connection_components.dart';
 import '../../shared/widgets/platform_ui/platform_ui.dart';
+import '../auth/utils/web_view_load_failure.dart';
 import '../auth/views/openwebui_web_sign_in_page.dart'
     show signInWebViewUserAgent;
 
@@ -60,9 +61,7 @@ Future<void> _signInThenSwitchOn(
   final session = container.read(openWebUiAuthSessionEpochProvider);
   FocusManager.instance.primaryFocus?.unfocus();
   final signedIn = await Navigator.of(context, rootNavigator: true).push<bool>(
-    buildPlatformPageRoute<bool>(
-      builder: (_) => ToolSignInPage(tool: tool),
-    ),
+    buildPlatformPageRoute<bool>(builder: (_) => ToolSignInPage(tool: tool)),
   );
   // Another chat, or another session of the account, which closed the page:
   // the picks there are not this one's.
@@ -261,6 +260,7 @@ class _ToolSignInPageState extends ConsumerState<ToolSignInPage> {
                 notConnected: l10n.tailscaleAlwaysNotConnected,
                 notInBuild: l10n.tailscaleAlwaysNotInBuild,
                 noRoute: l10n.tailscaleAlwaysNoRoute,
+                notAllowed: l10n.tailscaleNotAllowed,
                 listUnread: l10n.savedServersUnread,
               ) ??
               switch (error) {
@@ -401,6 +401,15 @@ class _ToolSignInPageState extends ConsumerState<ToolSignInPage> {
                 : NavigationActionPolicy.ALLOW;
           case WebSignInNavigation.callback when action.isForMainFrame:
             unawaited(_complete(shown, url));
+          case WebSignInNavigation.block
+              when action.isForMainFrame &&
+                  !_finishing &&
+                  !leadsToAnotherApp(action.request.url):
+            DebugLogger.warning(
+              'tool-sign-in-navigation-blocked',
+              scope: 'tools/sign-in',
+            );
+            _fail(null, why: _network);
           case WebSignInNavigation.callback || WebSignInNavigation.block:
             break;
         }
@@ -415,9 +424,7 @@ class _ToolSignInPageState extends ConsumerState<ToolSignInPage> {
       onReceivedError: (_, request, error) {
         if (request.isForMainFrame != true || !current() || _finishing) return;
         // A navigation this page cancelled itself is reported too.
-        if (error.type == WebResourceErrorType.CANCELLED ||
-            error.type ==
-                WebResourceErrorType.FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE) {
+        if (!webViewLoadFailed(request, error)) {
           setState(() => _loading = false);
           return;
         }
@@ -471,23 +478,25 @@ class _ToolSignInPageState extends ConsumerState<ToolSignInPage> {
   Widget _failed(AppLocalizations l10n, String message) => Padding(
     padding: const EdgeInsets.all(Spacing.pagePadding),
     child: Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            message,
-            style: context.conduitTheme.headingMedium,
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: Spacing.xl),
-          ConduitButton(text: l10n.retry, onPressed: _start),
-          const SizedBox(height: Spacing.md),
-          ConduitButton(
-            text: l10n.back,
-            onPressed: () => Navigator.of(context).pop(),
-            isSecondary: true,
-          ),
-        ],
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              message,
+              style: context.conduitTheme.headingMedium,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: Spacing.xl),
+            ConduitButton(text: l10n.retry, onPressed: _start),
+            const SizedBox(height: Spacing.md),
+            ConduitButton(
+              text: l10n.back,
+              onPressed: () => Navigator.of(context).pop(),
+              isSecondary: true,
+            ),
+          ],
+        ),
       ),
     ),
   );

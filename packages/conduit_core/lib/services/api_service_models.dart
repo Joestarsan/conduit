@@ -184,11 +184,13 @@ mixin _ModelsApi on _ApiServiceBase {
   /// server's.
   ///
   /// [listed] are the models the account can use, where they were just read;
-  /// without them the server is asked, once.
+  /// without them the server is asked, once. Throws [DefaultModelUnread] where
+  /// one of the two could not be read.
   Future<String?> getDefaultModel({List<Model>? listed}) async {
     late final usable = listed == null
         ? getModels()
         : Future<List<Model>>.value(listed);
+    var settingsRead = true;
     try {
       final settings = ServerUserSettings.fromJson(await getUserSettings());
       final defaultModel = settings.defaultModelId;
@@ -201,6 +203,7 @@ mixin _ModelsApi on _ApiServiceBase {
         return defaultModel;
       }
     } catch (e) {
+      settingsRead = false;
       DebugLogger.error(
         'default-model-error',
         scope: 'api/user-settings',
@@ -208,33 +211,36 @@ mixin _ModelsApi on _ApiServiceBase {
       );
     }
 
+    String? named;
     try {
       final response = await _sharedGet('/api/config');
-      final config = _coerceResponseMap(response.data);
-      var defaultModels = _coerceConfigStringList(config?['default_models']);
+      final config = _requireResponseMap(response.data, '/api/config');
+      var defaultModels = _coerceConfigStringList(config['default_models']);
       // Open WebUI 0.13.5 sends a group's defaults without checking the
       // account can use them, with the site's own as a fallback.
-      if (config != null && config.containsKey('fallback_default_models')) {
+      if (config.containsKey('fallback_default_models')) {
         defaultModels = _usableModelIds([
           ...defaultModels,
           ..._coerceConfigStringList(config['fallback_default_models']),
         ], await usable);
       }
-      if (defaultModels.isNotEmpty) {
-        final defaultModel = defaultModels.first;
-        DebugLogger.log(
-          'default-model',
-          scope: 'api/user-settings',
-          data: {'id': defaultModel, 'source': 'server-config'},
-        );
-        return defaultModel;
-      }
+      named = defaultModels.firstOrNull;
     } catch (e) {
       DebugLogger.error(
         'default-model-config-error',
         scope: 'api/user-settings',
         error: e,
       );
+      throw const DefaultModelUnread();
+    }
+    if (!settingsRead) throw DefaultModelUnread(serverDefault: named);
+    if (named != null) {
+      DebugLogger.log(
+        'default-model',
+        scope: 'api/user-settings',
+        data: {'id': named, 'source': 'server-config'},
+      );
+      return named;
     }
 
     DebugLogger.log('default-model-fallback', scope: 'api/user-settings');
@@ -378,7 +384,7 @@ mixin _ModelsApi on _ApiServiceBase {
     );
     return response.data is Map
         ? WorkspaceModelSummary.fromJson(
-            Map<String, dynamic>.from(response.data as Map),
+            workspaceWritten(response.data as Map),
           )
         : null;
   }
@@ -392,7 +398,7 @@ mixin _ModelsApi on _ApiServiceBase {
     );
     return response.data is Map
         ? WorkspaceModelSummary.fromJson(
-            Map<String, dynamic>.from(response.data as Map),
+            workspaceWritten(response.data as Map),
           )
         : null;
   }
@@ -412,7 +418,9 @@ mixin _ModelsApi on _ApiServiceBase {
     );
     // Any other answer is a proxy's: what became of the change is not known.
     return WorkspaceModelSummary.fromJson(
-      _requireResponseMap(response.data, 'updateWorkspaceModelAccess'),
+      workspaceWritten(
+        _requireResponseMap(response.data, 'updateWorkspaceModelAccess'),
+      ),
     );
   }
 
@@ -434,16 +442,53 @@ mixin _ModelsApi on _ApiServiceBase {
   Future<List<WorkspaceModelDetail>> syncWorkspaceModels() async {
     final response = await _dio.post('/api/v1/models/sync');
     return workspaceJsonList(response.data)
+        .map(workspaceWritten)
         .map(WorkspaceModelSummary.fromJson)
         .toList(growable: false);
   }
 
-  /// Base models available to compose custom workspace models from. Open WebUI
+  /// Base models an admin composes custom workspace models from. Open WebUI
   /// serves these at `/api/v1/models/base` (the raw connections/pipelines,
-  /// distinct from the user-facing `/models/list`).
+  /// distinct from the user-facing `/models/list`), and refuses it with a 401
+  /// to everybody else: see [getUsableBaseModels].
   Future<List<WorkspaceModelSummary>> getWorkspaceBaseModels() async {
     final response = await _dio.get('/api/v1/models/base');
     return workspaceJsonList(response.data)
+        .map(WorkspaceModelSummary.fromJson)
+        .toList(growable: false);
+  }
+
+  /// Base models for an account that is no admin: of the models it may use,
+  /// those the model editor of Open WebUI's web page offers. The hidden ones
+  /// only with [includeHidden], the right `workspace.models_hidden`.
+  Future<List<WorkspaceModelSummary>> getUsableBaseModels({
+    required bool includeHidden,
+  }) async {
+    final response = await _dio.get('/api/models');
+    final rawModels = _rawModelList(response.data);
+    if (rawModels == null) {
+      throw const AnswerUnreadable('The answer holds no model list.');
+    }
+    bool offered(Map<String, dynamic> model) =>
+        !workspaceBool(model['preset']) &&
+        // Arena models until 0.13, routers since; an agent's machine.
+        !const {
+          'arena',
+          'router',
+          'machine',
+          'terminal',
+        }.contains(model['owned_by']) &&
+        // Of the user's own connections, which no shared model can use.
+        !workspaceBool(model['direct']) &&
+        model['owner_id'] == null &&
+        (includeHidden ||
+            !workspaceBool(
+              workspaceJsonMap(
+                workspaceJsonMap(model['info'])['meta'],
+              )['hidden'],
+            ));
+    return workspaceJsonList(rawModels)
+        .where(offered)
         .map(WorkspaceModelSummary.fromJson)
         .toList(growable: false);
   }
@@ -535,7 +580,7 @@ mixin _ModelsApi on _ApiServiceBase {
     );
     return response.data is Map
         ? WorkspaceModelSummary.fromJson(
-            Map<String, dynamic>.from(response.data as Map),
+            workspaceWritten(response.data as Map),
           )
         : null;
   }
@@ -547,4 +592,16 @@ mixin _ModelsApi on _ApiServiceBase {
     );
     return response.data == true;
   }
+}
+
+/// Which model is the account's default could not be read.
+final class DefaultModelUnread implements Exception {
+  const DefaultModelUnread({this.serverDefault});
+
+  /// What the server names, where only the account's own settings are unread: it
+  /// may have a default of its own, which comes first.
+  final String? serverDefault;
+
+  @override
+  String toString() => 'DefaultModelUnread';
 }

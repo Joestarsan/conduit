@@ -48,8 +48,7 @@ use super::pace::Pace;
 use crate::copy_turn::CopyTurn;
 use crate::l10n::ActiveL10n as _;
 use crate::stores::chat::{
-    AnswerGroup, ChatAction, ChatStore, CompareColumn, Role as MessageRole, RowItem, shows,
-    words_of,
+    AnswerGroup, ChatAction, ChatStore, CompareColumn, Role as MessageRole, RowItem, words_of,
 };
 use crate::stores::composer::ComposerStore;
 use crate::views::chat_pane::ChatPane;
@@ -143,6 +142,15 @@ impl RowSink {
         }
     }
 
+    /// Whether [`Self::send_alone`] sends now.
+    pub fn takes_words(&self, cx: &App) -> bool {
+        match self {
+            Self::Pane(p) => p.upgrade().is_some_and(|p| p.read(cx).takes_words(cx)),
+            Self::QuickAsk(q) => q.upgrade().is_some_and(|q| q.read(cx).takes_words(cx)),
+            Self::None => false,
+        }
+    }
+
     /// [`Self::send`], or nothing at all where it can't go out now. What it gives
     /// says whether the chat took it.
     pub fn send_alone(
@@ -224,10 +232,16 @@ impl RowHost {
 /// Per-row flags from the chat.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RowFlags {
-    /// Edit, regenerate and rate apply (a stored chat, nothing streaming).
+    /// Edit and rate apply (a stored chat, nothing streaming).
     pub can_branch: bool,
+    /// Regenerate applies (a temporary chat too, nothing streaming).
+    pub can_run_again: bool,
     /// Follow-ups are offered (never in a read-only chat).
     pub can_follow_up: bool,
+    /// A message waits in the chat's queue, or in its gateway's.
+    pub message_waits: bool,
+    /// The chat's own list of models isn't there yet, so no message can go.
+    pub awaits_models: bool,
     /// What the chat offers (fork, delete, merge, branch, ...).
     pub abilities: conduit_protocol::ChatAbilities,
     /// A merge runs in the chat.
@@ -359,28 +373,42 @@ pub fn whole_markdown(item: &RowItem) -> String {
     }
 }
 
+mod shown;
+use shown::{Offered, nothing_to_show, offered_by, offers_follow_ups};
+
 /// Whether an answer's text is one text, which Edit can rewrite: no tool
 /// calls, code runs or other sections between its words, which the web app
 /// edits block by block.
 pub fn answer_is_one_text(item: &RowItem) -> bool {
     let mut texts = 0;
-    item.blocks.iter().all(|b| match b.kind {
-        MessageBlockKind::Text => {
-            texts += 1;
-            texts <= 1
+    let mut in_text = false;
+    item.blocks.iter().all(|b| {
+        let goes_on = std::mem::take(&mut in_text);
+        match b.kind {
+            // A plugin's drawing has its source in the text around it.
+            MessageBlockKind::Text | MessageBlockKind::PluginDrawing => {
+                in_text = true;
+                texts += usize::from(!goes_on);
+                texts <= 1
+            }
+            // Around the words, not between them.
+            MessageBlockKind::Reasoning
+            | MessageBlockKind::Files
+            | MessageBlockKind::Status
+            | MessageBlockKind::Sources
+            | MessageBlockKind::FollowUps
+            | MessageBlockKind::HermesShown
+            | MessageBlockKind::Compaction => true,
+            _ => false,
         }
-        // Around the words, not between them.
-        MessageBlockKind::Reasoning
-        | MessageBlockKind::Files
-        | MessageBlockKind::Status
-        | MessageBlockKind::Sources
-        | MessageBlockKind::FollowUps
-        | MessageBlockKind::Compaction => true,
-        _ => false,
     })
 }
 
-fn small_action(
+/// How large a [`small_action`] is, each way.
+pub(super) const ACTION_SIZE: f32 = 28.;
+
+/// The quiet icon button that stands under a message.
+pub(super) fn small_action(
     id: String,
     ic: IconName,
     label: SharedString,
@@ -388,7 +416,7 @@ fn small_action(
     t: &ConduitTheme,
 ) -> IconButton {
     IconButton::new(ElementId::Name(id.into()), ic, label)
-        .size(28., 15.)
+        .size(ACTION_SIZE, 15.)
         .color(if active {
             t.roles.text
         } else {
@@ -807,13 +835,13 @@ pub struct AssistantRow {
     /// block's ordinal).
     pub(super) paces: HashMap<usize, Pace>,
     /// The suggestions drawn last frame, if they were showing.
-    follow_ups_shown: Option<Vec<String>>,
+    follow_ups_shown: Option<Offered>,
     /// The room its suggestions take under the answer as last laid out
     /// (none without them): what of the row is the answer itself.
     suggestions_height: Rc<std::cell::Cell<gpui_kit::Pixels>>,
     /// A regenerate on its way: the old answer's suggestions, fading where
     /// they stand, their room kept until the new answer starts.
-    stale_follow_ups: Option<Vec<String>>,
+    stale_follow_ups: Option<Offered>,
     /// The old answer crossfading into a regenerate's first words.
     leaving: Option<Leaving>,
     /// The whole row's focus scope (not a stop): which row Tab is in.
@@ -824,6 +852,8 @@ pub struct AssistantRow {
     column_of: Option<ColumnOf>,
     /// The width the columns last had (for side by side or tabs).
     compare_width: Rc<std::cell::Cell<Option<f32>>>,
+    /// What is ticked of the answers to what it asks.
+    chosen: answers::Ticked,
     /// The tab chosen, by answer id, while the columns are tabs.
     compare_tab: Option<String>,
     /// The one column shown while they are tabs (by its place); the others
@@ -922,7 +952,7 @@ struct Leaving {
     /// Its pages and MCP Apps, its own while it fades (the new answer's
     /// embeds may have the same keys).
     embeds: HashMap<String, Entity<super::embed::EmbedView>>,
-    follow_ups: Option<Vec<String>>,
+    follow_ups: Option<Offered>,
     start: Instant,
 }
 
@@ -953,6 +983,7 @@ impl AssistantRow {
             column_of: None,
             compare_width: Rc::default(),
             compare_tab: None,
+            chosen: answers::Ticked::default(),
             compare_shown: None,
             tab_off_current: false,
             embeds: HashMap::new(),
@@ -1002,25 +1033,32 @@ impl AssistantRow {
         // The answer's words as stored when the edit opened, or what was
         // typed since (also when this row was dropped and made again): never
         // the blocks' markdown, which is written for display.
-        let text = self
-            .host
-            .store
-            .upgrade()
-            .and_then(|s| s.read(cx).answer_draft().map(str::to_string))
-            .unwrap_or_default();
+        let kept = self.host.store.upgrade().map(|s| {
+            let s = s.read(cx);
+            (
+                s.answer_draft().map(str::to_string),
+                s.answer_caret().cloned(),
+            )
+        });
+        let (text, caret) = kept.unwrap_or_default();
         let editor = cx.new(|cx| {
             let mut s = TextareaState::new(window, cx).auto_grow(3, 20);
-            s.set_value(text, window, cx);
+            edit_caret::fill(&mut s, text.unwrap_or_default(), caret, window, cx);
             s
         });
-        editor.update(cx, |s, cx| s.focus(window, cx));
+        edit_caret::take_keyboard(&editor, window, cx);
         let store = self.host.store.clone();
-        self._answer_editor = Some(cx.subscribe(&editor, move |_, field, e: &InputEvent, cx| {
+        let typed = cx.subscribe(&editor, move |_, field, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 let text = field.read(cx).value().to_string();
                 let _ = store.update(cx, |s, cx| s.set_answer_draft(text, cx));
             }
-        }));
+        });
+        let moved = edit_caret::follow(&editor, cx, |row, caret, cx| {
+            let store = &row.host.store;
+            let _ = store.update(cx, |s, cx| s.set_answer_caret(caret, cx));
+        });
+        self._answer_editor = Some(Subscription::join(typed, moved));
         self.answer_editor = Some(editor);
     }
 
@@ -1058,8 +1096,9 @@ impl AssistantRow {
         let button = |id: &str, label: String, run: fn(&mut Self, &mut Context<Self>)| {
             let this = this.clone();
             Button::new(ElementId::Name(format!("{id}-{key}").into()), label).on_click(
-                std::rc::Rc::new(move |_, _, cx| {
+                std::rc::Rc::new(move |_, window, cx| {
                     let _ = this.update(cx, run);
+                    back_to_message_box(window, cx);
                 }),
             )
         };
@@ -1147,6 +1186,7 @@ impl AssistantRow {
             self.opening.clear();
             self.paces.clear();
         }
+        self.keep_released(&item, now);
         self.item = item;
         self.flags = flags;
         // An embed the answer no longer has (a new version, a replaced
@@ -1156,6 +1196,38 @@ impl AssistantRow {
         self.embeds.retain(|id, _| keep.contains(id));
         self.drawings.keep(&self.item, self.leaving.is_some());
         cx.notify();
+    }
+
+    /// `item` can cut the same words otherwise (one text where there were two around
+    /// a thought): as many of them as are out stay out, wherever they are now.
+    fn keep_released(&mut self, item: &RowItem, now: Instant) {
+        fn texts(item: &RowItem) -> impl Iterator<Item = &str> {
+            let texts = item
+                .blocks
+                .iter()
+                .filter(|b| b.kind == MessageBlockKind::Text);
+            texts.map(|b| b.markdown.as_deref().unwrap_or_default())
+        }
+        if self.paces.is_empty() || texts(&self.item).count() == texts(item).count() {
+            return;
+        }
+        // Each text is drawn anew: one that grew into another's place would be read
+        // off the main thread, and be short until then.
+        self.texts.clear();
+        let paces = std::mem::take(&mut self.paces);
+        let mut out: usize = (texts(&self.item).enumerate())
+            .map(|(n, md)| match paces.get(&n) {
+                Some(pace) => md.get(..pace.shown()).unwrap_or(md).chars().count(),
+                None => md.chars().count(),
+            })
+            .sum();
+        for (n, md) in texts(item).enumerate() {
+            let shown = md.char_indices().nth(out).map_or(md.len(), |(at, _)| at);
+            out -= md[..shown].chars().count();
+            if shown < md.len() || item.streaming {
+                self.paces.insert(n, Pace::shown_to(md, shown, now));
+            }
+        }
     }
 
     pub fn item(&self) -> &RowItem {
@@ -1282,22 +1354,24 @@ impl AssistantRow {
     /// The TextView state for `key`, made or updated with `markdown`.
     /// The view for rich content at `id` in the answer: kept while the
     /// row is, so an opened page stays open as the answer redraws.
-    pub(super) fn embed_view(
+    pub(in crate::views) fn embed_view(
         &mut self,
         id: &str,
         embed: &conduit_protocol::EmbedDto,
         tool: bool,
         cx: &mut Context<Self>,
     ) -> Entity<super::embed::EmbedView> {
-        if let Some(view) = self.embeds.get(id) {
+        if let Some(view) = self.embeds.get(id).cloned() {
             view.update(cx, |v, cx| v.set(embed, cx));
-            return view.clone();
+            self.lets_send(&view, cx);
+            return view;
         }
         let key = format!("{}-{id}", self.item.key);
         let store = self.host.store.clone();
         let embed = embed.clone();
         let view = cx.new(|cx| super::embed::EmbedView::new(key, embed, tool, store, cx));
         self.embeds.insert(id.to_string(), view.clone());
+        self.lets_send(&view, cx);
         view
     }
 
@@ -1507,7 +1581,7 @@ impl AssistantRow {
                     .text_size(px(m.body))
                     .line_height(relative(m.leading))
                     .text_color(r.text)
-                    .child(chat_text_of(&state, key.clone().into(), server))
+                    .child(chat_text_of(&state, key.clone().into(), server, &l10n))
             }))
             .into_any_element()
     }
@@ -2009,8 +2083,7 @@ impl AssistantRow {
                 Some(group) => Some(self.section_group(group, &run, window, cx)),
                 None => self.render_block(i, n, block, window, cx),
             };
-            let activity = is_activity(block.kind) && !super::visualization::row::drawn_in(block);
-            parts.extend(el.map(|el| (activity, el)));
+            parts.extend(el.map(|el| (draws_as_activity(block), el)));
         }
         let mut body: Vec<AnyElement> = group_activity(parts);
         // A comparison's columns are built once the row's own actions are,
@@ -2054,7 +2127,7 @@ impl AssistantRow {
             && !stale
             && self.leaving.is_none()
             && item.columns.len() < 2
-            && !self.draws_anything(&item)
+            && nothing_to_show(&item.blocks, |n| self.paces.get(&n).map(|p| p.shown()))
         {
             body.push(answer_lines::waiting(&mk, &t, &l10n, window, cx));
         }
@@ -2063,23 +2136,13 @@ impl AssistantRow {
         // (150 ms). A row drawn with them already there shows them at once.
         // For a regenerate they fade where they stand (120 ms), keeping
         // their room until the new answer starts.
-        let offered = self
-            .flags
-            .can_follow_up
-            .then(|| {
-                item.blocks
-                    .iter()
-                    .find(|b| b.kind == MessageBlockKind::FollowUps)
-                    .and_then(|b| b.follow_ups.clone())
-            })
-            .flatten()
-            .filter(|f| !f.is_empty());
+        let offered = offered_by(&item, &self.flags);
         // A just-finished answer's actions wait for its suggestions (briefly)
         // and for its text to be all out, and the two arrive together in one
         // 150 ms fade.
         let settled = motion::settled(self.finished, offered.is_some(), now)
             && (leaving || self.paces.is_empty());
-        let wanted = item.last_answer && !item.streaming && offered.is_some() && settled && !stale;
+        let wanted = offered.is_some() && offers_follow_ups(&item, settled && !stale);
         let actions_in = if leaving {
             0.
         } else {
@@ -2122,6 +2185,7 @@ impl AssistantRow {
         if !leaving {
             self.follow_ups_shown = follow_ups.clone().filter(|_| !stale && open > 0.5);
         }
+        let can_go = !self.flags.awaits_models;
         let sources = item.sources.clone();
         let pane_row = matches!(self.host.pane, RowSink::Pane(_));
         let offer = AnswerActions::of(&item, &self.flags, pane_row, &l10n);
@@ -2380,13 +2444,19 @@ impl AssistantRow {
             .map(|q| self.queued_banner(&key, &q, &t, cx));
         let ran_out =
             (item.question_ran_out && !stale).then(|| answer_lines::ran_out(&key, &t, &l10n));
-        let mut actions = if queued.is_some() { None } else { actions };
+        // Its buttons have their room while it is written: they come without moving it.
+        let written = item.last_answer && (item.streaming || item.turn_running);
+        let room = (written && !leaving && self.column_of.is_none() && waiting_slot.is_none())
+            .then(|| {
+                div()
+                    .mt(px(rhythm::ACTIONS_GAP - 10.))
+                    .h(px(rhythm::ACTIONS_HEIGHT))
+                    .into_any_element()
+            });
+        let actions = actions.map(IntoElement::into_any_element).or(room);
+        let mut actions = actions.filter(|_| queued.is_none());
         if let Some(layout) = compare_layout {
-            let in_column = if layout.0 {
-                None
-            } else {
-                actions.take().map(IntoElement::into_any_element)
-            };
+            let in_column = if layout.0 { None } else { actions.take() };
             let columns = self.columns(&item, layout, in_column, cx);
             body = vec![if dim < 1. {
                 div().opacity(dim).child(columns).into_any_element()
@@ -2409,11 +2479,23 @@ impl AssistantRow {
             .children(actions)
             .children(column_actions)
             .children(waiting_slot)
-            .when_some(follow_ups, |d, items| {
+            .when_some(follow_ups, |d, offered| {
+                let ring = offered.ring_room();
                 let list = div()
                     .relative()
                     .opacity(open)
-                    .child(follow_up_list(&key, &items, &host, &t, cx))
+                    .child(match &offered {
+                        Offered::Suggestions(items) => follow_up_list(&key, items, &host, &t, cx),
+                        Offered::Answers(question) if question.several => {
+                            let (ticks, row) = (self.ticks(question), cx.entity().downgrade());
+                            answers::several_answers(
+                                &key, question, &ticks, can_go, &host, &row, window, cx,
+                            )
+                        }
+                        Offered::Answers(question) => {
+                            answers::answer_buttons(&key, question, can_go, &host, cx)
+                        }
+                    })
                     .child(
                         gpui_kit::canvas(
                             move |b, _, _| measure.set(b.size.height + px(rhythm::BLOCK_GAP)),
@@ -2440,11 +2522,8 @@ impl AssistantRow {
                 } else {
                     open
                 };
-                d.child(Reveal::new(
-                    ElementId::Name(format!("follow-ups-reveal-{mk}").into()),
-                    height,
-                    list,
-                ))
+                let id = ElementId::Name(format!("follow-ups-reveal-{mk}").into());
+                d.child(Reveal::new(id, height, list).bleed(ring))
             })
             .into_any_element()
     }
@@ -2593,23 +2672,6 @@ impl AssistantRow {
             )
             .child(div().flex().flex_wrap().gap(px(6.)).children(buttons))
             .into_any_element()
-    }
-
-    /// Whether `item`'s body draws anything this frame: a text counts once
-    /// words of it are released ([`super::pace::Pace`]).
-    fn draws_anything(&self, item: &RowItem) -> bool {
-        let mut ordinal = 0;
-        item.blocks.iter().any(|b| {
-            if b.kind != MessageBlockKind::Text {
-                return shows(b);
-            }
-            let n = ordinal;
-            ordinal += 1;
-            let md = b.markdown.as_deref().unwrap_or_default();
-            let shown = self.paces.get(&n).map_or(md.len(), |p| p.shown());
-            md.get(..shown.min(md.len()))
-                .is_some_and(|s| !s.trim().is_empty())
-        })
     }
 
     /// The regenerate's old answer as it was last shown: drawn with its own
@@ -2842,13 +2904,14 @@ impl Render for AssistantRow {
                 cx.listener(|this, e: &gpui_kit::MouseDownEvent, window, cx| {
                     if this.selected_text(cx).is_some() {
                         let l10n = cx.l10n().clone();
-                        gpui_kit::component::native_menu::NativeMenu::new()
-                            .menu(
-                                l10n.ask_conduit_action(),
-                                Box::new(crate::actions::AskConduit),
-                            )
-                            .separator()
-                            .menu(l10n.copy(), Box::new(crate::actions::CopySelection))
+                        let mut menu = gpui_kit::component::native_menu::NativeMenu::new();
+                        // Not where no message box takes it, as in a chat only to read.
+                        let ask = crate::actions::AskConduit;
+                        if window.is_action_available(&ask, cx) {
+                            let label = l10n.ask_conduit_action();
+                            menu = menu.menu(label, Box::new(ask)).separator();
+                        }
+                        menu.menu(l10n.copy(), Box::new(crate::actions::CopySelection))
                             .show(e.position, window, cx);
                         cx.stop_propagation();
                     }
@@ -2866,6 +2929,7 @@ impl Render for AssistantRow {
             .children(summary)
             .child(
                 div()
+                    .on_children_prepainted(super::found::scroll_to_shown)
                     .debug_selector({
                         let key = key.clone();
                         move || format!("answer-text-{key}")
@@ -2882,6 +2946,7 @@ impl Render for AssistantRow {
 /// The key of an answer's open compaction summary among its disclosures.
 const COMPACTION_SUMMARY: &str = "compaction-summary";
 
+mod answers;
 mod follow_ups;
 use follow_ups::follow_up_list;
 
@@ -2957,9 +3022,9 @@ impl UserRow {
         match &self.markdown {
             Some((made_from, state)) if made_from == text => state.clone(),
             _ => {
-                let source = text.to_string();
-                let state = cx.new(|cx| TextViewState::markdown(&source, cx).selectable(true));
-                self.markdown = Some((source, state.clone()));
+                let drawn = super::typed_lines::typed_lines(text);
+                let state = cx.new(|cx| TextViewState::markdown(&drawn, cx).selectable(true));
+                self.markdown = Some((text.to_string(), state.clone()));
                 state
             }
         }
@@ -3029,14 +3094,7 @@ impl UserRow {
         if other {
             return;
         }
-        // An edit the chat kept (this row was made again, the chat was
-        // opened again, or its send was refused) comes back as it was.
-        let kept = self
-            .host
-            .store
-            .upgrade()
-            .and_then(|s| s.read(cx).kept_question_edit(&key).map(str::to_string));
-        let text = kept.unwrap_or_else(|| self.item.text.clone());
+        let (text, caret) = self.words_to_edit(&key, cx);
         let _ = self
             .host
             .store
@@ -3045,10 +3103,10 @@ impl UserRow {
             let mut s = TextareaState::new(window, cx)
                 .auto_grow(1, 12)
                 .submit_on_enter(true);
-            s.set_value(text, window, cx);
+            edit_caret::fill(&mut s, text, caret, window, cx);
             s
         });
-        editor.update(cx, |s, cx| s.focus(window, cx));
+        edit_caret::take_keyboard(&editor, window, cx);
         let sub = cx.subscribe_in(
             &editor,
             window,
@@ -3073,8 +3131,12 @@ impl UserRow {
                 }
             },
         );
+        let moved = edit_caret::follow(&editor, cx, |row, caret, cx| {
+            let (store, key) = (&row.host.store, &row.item.key);
+            let _ = store.update(cx, |s, cx| s.set_question_caret(key, caret, cx));
+        });
         self.editor = Some(editor);
-        self._editor = Some(sub);
+        self._editor = Some(Subscription::join(sub, moved));
         cx.notify();
     }
 
@@ -3118,6 +3180,11 @@ impl UserRow {
             .update(cx, |s, cx| s.edit(&key, text.trim().to_string(), cx));
         self.close_editor(cx);
     }
+}
+
+/// After a click on a button of an edit: the click gives the keyboard to the row, which stays.
+fn back_to_message_box(window: &mut Window, cx: &mut App) {
+    window.dispatch_action(Box::new(crate::actions::FocusComposer), cx);
 }
 
 impl Render for UserRow {
@@ -3184,10 +3251,11 @@ impl Render for UserRow {
             None => format!("{you}: {}", item.shown()),
         };
         let files = (!item.files.is_empty()).then(|| {
+            let chat = self.host.chat_id(cx);
             file_list(
                 &format!("user-{key}"),
                 &item.files,
-                self.host.server_id.as_deref(),
+                self.host.files_of(&chat),
                 &l10n,
                 &t,
                 window,
@@ -3260,8 +3328,9 @@ impl Render for UserRow {
                                 )
                                 .on_click(std::rc::Rc::new({
                                     let this = cx.entity().downgrade();
-                                    move |_, _, cx| {
+                                    move |_, window, cx| {
                                         let _ = this.update(cx, |row, cx| row.cancel(cx));
+                                        back_to_message_box(window, cx);
                                     }
                                 })),
                             )
@@ -3273,8 +3342,9 @@ impl Render for UserRow {
                                 .primary()
                                 .on_click(std::rc::Rc::new({
                                     let this = cx.entity().downgrade();
-                                    move |_, _, cx| {
+                                    move |_, window, cx| {
                                         let _ = this.update(cx, |row, cx| row.save(cx));
+                                        back_to_message_box(window, cx);
                                     }
                                 })),
                             ),
@@ -3383,7 +3453,7 @@ impl Render for UserRow {
             if interface.render_markdown_in_user_messages && self.find.is_empty() {
                 let state = self.markdown_state(&shown, cx);
                 let key = SharedString::from(format!("user-{key}"));
-                super::markdown::chat_question_text(&state, key, bubbles).into_any_element()
+                super::markdown::chat_question_text(&state, key, bubbles, &l10n).into_any_element()
             } else {
                 gpui_kit::StyledText::new(SharedString::from(shown.clone()))
                     .with_highlights(self.find.iter().map(|(range, fill)| {
@@ -3564,6 +3634,12 @@ fn is_activity(kind: MessageBlockKind) -> bool {
             | MessageBlockKind::CodeExecution
             | MessageBlockKind::Details
     )
+}
+
+/// Whether `block` stands among the activity lines: one that draws a
+/// visualization doesn't.
+fn draws_as_activity(block: &conduit_protocol::MessageBlockDto) -> bool {
+    is_activity(block.kind) && !super::visualization::row::drawn_in(block)
 }
 
 /// The runs of `flags` (start, end, value): consecutive equal flags.
@@ -3803,23 +3879,24 @@ mod activity_tests {
             ..empty_block(MessageBlockKind::Text)
         };
         let flags = RowFlags {
-            can_branch: true,
             can_follow_up: true,
             abilities: conduit_protocol::ChatAbilities {
                 branch: true,
                 ..Default::default()
             },
             notes: true,
-            ..Default::default()
+            ..RowFlags::own_chat()
         };
         let plain = answer(vec![text("Fire it at cone 6.")], "Fire it at cone 6.");
         let offered = AnswerActions::of(&plain, &flags, true, &l10n).available;
         assert!(offered.contains(&A::EditAnswer) && offered.contains(&A::SaveAsNote));
-        // Its sources and suggestions come after its words, not between.
+        // Its sources and suggestions, and what Hermes wanted to show, come after
+        // its words, not between.
         let cited = answer(
             vec![
                 text("Fire it at cone 6."),
                 empty_block(MessageBlockKind::Sources),
+                empty_block(MessageBlockKind::HermesShown),
                 empty_block(MessageBlockKind::FollowUps),
             ],
             "Fire it at cone 6.",
@@ -3828,7 +3905,7 @@ mod activity_tests {
             AnswerActions::of(&cited, &flags, true, &l10n)
                 .available
                 .contains(&A::EditAnswer),
-            "sources or suggestions hid Edit"
+            "what stands under the words hid Edit"
         );
         // Words around a tool call are edited block by block on the web.
         let split = answer(
@@ -3867,13 +3944,12 @@ mod activity_tests {
             ..empty_block(MessageBlockKind::Text)
         };
         let flags = RowFlags {
-            can_branch: true,
             abilities: conduit_protocol::ChatAbilities {
                 branch: true,
                 continue_response: true,
                 ..Default::default()
             },
-            ..Default::default()
+            ..RowFlags::own_chat()
         };
         let offers = |item: &RowItem, flags: &RowFlags| {
             AnswerActions::of(item, flags, true, &l10n)
@@ -3997,14 +4073,13 @@ mod activity_tests {
         }
         // The same columns in the account's own chat do offer them.
         let mine = RowFlags {
-            can_branch: true,
             abilities: conduit_protocol::ChatAbilities {
                 branch: true,
                 rate: true,
                 stop_answer: true,
                 ..Default::default()
             },
-            ..Default::default()
+            ..RowFlags::own_chat()
         };
         let other = ColumnOf {
             current: false,
@@ -4048,13 +4123,12 @@ mod activity_tests {
         use MessageAction as A;
         let l10n = crate::l10n::L10n::new("en");
         let flags = RowFlags {
-            can_branch: true,
             can_follow_up: true,
             abilities: conduit_protocol::ChatAbilities {
                 rate: true,
                 ..Default::default()
             },
-            ..Default::default()
+            ..RowFlags::own_chat()
         };
         let error = conduit_protocol::MessageBlockDto {
             error: Some("The tide service did not answer in time.".into()),
@@ -4151,7 +4225,6 @@ mod activity_tests {
         item.columns = vec![Default::default(), Default::default()];
         item.mergeable = vec!["a".into(), "b".into()];
         let flags = RowFlags {
-            can_branch: true,
             can_follow_up: true,
             abilities: conduit_protocol::ChatAbilities {
                 fork: true,
@@ -4159,7 +4232,7 @@ mod activity_tests {
                 delete_messages: true,
                 ..Default::default()
             },
-            ..Default::default()
+            ..RowFlags::own_chat()
         };
         let all = vec![
             A::Copy,
@@ -4204,46 +4277,20 @@ mod activity_tests {
     }
 }
 
-/// The transcript's vertical rhythm, as Messages and the chat apps group a
-/// turn: a question sits close over its answer, and turns stand a constant
-/// [`TURN_GAP`](rhythm::TURN_GAP) apart, whether or not an answer's action
-/// row is showing (its room is kept, inside that gap).
-pub mod rhythm {
-    /// From a question's bubble to its answer's first line (the answer has
-    /// no header over it in a one-model chat; `v3-chat-light` sets it 14).
-    pub const QUESTION_TO_ANSWER: f32 = 14.;
-    /// From the end of an answer's text (or of a list under its actions) to
-    /// the next question.
-    pub const TURN_GAP: f32 = 40.;
-    /// Between an answer's blocks (text, images, files).
-    pub const BLOCK_GAP: f32 = 10.;
-    /// Between a run of activity lines and the text before or after it
-    /// (the first heading).
-    pub const ACTIVITY_RUN: f32 = 12.;
-    /// From an answer's last block to its action row.
-    pub const ACTIONS_GAP: f32 = 2.;
-    /// The action row's height (its 28 pt buttons).
-    pub const ACTIONS_HEIGHT: f32 = 28.;
-    /// A question row's room above its bubble: what is left of the turn
-    /// gap under the answer before it.
-    pub const QUESTION_TOP: f32 = TURN_GAP - ACTIONS_GAP - ACTIONS_HEIGHT;
-    pub const QUESTION_BOTTOM: f32 = 12.;
-    pub const ANSWER_TOP: f32 = QUESTION_TO_ANSWER - QUESTION_BOTTOM;
-    /// Under a list that follows the action row (sources), so the next
-    /// question still sits a turn gap from its last line (whose row keeps
-    /// ~6 pt of its own under the text).
-    pub const AFTER_LIST: f32 = TURN_GAP - QUESTION_TOP - 6.;
-}
-
 pub mod again;
+mod edit_caret;
 mod hover;
+pub(super) mod parts;
 pub mod queued;
+pub mod rhythm;
 mod row_view;
 
 #[cfg(test)]
 mod embed_tests;
 #[cfg(test)]
 mod switched_off_tests;
+#[cfg(test)]
+mod typed_lines_tests;
 
 /// The core's shared cases for what may be done to a chat's messages
 /// (`transcript/message_gates.json`, the core's `chatMessagesEditable` and

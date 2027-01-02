@@ -44,6 +44,11 @@ abstract class ModelSummary with _$ModelSummary {
     /// Direct connection the server keeps, though that has a [connection].
     @Default(false) bool fromDevice,
 
+    /// It is not the account's own, but of another service: a Direct connection,
+    /// also one kept in the account, Apple's model, or Hermes's. Picked last in some
+    /// chat, it is no choice for a new one in an account's folder.
+    @Default(false) bool otherService,
+
     /// Absent for Ollama Cloud, server-relayed and non-Ollama models.
     OllamaModelRef? ollama,
 
@@ -87,6 +92,15 @@ abstract class ModelList with _$ModelList {
     /// discovering at send time.
     String? selectedId,
 
+    /// What [selectedId] is called in this chat, where [models] names another:
+    /// the chat is on a saved Hermes connection that is not the one in use,
+    /// whose agent has the same id. A message there asks whether to switch.
+    String? selectedName,
+
+    /// The account's own models couldn't be read, and no other service offers
+    /// one: trying again may help, choosing can't.
+    @Default(false) bool accountUnread,
+
     /// The picker's first list, as mobile's: the pinned models, or with
     /// none pinned the first few, the default and the selected one.
     @Default(<String>[]) List<String> featuredIds,
@@ -100,6 +114,11 @@ abstract class ModelList with _$ModelList {
 
     /// The account's default model (Settings › Personalization).
     String? defaultId,
+
+    /// The service of the Default Model in Settings has yet to say what it
+    /// offers: that [models] lacks the model doesn't mean it is gone.
+    /// `models.changed` comes as that ends.
+    @Default(false) bool defaultUnread,
 
     /// The selected terminal's coding agents, listed after the account's
     /// models under "Coding Agents" (core's `terminalAgentModelsProvider`):
@@ -208,14 +227,23 @@ abstract class ModelSection with _$ModelSection {
       _$ModelSectionFromJson(json);
 }
 
-/// Params for `models.refresh`, for a picker that opens and for Sync Now. Its
-/// answer waits for no list: `models.changed` tells what the reading brought.
+/// Params for `models.refresh`, for a picker that opens, for Sync Now, for New Chat and
+/// for a message without a model. `models.changed` tells what the reading brought.
 @freezed
 abstract class RefreshModels with _$RefreshModels {
   const factory RefreshModels({
     /// The person asked for it (Sync Now): read now, not only once the list is
     /// a minute old, as for a picker that opens.
     @Default(false) bool asked,
+
+    /// Answered once the lists are read and the default is worked out, or can't
+    /// be, five seconds later at most; otherwise at once.
+    @Default(false) bool wait,
+
+    /// A new chat starts: only the account's server is asked, and only for its default
+    /// model. Nothing is, where a Default Model is set. Answered at once, also with
+    /// [wait].
+    @Default(false) bool newChat,
   }) = _RefreshModels;
 
   factory RefreshModels.fromJson(Map<String, dynamic> json) =>

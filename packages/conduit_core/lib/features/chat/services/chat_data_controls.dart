@@ -2,10 +2,14 @@ import 'dart:async';
 import 'dart:convert' show jsonDecode;
 import 'dart:typed_data';
 
+import 'package:conduit_core/database/daos/server_prints.dart';
+import 'package:conduit_core/sync/chat_merger.dart' show MergeOutcome;
+import 'package:conduit_core/utils/looped_chats.dart';
 import 'package:dio/dio.dart' show CancelToken, DioException;
 import 'package:meta/meta.dart';
 
-import 'package:conduit_markdown/conduit_markdown.dart' show withoutThinking;
+import 'package:conduit_markdown/conduit_markdown.dart'
+    show withoutPluginDrawings, withoutThinking;
 
 import 'package:conduit_core/database/mappers/device_text.dart';
 import 'package:conduit_core/database/app_database.dart';
@@ -24,7 +28,7 @@ import 'package:conduit_core/auth/api_auth_interceptor.dart';
 import 'package:conduit_core/services/conversation_parsing.dart';
 import 'package:conduit_core/sync/chat_locks.dart';
 import 'package:conduit_core/sync/pull_sync.dart'
-    show ChatRowsParseOffload, parseChatRowsWorker;
+    show PulledChatParseOffload, parsePulledChatWorker;
 import 'package:conduit_core/utils/debug_logger.dart';
 
 /// Why a data-controls operation did not happen, or did not finish.
@@ -231,7 +235,7 @@ final class ChatDataControlsService {
 
   /// Decodes a large JSON document off the UI isolate. Null decodes inline.
   final ChatBackupDecoder? decodeOffload;
-  final ChatRowsParseOffload? rowsParseOffload;
+  final PulledChatParseOffload? rowsParseOffload;
   final ChatBranchGraphOffload? graphOffload;
   final ConversationParseOffload? conversationOffload;
 
@@ -357,7 +361,7 @@ final class ChatDataControlsService {
     }
     return ChatExport(
       envelope:
-          withoutDeviceText(_asUpstreamEnvelope(envelope))!
+          withoutDeviceOwn(_asUpstreamEnvelope(envelope))!
               as Map<String, dynamic>,
       hasUnsyncedChanges: unsynced,
       fromServer: false,
@@ -380,7 +384,7 @@ final class ChatDataControlsService {
     _requireOwner();
     if (!_isChatEnvelope(server) || server!['id'] != chatId) return null;
     return ChatExport(
-      envelope: server,
+      envelope: chatResponsePutBack(server),
       hasUnsyncedChanges: false,
       fromServer: true,
     );
@@ -408,8 +412,11 @@ final class ChatDataControlsService {
             'user' => message.copyWith(
               content: shownQuestionText(message.content),
             ),
-            'assistant' when !thinking => message.copyWith(
-              content: withoutThinking(message.content),
+            'assistant' => message.copyWith(
+              content: switch (withoutPluginDrawings(message.content)) {
+                final words when thinking => words,
+                final words => withoutThinking(words),
+              },
             ),
             _ => message,
           },
@@ -517,9 +524,9 @@ final class ChatDataControlsService {
       _ => 0,
     };
     final offload = rowsParseOffload;
-    final rows = offload != null && messages > kLocalConversationWorkerThreshold
+    final (:rows, :prints) = offload != null && messages > kLocalConversationWorkerThreshold
         ? await offload(envelope)
-        : parseChatRowsWorker(envelope);
+        : parsePulledChatWorker(envelope);
     _requireOwner();
 
     final rawMeta = envelope['meta'];
@@ -534,13 +541,23 @@ final class ChatDataControlsService {
     return locks.runExclusive(id, () async {
       _requireOwner();
       if (locks.generation != readGeneration) return false;
-      final write = await database.chatsDao.mergeServerChat(
-        server: rows,
-        readAt: readAt,
-        shareId: shareId is String ? shareId : null,
-        userId: envelope['user_id']?.toString(),
-        meta: meta,
-      );
+      final write = await database.transaction(() async {
+        final write = await database.chatsDao.mergeServerChat(
+          server: rows,
+          readAt: readAt,
+          shareId: shareId is String ? shareId : null,
+          userId: envelope['user_id']?.toString(),
+          meta: meta,
+        );
+        if (write.stored) {
+          await database.messagesDao.notePulledCopy(
+            id,
+            prints,
+            rowsKept: write.outcome == MergeOutcome.noRemoteChange,
+          );
+        }
+        return write;
+      });
       return !write.deletedHere;
     });
   }

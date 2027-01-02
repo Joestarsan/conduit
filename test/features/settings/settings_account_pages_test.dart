@@ -1,8 +1,11 @@
 import 'package:dio/dio.dart' show RequestOptions, Response;
 import 'package:checks/checks.dart';
+import 'package:conduit/core/services/native_settings_readers.dart';
 import 'package:conduit/core/services/native_sheet_bridge.dart';
 import 'package:conduit/core/services/native_sheet_hydration_service.dart';
 import 'package:conduit/core/utils/native_sheet_utils.dart';
+import 'package:conduit/features/hermes/widgets/hermes_connection_switcher.dart';
+import 'package:conduit/features/settings/pages/hermes_page_ids.dart';
 import 'package:conduit/features/settings/pages/server_address_settings_pages.dart'
     show serverAddressesPageId;
 import 'package:conduit/features/settings/settings_controller.dart';
@@ -16,6 +19,8 @@ import 'package:conduit/shared/services/app_package_info.dart';
 import 'package:conduit/shared/services/navigation_service.dart';
 import 'package:conduit/features/chat/services/file_attachment_service.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
+import 'package:conduit_core/features/hermes/models/hermes_config.dart';
+import 'package:conduit_core/features/hermes/models/hermes_connection_profile.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_providers.dart';
 import 'package:conduit_core/features/settings_pages/settings_pages.dart'
     as core;
@@ -60,6 +65,7 @@ import 'package:flutter/foundation.dart' show LicenseRegistry;
 
 import '../../support/native_database.dart';
 
+part 'settings_hermes_account_cases.dart';
 part 'settings_profile_editors_cases.dart';
 
 final AppLocalizations _l10n = lookupAppLocalizations(const Locale('en'));
@@ -116,6 +122,7 @@ final class _Profile extends AccountProfile {
   AccountMetadata? fresh;
   final List<({String password, String newPassword})> passwordChanges = [];
   final List<String> savedNames = [];
+  final List<AccountProfileChange> sent = [];
 
   /// Holds a password change back until completed, when set.
   Completer<void>? passwordGate;
@@ -123,14 +130,27 @@ final class _Profile extends AccountProfile {
   /// What a password change is refused with, when set.
   Object? passwordRefusal;
 
+  /// Holds a refresh back until completed, when set.
+  Completer<void>? readGate;
+
   /// Holds a profile save back until completed, when set.
   Completer<void>? saveGate;
+
+  @override
+  AccountProfileChange? refused;
+
+  @override
+  void letGo(AccountProfileChange change) {
+    final left = refused?.typedWithout(change);
+    refused = left?.isEmpty ?? true ? null : left;
+  }
 
   @override
   Future<AccountMetadata?> build() async => cached;
 
   @override
   Future<void> refresh() async {
+    await readGate?.future;
     final fresh = this.fresh;
     state = fresh == null
         ? AsyncError(StateError('offline'), StackTrace.empty)
@@ -159,11 +179,16 @@ final class _Profile extends AccountProfile {
 
   @override
   Future<AccountMetadata> edit(AccountProfileChange change) async {
+    sent.add(change);
     final name = change.name ?? cached?.name ?? '';
     savedNames.add(name);
     _onTheirWay.add(change);
+    refused = null;
     try {
       await saveGate?.future;
+    } catch (_) {
+      refused = change;
+      rethrow;
     } finally {
       _onTheirWay.remove(change);
     }
@@ -569,6 +594,8 @@ void main() {
       check(rig.page(server)!.title).equals('Read');
     });
   });
+
+  _hermesAccountCases();
 
   group("after the device's language changes", () {
     final german = lookupAppLocalizations(const Locale('de'));

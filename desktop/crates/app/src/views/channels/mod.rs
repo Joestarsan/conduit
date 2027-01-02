@@ -22,10 +22,14 @@
 
 pub mod apps;
 pub mod form;
+mod kept_boxes;
 pub mod link;
 pub mod members;
 pub mod model;
+mod reply_bar;
 pub mod timeline;
+mod typing;
+pub mod unsent;
 pub mod words;
 
 use std::rc::Rc;
@@ -49,8 +53,9 @@ use gpui_kit::{
 };
 
 use crate::l10n::{ActiveL10n as _, L10n};
-use crate::shell::sheet::{SheetSpec, present_sheet};
+use crate::shell::sheet::SheetSpec;
 use crate::stores::Stores;
+use crate::stores::channel::sending::Written;
 use crate::stores::channel::{
     CHANNEL_EVENTS, ChannelStore, ChannelStoreEvent, Failure, Subscribe, scope,
 };
@@ -107,6 +112,9 @@ pub enum MessageCommand {
     Edit,
     Copy,
     Delete,
+    /// On a message that wasn't sent: once more, or not at all.
+    Retry,
+    LetGo,
 }
 
 /// A message menu's item.
@@ -115,6 +123,8 @@ pub enum MessageCommand {
 pub struct MessageMenu {
     pub message_id: String,
     pub command: MessageCommand,
+    /// It opened in the thread.
+    pub in_thread: bool,
     /// Where the menu opened, for the reaction picker.
     pub position: Point<Pixels>,
 }
@@ -186,11 +196,11 @@ impl ChannelPane {
             let (store, pane) = (store.clone(), pane.clone());
             cx.new(|cx| ChannelTimeline::new(store, pane, Source::Channel, cx))
         };
-        words.update(cx, |w, cx| {
+        let unsent = words.update(cx, |w, cx| {
             w.refresh(&stores, cx);
-            w.shown = Some(store.downgrade());
+            w.shows(&store, window, cx);
+            w.take_unsent()
         });
-        let reply_choices = words.read(cx).reply_choices;
         let (composer_store, thread_store, composer, thread_composer, edit, replying_to) = {
             let w = words.read(cx);
             (
@@ -203,12 +213,13 @@ impl ChannelPane {
             )
         };
         store.update(cx, |s, cx| {
+            s.take_back(unsent, cx);
             s.reply_to(replying_to, cx);
-            s.reply_choices = reply_choices;
-            if let Some((id, text)) = edit {
-                s.start_editing(Some(id), cx);
+            if let Some((id, in_thread, text)) = edit {
+                s.start_editing(Some(id), in_thread, cx);
                 s.edit_draft = text;
             }
+            s.put_back_edits(words.read(cx).waiting_edits.clone(), cx);
         });
         let mut subscriptions = vec![
             cx.subscribe(&store, |this, _, e: &ChannelStoreEvent, cx| {
@@ -251,18 +262,23 @@ impl ChannelPane {
                 }
             }),
         ];
-        for c in [&composer, &thread_composer] {
+        for (c, in_channel) in [(&composer, true), (&thread_composer, false)] {
             let input = c.read(cx).input.clone();
-            subscriptions.push(cx.subscribe(&input, |this, input, e: &InputEvent, cx| {
-                if let InputEvent::Change = e {
-                    let has_text = !input.read(cx).value().trim().is_empty();
-                    this.store.update(cx, |s, cx| s.typed(has_text, cx));
-                    // The box of a read-only channel goes with its words.
-                    if this.summary(cx).is_some_and(|c| !c.can_post) {
-                        cx.notify();
+            subscriptions.push(
+                cx.subscribe(&input, move |this, input, e: &InputEvent, cx| {
+                    if let InputEvent::Change = e {
+                        let has_text = !input.read(cx).value().trim().is_empty();
+                        // Who types in a thread doesn't type in the channel.
+                        if in_channel {
+                            this.store.update(cx, |s, cx| s.typed(has_text, cx));
+                        }
+                        // The box of a read-only channel goes with its words.
+                        if this.summary(cx).is_some_and(|c| !c.can_post) {
+                            cx.notify();
+                        }
                     }
-                }
-            }));
+                }),
+            );
         }
         let mut this = Self {
             stores,
@@ -290,17 +306,17 @@ impl ChannelPane {
     /// The pane goes (another item, another account): the window stops
     /// listening, and the channel is no longer in front.
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.words.update(cx, |w, cx| w.goes(cx));
         let store = self.store.read(cx);
-        let edit = store
-            .editing
-            .clone()
-            .map(|id| (id, store.edit_draft.clone()));
-        let (replying_to, choices) = (store.replying_to.clone(), store.reply_choices);
-        self.words.update(cx, |w, _| {
+        let (edit, waiting) = (store.typed_edit(), store.waiting_edits());
+        let replying_to = store.replying_to.clone();
+        let unsent = self.store.update(cx, |s, cx| s.close(cx));
+        self.words.update(cx, |w, cx| {
             (w.edit, w.replying_to, w.shown) = (edit, replying_to, None);
-            w.reply_choices = choices;
+            w.waiting_edits = waiting;
+            w.not_sent(unsent, cx);
+            w.keep_all(cx);
         });
-        self.store.update(cx, |s, cx| s.close(cx));
         self.leave_front(cx);
     }
 
@@ -396,9 +412,11 @@ impl ChannelPane {
             ChannelStoreEvent::Posted => {
                 self.timeline.update(cx, |t, cx| t.jump_to_latest(cx));
             }
+            ChannelStoreEvent::SentAlone => {
+                self.toast(NoticeLevel::Info, l.reply_sent_alone(), cx);
+            }
             ChannelStoreEvent::Failed(failure) => {
                 let text = match failure {
-                    Failure::Send => l.desktop_channel_send_failed(),
                     Failure::Edit => l.desktop_channel_edit_failed(),
                     Failure::Delete => l.desktop_channel_delete_failed(),
                     Failure::React => l.desktop_channel_react_failed(),
@@ -509,8 +527,6 @@ impl ChannelPane {
                 })
             })
             .collect();
-        // Given back with the text if the post fails.
-        let used = composer_store.read(cx).one_shot();
         composer_store.update(cx, |c, cx| c.clear_message(cx));
         let parent = if thread {
             self.store
@@ -521,40 +537,18 @@ impl ChannelPane {
         } else {
             None
         };
-        let (text, mentions) = (text.clone(), mentions.clone());
-        let used = used.with_mentions(mentions.clone());
-        // A thread's post answers its thread.
-        let answers = self.store.read(cx).replying_to.clone();
-        let answers = answers.filter(|_| !thread);
-        let choices = self.store.read(cx).reply_choices;
-        let posted = self.store.update(cx, |s, cx| {
-            s.post(text.clone(), mentions, files, parent.clone(), cx)
-        });
-        self.words.update(cx, |w, _| w.posts());
-        // Both stay until it is known, though the pane may go.
-        let (words, store) = (self.words.clone(), self.store.clone());
-        let toasts = self.stores.toasts.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let failed = posted.await == Ok(false);
-            drop(store);
-            let _ = cx.update(|window, cx| {
-                words.update(cx, |w, cx| {
-                    w.posted();
-                    if failed {
-                        w.post_failed(parent, text, used, window, cx);
-                    }
-                });
-                if !failed || this.upgrade().is_some() {
-                    return;
-                }
-                if let Some(id) = answers {
-                    words.update(cx, |w, cx| w.answer_again(id, choices, cx));
-                }
-                let why = cx.l10n().desktop_channel_send_failed();
-                toasts.update(cx, |t, cx| t.show(NoticeLevel::Error, why, cx));
-            });
-        })
-        .detach();
+        if text.trim().is_empty() && files.is_empty() {
+            return;
+        }
+        let written = Written {
+            text: text.clone(),
+            mentions: mentions.clone(),
+            files,
+            parent_id: parent,
+        };
+        let me = self.my_name(cx);
+        let answer = self.store.update(cx, |s, cx| s.post(written, me, cx));
+        self.follow_post(answer, cx);
     }
 
     /// Reply: the composer answers this message.
@@ -593,6 +587,7 @@ impl ChannelPane {
             return;
         };
         let details = store.details.clone();
+        let sending = store.sending(&message_id).map(|s| s.failed);
         let _ = store;
         let l = cx.l10n().clone();
         let can_post = details.as_ref().is_none_or(|d| d.channel.can_post);
@@ -601,10 +596,15 @@ impl ChannelPane {
             Box::new(MessageMenu {
                 message_id: message_id.clone(),
                 command,
+                in_thread,
                 position,
             })
         };
         let mut menu = NativeMenu::new();
+        if let Some(failed) = sending {
+            unsent::menu(menu, failed, item, &l).show(position, window, cx);
+            return;
+        }
         if can_post {
             menu = menu.menu(
                 l.desktop_channel_add_reaction_menu(),
@@ -643,6 +643,8 @@ impl ChannelPane {
         let id = menu.message_id.clone();
         match &menu.command {
             MessageCommand::AddReaction => self.show_reaction_picker(id, menu.position, window, cx),
+            MessageCommand::Retry => self.send_again(&id, cx),
+            MessageCommand::LetGo => self.store.update(cx, |s, cx| s.drop_unsent(&id, cx)),
             MessageCommand::Reply => self.reply_to(id, window, cx),
             MessageCommand::Thread => self.open_thread(id, window, cx),
             MessageCommand::Pin(pinned) => {
@@ -650,7 +652,7 @@ impl ChannelPane {
                 self.store.update(cx, |s, cx| s.set_pinned(&id, pinned, cx));
             }
             MessageCommand::Edit => {
-                self.store.update(cx, |s, cx| s.start_editing(Some(id), cx));
+                (self.store).update(cx, |s, cx| s.start_editing(Some(id), menu.in_thread, cx));
             }
             MessageCommand::Copy => {
                 let text = self
@@ -682,13 +684,10 @@ impl ChannelPane {
             l.cancel(),
         )
         .destructive();
-        let answer = present_sheet(window, spec, cx);
+        let answer = crate::views::sheet::ask_for_account(&self.stores, window, spec, cx);
         let store = self.store.downgrade();
-        let stores = self.stores.clone();
-        let asked = active_account(&stores, cx);
         cx.spawn(async move |_, cx| {
-            // Not once another account is in use: the message is this one's.
-            if answer.await && cx.update(|cx| active_account(&stores, cx)) == asked {
+            if answer.await {
                 let _ = store.update(cx, |s, cx| s.delete(&message_id, cx));
             }
         })
@@ -840,71 +839,6 @@ impl ChannelPane {
     }
 
     // ── Drawing ─────────────────────────────────────────────────────────
-
-    fn typing_line(&self, l: &L10n, t: &ConduitTheme, cx: &App) -> Option<AnyElement> {
-        let text = model::typing_text(&self.store.read(cx).typing, l)?;
-        Some(
-            div()
-                .id("channel-typing")
-                .role(Role::Status)
-                .aria_label(SharedString::from(text.clone()))
-                .px(px(4.))
-                .pb(px(4.))
-                .text_size(px(t.metrics.caption))
-                .italic()
-                .text_color(t.roles.text_subtle)
-                .child(SharedString::from(text))
-                .into_any_element(),
-        )
-    }
-
-    fn reply_bar(&self, l: &L10n, t: &ConduitTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let store = self.store.read(cx);
-        let id = store.replying_to.clone()?;
-        let name = store
-            .message(&id)
-            .map(|m| timeline::sender_name(m, l))
-            .unwrap_or_else(|| l.channel_unknown_member());
-        let r = t.roles;
-        let store = self.store.downgrade();
-        Some(
-            div()
-                .id("channel-replying")
-                .role(Role::Status)
-                .aria_label(SharedString::from(l.replying_to_user(&name)))
-                .mx(px(4.))
-                .mb(px(6.))
-                .px(px(10.))
-                .h(px(30.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .rounded(t.control_radius())
-                .bg(with_alpha(r.text, 0.05))
-                .child(icon(IconName::Reply, 14., r.text_subtle))
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .text_size(px(t.metrics.small))
-                        .text_color(r.text_subtle)
-                        .child(SharedString::from(l.replying_to_user(&name))),
-                )
-                .child(
-                    IconButton::new(
-                        "channel-reply-cancel",
-                        IconName::X,
-                        l.desktop_channel_cancel_reply(),
-                    )
-                    .size(22., 12.)
-                    .round()
-                    .on_click(Rc::new(move |_, _, cx| {
-                        let _ = store.update(cx, |s, cx| s.reply_to(None, cx));
-                    })),
-                )
-                .into_any_element(),
-        )
-    }
 
     /// The message box. Where the account may not post, "Read-only" in its
     /// place, and over a box that still holds words: the server may have
@@ -1101,9 +1035,8 @@ impl Render for ChannelPane {
                 .into_any_element();
         }
         let can_post = self.summary(cx).is_none_or(|c| c.can_post);
-        let mut extras = vec![];
-        extras.extend(self.typing_line(&l, &t, cx));
-        extras.extend(self.reply_bar(&l, &t, cx));
+        let extras = self.reply_bar(&l, &t, cx).into_iter().collect();
+        let typing = self.typing_line(&l, &t, cx);
         let main = div()
             .flex_1()
             .min_w_0()
@@ -1111,7 +1044,11 @@ impl Render for ChannelPane {
             .flex()
             .flex_col()
             .child(self.timeline.clone())
-            .child(self.composer_dock(&self.composer, extras, can_post, cx));
+            .child(
+                (div().relative().flex_none().w_full())
+                    .child(self.composer_dock(&self.composer, extras, can_post, cx))
+                    .children(typing),
+            );
         let thread = self
             .thread
             .clone()
@@ -1298,49 +1235,52 @@ pub fn run_channel_command(
                 )
                 .destructive()
             };
-            let answer = present_sheet(window, spec, cx);
+            let answer = crate::views::sheet::ask_for_account(stores, window, spec, cx);
             let stores = stores.clone();
-            let asked = active_account(&stores, cx);
+            let asked = stores.accounts.read(cx).scope_key();
+            let account = stores.accounts.read(cx).active_in_session();
             cx.spawn(async move |cx| {
-                // Answered once another account is in use (Settings has its
-                // own window): the question was about this one's channel.
-                if !answer.await || cx.update(|cx| active_account(&stores, cx)) != asked {
+                if !answer.await {
                     return;
                 }
-                let result = if leave {
-                    rpc.call::<methods::ChannelsLeave>(&ChannelRef { id: id.clone() })
-                        .await
-                } else {
-                    rpc.call::<methods::ChannelsDelete>(&ChannelRef { id: id.clone() })
-                        .await
-                };
-                cx.update(|cx| match result {
-                    Ok(_) => {
-                        stores
-                            .areas
-                            .update(cx, |a, cx| a.refresh(Area::Channels, cx));
-                        // Its pane closes: a new chat takes its place, as
-                        // when the open chat is deleted.
-                        let shown = stores.navigation.read(cx).selected_item()
-                            == Some(&AreaItem::Channel(id.clone()));
-                        if shown {
-                            stores.navigation.update(cx, |n, cx| n.new_chat(false, cx));
-                        }
+                // The daemon takes it off the list at once, and puts it back when the
+                // server refuses. Its pane closes with it: a new chat takes its
+                // place, as when the open chat is deleted.
+                cx.update(|cx| {
+                    let shown = stores.navigation.read(cx).selected_item()
+                        == Some(&AreaItem::Channel(id.clone()));
+                    if shown {
+                        stores.navigation.update(cx, |n, cx| n.new_chat(false, cx));
                     }
-                    Err(e) => {
+                });
+                let channel = ChannelRef { id };
+                let result = if leave {
+                    rpc.call::<methods::ChannelsLeave>(&channel).await
+                } else {
+                    rpc.call::<methods::ChannelsDelete>(&channel).await
+                };
+                cx.update(|cx| {
+                    (stores.areas).update(cx, |a, cx| a.refresh(Area::Channels, cx));
+                    if let Err(e) = result {
                         log::warn!("channel leave/delete: {e}");
-                        failed(cx);
+                        // The next account isn't told this one's channel.
+                        if stores.accounts.read(cx).is_another(&asked) {
+                            return;
+                        }
+                        let l = cx.l10n();
+                        let text = match leave {
+                            true => l.channel_leave_refused(&name),
+                            false => l.channel_delete_refused(&name),
+                        };
+                        (stores.toasts).update(cx, |t, cx| t.show(NoticeLevel::Error, text, cx));
+                    } else {
+                        crate::views::panes::channels::forget(account, &channel.id, cx);
                     }
                 });
             })
             .detach();
         }
     }
-}
-
-/// The account in use now, by id: what a question asked about.
-fn active_account(stores: &Stores, cx: &App) -> Option<String> {
-    stores.accounts.read(cx).active().map(|a| a.id.clone())
 }
 
 /// The channel pane the main window shows, if any.
@@ -1352,11 +1292,17 @@ pub fn current_pane(cx: &App) -> Option<Entity<ChannelPane>> {
 #[cfg(test)]
 mod day_tests;
 #[cfg(test)]
+mod edit_keys_tests;
+#[cfg(test)]
+mod kept_boxes_tests;
+#[cfg(test)]
 mod kept_words_tests;
 #[cfg(test)]
 mod read_only_tests;
 #[cfg(test)]
 mod refused_tests;
+#[cfg(test)]
+mod spoken_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1411,59 +1357,6 @@ mod tests {
         pane.update_in(vcx, |p, window, cx| p.open_thread("m1".into(), window, cx));
         vcx.run_until_parked();
         assert_eq!(thread_text(vcx), "Seedlings by Friday");
-    }
-
-    /// A thread post that fails while another thread is open, its own thread
-    /// holding words typed since: both are kept for the thread, the failed
-    /// post's words and file with the newer words.
-    #[gpui_kit::test]
-    fn a_failed_thread_post_joins_the_threads_newer_draft(cx: &mut gpui_kit::TestAppContext) {
-        use crate::stores::composer::Attachment;
-        use crate::views::sheet::bench::bench;
-
-        let (_daemon, stores, vcx) = bench(cx);
-        let pane = vcx.update(|window, cx| {
-            cx.new(|cx| ChannelPane::new(stores.clone(), "c1".into(), window, cx))
-        });
-        pane.update_in(vcx, |p, window, cx| p.open_thread("m1".into(), window, cx));
-        vcx.run_until_parked();
-        let mut used = pane.read_with(vcx, |p, cx| p.thread_store.read(cx).one_shot());
-        used.attachments
-            .push(Attachment::uploaded_for_test(99, "plan.pdf", "f99"));
-        pane.update_in(vcx, |p, window, cx| {
-            p.thread_composer
-                .update(cx, |c, cx| c.set_text("Newer words", window, cx))
-        });
-        pane.update_in(vcx, |p, window, cx| p.open_thread("m2".into(), window, cx));
-        vcx.run_until_parked();
-        pane.update_in(vcx, |p, window, cx| {
-            p.words.update(cx, |w, cx| {
-                let text = "Seedlings by Friday".into();
-                w.post_failed(Some("m1".into()), text, used, window, cx)
-            })
-        });
-        pane.update_in(vcx, |p, window, cx| p.open_thread("m1".into(), window, cx));
-        vcx.run_until_parked();
-        let (text, files) = pane.read_with(vcx, |p, cx| {
-            (
-                p.thread_composer.read(cx).text(cx),
-                p.thread_store
-                    .read(cx)
-                    .attachments
-                    .iter()
-                    .map(|a| a.name.clone())
-                    .collect::<Vec<_>>(),
-            )
-        });
-        assert!(
-            text.contains("Seedlings by Friday") && text.contains("Newer words"),
-            "a thread's words were dropped: {text:?}"
-        );
-        assert_eq!(
-            files,
-            vec!["plan.pdf".to_string()],
-            "the failed post's file was dropped"
-        );
     }
 
     /// New Channel, a channel's members and its Leave question belong to
@@ -1521,17 +1414,44 @@ mod tests {
         // Leave, asked under Avery and answered once Blake signs in.
         vcx.update(|_, cx| cx.set_global(crate::shell::sheet::AutoAnswer(Some(true))));
         let channel = summary(serde_json::json!({"id": "c1", "name": "garden-club"}));
-        vcx.update(|window, cx| {
-            let menu = ChannelMenu {
-                channel_id: "c1".into(),
-                command: ChannelCommand::Leave,
-            };
-            run_channel_command(&stores, &menu, Some(channel), window, cx)
-        });
+        let menu = || ChannelMenu {
+            channel_id: "c1".into(),
+            command: ChannelCommand::Leave,
+        };
+        vcx.update(|window, cx| run_channel_command(&stores, &menu(), Some(channel), window, cx));
         switch_account(&stores, vcx);
         assert!(
             daemon.calls::<methods::ChannelsLeave>().is_empty(),
             "Avery's Leave went out under Blake's account"
         );
+
+        // Under Avery still: its pane closes before the server has answered.
+        back_to_avery(vcx);
+        let open = AreaItem::Channel("c1".into());
+        (stores.navigation).update(vcx, |n, cx| n.open_item(open.clone(), cx));
+        daemon.on::<methods::ChannelsLeave>(|_| Err(conduit_daemon::protocol::error("x", "no")));
+        let answer = daemon.hold::<methods::ChannelsLeave>();
+        vcx.update(|window, cx| run_channel_command(&stores, &menu(), None, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(daemon.calls::<methods::ChannelsLeave>().len(), 1);
+        let shown = |n: &crate::stores::navigation::NavigationStore, _: &gpui_kit::App| {
+            n.selected_item() == Some(&open)
+        };
+        assert!(!stores.navigation.read_with(vcx, shown));
+
+        // The refusal names the channel: told under Avery, not under Blake.
+        let told = |vcx: &mut gpui_kit::VisualTestContext| {
+            vcx.run_until_parked();
+            stores.toasts.read_with(vcx, |t, _| t.toasts.len())
+        };
+        drop(answer);
+        assert_eq!(told(vcx), 1);
+        let answer = daemon.hold::<methods::ChannelsLeave>();
+        vcx.update(|window, cx| run_channel_command(&stores, &menu(), None, window, cx));
+        vcx.run_until_parked();
+        switch_account(&stores, vcx);
+        drop(answer);
+        assert_eq!(daemon.calls::<methods::ChannelsLeave>().len(), 2);
+        assert_eq!(told(vcx), 0, "Blake was told of Avery's channel");
     }
 }

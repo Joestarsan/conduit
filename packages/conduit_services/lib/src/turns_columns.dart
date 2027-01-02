@@ -46,12 +46,42 @@ extension _TurnColumns on TurnsService {
         !(last['type'] == 'message' && last['status'] == 'completed');
   }
 
+  List<MessageBlockDto> _told(String messageId, List<MessageBlockDto> blocks) =>
+      withToolLines(_container, messageId, blocks);
+
+  /// The running answers with a line about a tool are told again, as are the
+  /// columns beside them that are over: a window keeps those until the last ends.
+  void _tellToolLines() {
+    for (final session in _sessions) {
+      final turn = session.turn;
+      if (turn == null || turn.finished || turn.expiring) continue;
+      for (final blocks in [
+        if (turn.told?.end case final end?)
+          _blocksOf(session, end)
+        else if (turn.hasParsedBlocks)
+          _lastBlocks(session, turn),
+        for (final MapEntry(key: id, value: column) in turn.companions.entries)
+          if (column.end case final end?)
+            _blocksOf(session, end)
+          else if (column.hasParsedBlocks)
+            _lastCompanionBlocks(session, turn, id),
+      ]) {
+        if (blocks == null || !nameTools(blocks.blocks)) continue;
+        _events.emit(
+          ConduitEventSpecs.turnBlocks,
+          blocks,
+          scope: turn.chatId,
+        );
+      }
+    }
+  }
+
   /// The blocks [turn]'s answer was last read as.
   TurnBlocks _lastBlocks(_ChatSession session, _Turn turn) => TurnBlocks(
     chatId: turn.chatId,
     messageId: turn.messageId,
     openWebUiLinks: _openWebUiLinks(session, turn),
-    blocks: _opened(session, turn.chatId, turn.lastBlocks),
+    blocks: _told(turn.messageId, _opened(session, turn, turn.messageId, turn.lastBlocks)),
     artifacts: turn.lastArtifacts,
     tasks: _tasksOf(session),
   );
@@ -67,29 +97,63 @@ extension _TurnColumns on TurnsService {
       chatId: turn.chatId,
       messageId: id,
       openWebUiLinks: _openWebUiLinks(session, turn, id),
-      blocks: _opened(session, turn.chatId, companion.lastBlocks),
+      blocks: _told(id, _opened(session, turn, id, companion.lastBlocks)),
       artifacts: companion.lastArtifacts,
     );
   }
 
   List<MessageBlockDto> _opened(
     _ChatSession session,
-    String chatId,
+    _Turn turn,
+    String id,
     List<MessageBlockDto> blocks,
   ) {
     final named =
         pictures?.namedInAnswer(
-          chatId,
+          turn.chatId,
           blocks,
           account: () => AccountScope.capture(_container),
         ) ??
         blocks;
-    return session.scope.isDisposed
-        ? named
-        : MessageBlocks.opened(
-            named,
-            session.scope.container.read(madeItemOpeningProvider),
-          );
+    if (session.scope.isDisposed) {
+      return MessageBlocks.opened(
+        named,
+        const MadeItemOpening(notes: false, webClient: null),
+        shown: const [],
+        hermesIsHere: false,
+      );
+    }
+    final answer = TurnsService._answerOf(session, turn, id);
+    String? Function(ChatMessage)? names;
+    return MessageBlocks.opened(
+      named,
+      session.scope.container.read(madeItemOpeningProvider),
+      shown:
+          answer != null &&
+              isAnswerOfHermes(
+                session.scope.conversation,
+                answer,
+                chatId: turn.chatId,
+              )
+          ? hermesShown(
+              toolsOfAnswerEndingAt(
+                    session.scope.messages,
+                    answer.id,
+                    displayModelName: (message) => (names ??= answerNameReader(
+                      _container,
+                      session.scope.conversation,
+                    ))(
+                      // Its placeholder may not name it yet.
+                      message.model == null && message.id == turn.messageId
+                          ? message.copyWith(model: turn.model)
+                          : message,
+                    ),
+                  ) ??
+                  answer.statusHistory,
+            )
+          : const [],
+      hermesIsHere: _hermesIsHere(turn.chatId),
+    );
   }
 
   /// Whose the links in one of [turn]'s answers are ([answerLinksAreOpenWebUi]);
@@ -120,6 +184,8 @@ extension _TurnColumns on TurnsService {
             id,
     ],
     displayNames: _answerNames(session, turn),
+    queuedHere:
+        _container.read(followedHermesAnswersProvider)[turn.messageId] ?? false,
   );
 
   Map<String, String> _writtenNames(_ChatSession? session) =>
@@ -260,13 +326,38 @@ extension _TurnColumns on TurnsService {
     }
   }
 
-  /// The blocks [end] ended with, and the chat's task list as it is now: an
-  /// empty one when it had one then and has none any more. A copy of the chat
-  /// without one says nothing else: another device may have made one since.
+  /// Whether the Hermes whose chat [chatId] is runs on this computer, by the
+  /// address its connection is saved with now: another one's than that in use,
+  /// too.
+  bool _hermesIsHere(String chatId) {
+    final session = hermesSessionOf(chatId);
+    final owner = session == null
+        ? null
+        : _hermes?.connection.elsewhere(session);
+    return owner == null
+        ? _container.read(hermesIsHereProvider)
+        : _hermes!.connection.isHere(owner);
+  }
+
+  /// The blocks [end] ended with, with what a click on them does now, and the
+  /// chat's task list as it is now: an empty one when it had one then and has
+  /// none any more. A copy of the chat without one says nothing else: another
+  /// device may have made one since.
   TurnBlocks? _blocksOf(_ChatSession session, _Ended end) {
     final readable =
         !session.scope.isDisposed && session.scope.conversation != null;
-    return end.blocks?.copyWith(
+    final blocks = end.blocks;
+    return blocks?.copyWith(
+      blocks: _told(
+        blocks.messageId,
+        MessageBlocks.opened(
+          blocks.blocks,
+          _container.read(madeItemOpeningProvider),
+          // As it was told when it ended.
+          shown: null,
+          hermesIsHere: _hermesIsHere(blocks.chatId),
+        ),
+      ),
       tasks:
           _tasksOf(session) ??
           (readable && end.hadTasks ? const <ChatTaskDto>[] : null),
@@ -323,49 +414,57 @@ extension _TurnColumns on TurnsService {
       );
     }
   }
-}
 
-/// [answer]'s words as the windows of chat [chatId] get them. Once its turn is
-/// [over] no more come, also where it was not stored as finished.
-String _wordsOf(ChatMessage answer, String chatId, {bool over = false}) =>
-    answerWithThoughts(
-      answer.content,
-      chatId: chatId,
-      model: answer.model,
-      metadata: answer.metadata,
-      streaming: answer.isStreaming && !over,
-    );
-
-/// The same of what [turn]'s answer has [written] so far, made anew only once
-/// more is.
-String? _liveWords(String? written, _Turn turn) {
-  // Those that came stay the turn's last ([_lastWords]).
-  if (written == null) return null;
-  final thoughts = turn.metadata?[kHermesThoughtsKey];
-  if (written == turn.written && identical(thoughts, turn.liveThoughts)) {
-    return turn.live;
-  }
-  turn
-    ..written = written
-    ..liveThoughts = thoughts;
-  return turn.live = answerWithThoughts(
-    written,
-    chatId: turn.chatId,
-    model: turn.model,
-    metadata: turn.metadata,
-    streaming: true,
+  bool _thoughtsShown(String chatId) => hermesThoughtsShown(
+    _container.read(hermesApiServiceProvider),
+    chatId,
   );
-}
 
-/// What came of [turn]'s answer, now that no more does.
-String _lastWords(_Turn turn) => turn.written == null
-    ? turn.text
-    : answerWithThoughts(
-        turn.written!,
-        chatId: turn.chatId,
-        model: turn.model,
-        metadata: turn.metadata,
+  /// [answer]'s words as the windows of chat [chatId] get them. Once its turn is
+  /// [over] no more come, also where it was not stored as finished.
+  String _wordsOf(ChatMessage answer, String chatId, {bool over = false}) =>
+      answerWithThoughts(
+        answer.content,
+        shown: _thoughtsShown(chatId),
+        chatId: chatId,
+        model: answer.model,
+        metadata: answer.metadata,
+        streaming: answer.isStreaming && !over,
       );
+
+  /// The same of what [turn]'s answer has [written] so far, made anew only once
+  /// more is.
+  String? _liveWords(String? written, _Turn turn) {
+    // Those that came stay the turn's last ([_lastWords]).
+    if (written == null) return null;
+    final thoughts = turn.metadata?[kHermesThoughtsKey];
+    if (written == turn.written && identical(thoughts, turn.liveThoughts)) {
+      return turn.live;
+    }
+    turn
+      ..written = written
+      ..liveThoughts = thoughts;
+    return turn.live = answerWithThoughts(
+      written,
+      shown: _thoughtsShown(turn.chatId),
+      chatId: turn.chatId,
+      model: turn.model,
+      metadata: turn.metadata,
+      streaming: true,
+    );
+  }
+
+  /// What came of [turn]'s answer, now that no more does.
+  String _lastWords(_Turn turn) => turn.written == null
+      ? turn.text
+      : answerWithThoughts(
+          turn.written!,
+          shown: _thoughtsShown(turn.chatId),
+          chatId: turn.chatId,
+          model: turn.model,
+          metadata: turn.metadata,
+        );
+}
 
 /// The metadata of a message with the name an answer's version was kept under.
 Map<String, dynamic>? _keptName(String? modelName) =>

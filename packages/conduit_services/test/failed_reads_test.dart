@@ -7,6 +7,8 @@ import 'package:conduit_core/error/api_error.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
 import 'package:conduit_core/features/tailscale/providers/tailscale_refused_reads.dart'
     show retryUnlessTailscaleRefused;
+import 'package:conduit_core/features/terminal/providers/terminal_providers.dart'
+    show terminalAvailableServersProvider, terminalServiceProvider;
 import 'package:conduit_core/features/tools/providers/tools_providers.dart'
     show toolsListProvider;
 import 'package:conduit_core/features/workspace/models/workspace_knowledge.dart';
@@ -293,6 +295,22 @@ void main() {
     });
   });
 
+  test("a model's choices fail where the base models are refused, too", () {
+    fakeAsync((time) {
+      const refused = ApiError.authorization(statusCode: 403);
+      final container = containerOf(overrides: [
+        workspaceBaseModelsProvider.overrideWith((ref) async => throw refused),
+        workspaceKnowledgeProvider.overrideWith(_NoKnowledge.new),
+        workspaceToolsProvider.overrideWith(_OneTool.new),
+        workspaceSkillsProvider.overrideWith(_NoSkills.new),
+        workspaceFunctionsProvider.overrideWith((ref) async => const []),
+      ]);
+      final end = ended(WorkspaceService(container).modelOptions());
+      time.elapse(moment);
+      expect(end(), same(refused));
+    });
+  });
+
   test("a model is pinned after the account's settings couldn't be read: they "
       'are asked for again', () {
     for (final listed in [true, false]) {
@@ -499,6 +517,16 @@ void main() {
       time.elapse(const Duration(seconds: 7));
       expect(heard, 1);
       expect(machine(), 'Loom room');
+
+      // A saved chat's own read fails, with that list still there.
+      server.failing = '/api/v1/users/user/settings';
+      final read = container.read(terminalServiceProvider)!;
+      read.getAvailableServers().ignore();
+      time.elapse(const Duration(seconds: 1));
+      expect(container.read(terminalAvailableServersProvider).hasValue, isTrue);
+      server.failing = '';
+      time.elapse(const Duration(seconds: 7));
+      expect(heard, 2);
     });
   });
 

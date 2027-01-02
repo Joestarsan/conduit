@@ -49,8 +49,8 @@ use conduit_components::views::kit::{
 use conduit_daemon::RpcError;
 use conduit_protocol::{
     ErrorCode, NoteAi, NoteAttach, NoteDetach, NoteDetail, NoteFile, NoteOpen, NotePageDto,
-    NoteRecordingAdd, NoteRecordingDto, NoteRecordingRef, NoteRecordingState, NoteRef, NoteSave,
-    NoticeLevel, events, methods,
+    NoteRecordingAdd, NoteRecordingDto, NoteRecordingRef, NoteRecordingState, NoteRef, NoteResult,
+    NoteSave, NoticeLevel, events, methods,
 };
 use gpui_kit::component::input::{Enter, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::native_menu::NativeMenu;
@@ -68,9 +68,11 @@ use super::editor::{CardLabels, EditorEvent, FileAction, NoteEditor};
 use super::element::is_audio;
 use super::recorder::{Phase as RecordPhase, Recorder, RecorderEvent};
 use crate::actions::{FindInChat, FindNext, FindPrevious, StopGenerating};
+use crate::hold;
 use crate::l10n::{ActiveL10n as _, L10n};
-use crate::shell::sheet::{SheetSpec, present_sheet};
+use crate::shell::sheet::SheetSpec;
 use crate::stores::Stores;
+use crate::stores::composer::DraftsRead;
 use crate::stores::connection::ConnectionEvent;
 use crate::stores::dictation::{DictationEvent, DictationStore, Phase as DictationPhase};
 use crate::stores::files::{FileRef, OpenWith, stage_file};
@@ -84,7 +86,7 @@ type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> NativeMenu>;
 pub const NOTE_PANE_CONTEXT: &str = "NotePane";
 
 /// How long after the last writing in a page a change made elsewhere is shown
-/// in it.
+/// in it. The phones' `kNoteRest` is the same.
 const NOTE_REST: Duration = Duration::from_secs(30);
 /// The pause after an edit before it is saved (the phone's).
 const SAVE_DELAY: Duration = Duration::from_millis(800);
@@ -104,6 +106,9 @@ const RUN_END_WAIT: Duration = Duration::from_secs(3);
 /// The text column's widest.
 const COLUMN: f32 = 720.;
 
+/// How much of its lower edge the status line takes, with its button.
+pub const FOOTER: f32 = 40.;
+
 /// The pane's commands from its toolbar menus (AI, More, Pages, Format).
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = conduit_notes, no_json)]
@@ -116,6 +121,7 @@ pub struct PaneCommand {
 pub enum Command {
     GenerateTitle,
     Enhance,
+    StopEnhancing,
     ShowPage(String),
     Style(BlockKind),
     AttachFile,
@@ -142,6 +148,8 @@ pub enum Load {
     /// Not on this device, and its server was not reached: nobody knows
     /// whether there is such a note.
     NotHere,
+    /// Its server lets this account read it no longer.
+    NoAccess,
     Failed(String),
 }
 
@@ -166,6 +174,15 @@ pub enum Refusal {
 pub enum AiAction {
     Title,
     Enhance,
+}
+
+/// What the pane held as it asked for the stored note: an answer older than
+/// what was done since is not taken in.
+struct Since {
+    page: u64,
+    refresh: u64,
+    landed: u64,
+    revision: u64,
 }
 
 /// A dictation into the text: where its run starts (flat bytes) and how
@@ -211,9 +228,13 @@ pub struct NotePane {
     pub refusal_offered: bool,
     /// A deleted note's text was kept as this new note.
     pub recovered: bool,
+    still: Still,
+    format_bar_shown: bool,
     copy: ConflictCopy,
     pub recordings: Vec<NoteRecordingDto>,
     pub ai: Option<AiAction>,
+    /// Waits for the enhancement: dropped, its answer goes nowhere.
+    enhancing: Option<Task<()>>,
     pub dictation: Entity<DictationStore>,
     /// What this note's messages about dictation and recordings are about
     /// ([`crate::stores::toasts::Toast::about`]): the note it was opened as,
@@ -227,11 +248,12 @@ pub struct NotePane {
     pub find: Option<Entity<InputState>>,
     link: Option<LinkPrompt>,
     focus: FocusHandle,
-    focus_body: bool,
     leaving: bool,
     /// The account signed in when the note opened: the only one its text
     /// is saved under.
     opened_under: Option<String>,
+    /// Who had it then ([`DraftsRead::person_of`]).
+    person: u64,
     /// conduitd refused the text because another account is active now: it
     /// stays here, unsaved, and is saved once [`Self::opened_under`] is
     /// active again (never under the other account).
@@ -240,6 +262,8 @@ pub struct NotePane {
     /// refresh, an upload or a file taken out) applies only while no other
     /// page was asked for since.
     page_asked: u64,
+    /// Another page was asked for, and waits for a dictation's last words.
+    page_change: Option<Task<()>>,
     /// Another page is being read over the one shown: the shown one takes
     /// no typing and no refresh until the asked page's answer is in.
     page_loading: bool,
@@ -253,6 +277,15 @@ pub struct NotePane {
     retrying: bool,
     /// Recordings sent to conduitd (`notes.addRecording`) not answered yet.
     recordings_out: u32,
+    /// The recording whose refusal the microphone's notice tells of.
+    refusal_told: Option<std::path::PathBuf>,
+    /// Recordings held until their own account is active.
+    recordings_held: Vec<recordings::Recording>,
+    /// The account a recording was stored for while another was active: the
+    /// waiting recordings shown are from before it.
+    recordings_unread: Option<String>,
+    /// The note was deleted here: nothing of it is kept any more.
+    discarded: bool,
     /// Counts this pane's saves that landed: a refresh asked before one is
     /// older than what the server holds (a title saved meanwhile).
     saves_landed: u64,
@@ -261,9 +294,14 @@ pub struct NotePane {
     /// Told when the dictation run ends (its last words are in): a page
     /// change waits for them.
     run_waiters: Vec<futures::channel::oneshot::Sender<()>>,
+    /// The note may not be read any more (the page asked for then), once the
+    /// dictation has ended: its last words can still come.
+    refused_in_run: Option<u64>,
     last_own_save: Option<Instant>,
     /// When somebody last wrote in the text or the title shown.
     written_at: Option<Instant>,
+    /// A change was heard of while the model was at work, and the note wasn't read since.
+    heard_meanwhile: bool,
     /// The note is read again once it has rested.
     awaiting_rest: bool,
     /// Saves wait (the E2E).
@@ -276,6 +314,7 @@ pub struct NotePane {
 
 mod conflict_copy;
 mod find_bar;
+pub(super) mod whose;
 
 use conflict_copy::ConflictCopy;
 
@@ -285,7 +324,7 @@ impl NotePane {
     pub fn new(
         stores: Stores,
         id: String,
-        focus_body: bool,
+        made: Option<NoteDetail>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -325,7 +364,8 @@ impl NotePane {
                 InputEvent::Blur => this.save_now(cx),
                 _ => {}
             }),
-            cx.subscribe_in(&dictation, window, |this, _, e: &DictationEvent, _, cx| {
+            // Also once the window is closed.
+            cx.subscribe(&dictation, |this, _, e: &DictationEvent, cx| {
                 this.on_dictation(e, cx)
             }),
             cx.observe(&dictation, |_, _, cx| cx.notify()),
@@ -334,19 +374,31 @@ impl NotePane {
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.save_now(cx);
+                } else {
+                    this.ask_for_access(window, cx);
                 }
             }),
-            // A draft held for its account is saved once that account is
-            // active again.
+            // A draft or a recording held for its account is saved once that
+            // account is active again.
             cx.observe(&stores.accounts, |this: &mut Self, accounts, cx| {
                 let active = accounts.read(cx).active().map(|a| a.id.clone());
                 // Another account in charge: a recording started under the
                 // last one stops (the one held-recording check).
                 this.playable_changed(cx);
-                if this.held_for_account && active.is_some() && active == this.opened_under {
-                    this.held_for_account = false;
+                if active.is_none() {
+                    this.settle_for_quit(cx);
+                    return;
+                }
+                if this.recordings_unread == active {
+                    this.recordings_unread = None;
+                    this.refresh_recordings(cx);
+                }
+                let draft = this.held_for_account && active == this.opened_under;
+                if draft || this.recordings_held.iter().any(|r| r.account == active) {
+                    this.held_for_account &= !draft;
                     this.save_now(cx);
                 }
+                this.settle_for_quit(cx);
             }),
             cx.observe(&audio, |_, _, cx| cx.notify()),
             cx.subscribe_in(&stores.connection, window, |this, _, e, window, cx| {
@@ -362,13 +414,15 @@ impl NotePane {
                         this.refresh_recordings(cx);
                     }
                     this.changed_elsewhere(cx);
+                    this.ask_for_access(window, cx);
                 }
             }),
         ];
         stores.connection.update(cx, |c, _| {
             c.subscribe("note-pane", &[events::NOTES_CHANGED], vec![])
         });
-        let opened_under = stores.accounts.read(cx).active().map(|a| a.id.clone());
+        let opened_under = whose::opens_under(&stores, cx);
+        let person = DraftsRead::person_of(opened_under.as_deref(), cx);
         let mut this = Self {
             stores,
             rpc,
@@ -385,9 +439,12 @@ impl NotePane {
             refused: None,
             refusal_offered: false,
             recovered: false,
+            still: Still::default(),
+            format_bar_shown: false,
             copy: ConflictCopy::default(),
             recordings: vec![],
             ai: None,
+            enhancing: None,
             dictation,
             microphone,
             run: None,
@@ -396,11 +453,12 @@ impl NotePane {
             find: None,
             link: None,
             focus: cx.focus_handle(),
-            focus_body,
             leaving: false,
             opened_under,
+            person,
             held_for_account: false,
             page_asked: 0,
+            page_change: None,
             page_loading: false,
             saving_rev: None,
             save_again: false,
@@ -408,18 +466,30 @@ impl NotePane {
             quit_waiters: vec![],
             retrying: false,
             recordings_out: 0,
+            refusal_told: None,
+            recordings_held: vec![],
+            recordings_unread: None,
+            discarded: false,
             saves_landed: 0,
             refresh_asked: 0,
             run_waiters: vec![],
+            refused_in_run: None,
             last_own_save: None,
             written_at: None,
+            heard_meanwhile: false,
             awaiting_rest: false,
             hold: false,
             audio,
             _debounce: None,
             _subscriptions: subscriptions,
         };
-        this.open_page(None, window, cx);
+        match made {
+            Some(note) => {
+                this.show_detail(note, true, window, cx);
+                this.focus_text(window, cx);
+            }
+            None => this.open_page(None, window, cx),
+        }
         this
     }
 
@@ -480,39 +550,15 @@ impl NotePane {
 
     /// Still saving, something to save (a failed save's retry too), a
     /// recording or dictation still to come in or on its way to conduitd, or
-    /// a draft held for its account.
+    /// a draft or recording held for its account.
     pub fn is_busy(&self) -> bool {
         self.saving_rev.is_some()
             || self._debounce.is_some()
             || self.recorder.is_some()
             || self.run.is_some()
             || self.recordings_out > 0
+            || !self.recordings_held.is_empty()
             || self.held_for_account
-    }
-
-    /// The account the note was opened under is the active one (true when
-    /// it opened with none known).
-    pub fn account_active(&self, cx: &App) -> bool {
-        let accounts = self.stores.accounts.read(cx);
-        // An account change in flight: not this account yet (conduitd may
-        // be on the next one before this window hears).
-        if accounts.busy.is_some() {
-            return false;
-        }
-        let Some(opened) = &self.opened_under else {
-            return true;
-        };
-        accounts.active().map(|a| &a.id) == Some(opened)
-    }
-
-    /// The account the note was opened under is the active one (true when
-    /// it opened with none known), even while an account change is in
-    /// flight: the pane's own account may take it back.
-    pub fn opened_under_active(&self, cx: &App) -> bool {
-        let Some(opened) = &self.opened_under else {
-            return true;
-        };
-        self.stores.accounts.read(cx).active().map(|a| &a.id) == Some(opened)
     }
 
     /// A refused text that only this pane holds.
@@ -544,6 +590,15 @@ impl NotePane {
         self.open_page(Some(page), window, cx);
     }
 
+    /// A note that may not be read any more: whether it may by now. What is said
+    /// stays until the answer is there.
+    fn ask_for_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.load == Load::NoAccess && !self.is_anothers_turn(cx) {
+            let page = self.page_id.clone();
+            self.open_page(Some(page), window, cx);
+        }
+    }
+
     /// Reads page `page` (the main page when None) and shows it.
     fn open_page(&mut self, page: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         // The page shown takes no typing until the next one is in: its words
@@ -557,6 +612,8 @@ impl NotePane {
         let call = self.rpc.call::<methods::NotesGet>(&NoteOpen {
             id: self.id.clone(),
             page_id: page,
+            newest: false,
+            account_id: self.opened_under.clone(),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = call.await;
@@ -578,6 +635,9 @@ impl NotePane {
                     log::warn!("notes.get: {e}");
                     let load = match e.code.as_str() {
                         "net.offline" => Load::NotHere,
+                        "rpc.unauthorized" => Load::NoAccess,
+                        // Whether it may be read by now isn't known: asked again later.
+                        _ if this.load == Load::NoAccess => Load::NoAccess,
                         _ => Load::Failed(e.to_string()),
                     };
                     this.set_load(load, cx);
@@ -607,6 +667,9 @@ impl NotePane {
             e.set_doc(doc, true, cx);
             e.set_read_only(read_only, cx);
         });
+        if self.page_id != detail.page_id {
+            self.still.another_page();
+        }
         self.page_id = detail.page_id.clone();
         self.written_at = None;
         self.base_ops = detail.ops.clone();
@@ -624,11 +687,6 @@ impl NotePane {
         self.set_load(Load::Ready, cx);
         if fresh {
             self.refresh_recordings(cx);
-            if self.focus_body && !read_only {
-                self.focus_body = false;
-                let focus = self.editor.read(cx).focus.clone();
-                window.focus(&focus, cx);
-            }
         }
         cx.notify();
     }
@@ -639,6 +697,7 @@ impl NotePane {
     /// on in, its next save names what it shows, and conduitd keeps the other
     /// text in a conflict copy.
     fn changed_elsewhere(&mut self, cx: &mut Context<Self>) {
+        self.heard_meanwhile |= self.ai.is_some();
         // Nor is a change that comes while a save is out dropped.
         let saving = self.saving_rev.is_some().then_some(SAVE_DELAY);
         if let Some(rest) = self.rest_left(cx).or(saving)
@@ -678,46 +737,96 @@ impl NotePane {
             .detach();
             return;
         }
-        let call = self.rpc.call::<methods::NotesGet>(&NoteOpen {
-            id: self.id.clone(),
-            page_id: Some(self.page_id.clone()),
-        });
-        let revision = self.editor.read(cx).revision();
-        let asked = self.page_asked;
-        let landed = self.saves_landed;
-        self.refresh_asked += 1;
-        let refresh = self.refresh_asked;
+        let (call, since) = self.read_stored(cx);
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let result = call.await;
             let _ = this.update(cx, |this, cx| {
-                if this.page_asked != asked
-                    || this.page_loading
-                    || this.saves_landed != landed
-                    || this.refresh_asked != refresh
-                    || this.editor.read(cx).revision() != revision
-                    || this.dirty(cx)
-                {
-                    return;
-                }
-                let rests = this.rest_left(cx).is_none();
-                match result {
-                    Ok(found) => match found.note {
-                        Some(detail) if rests => this.adopt_quietly(detail, cx),
-                        Some(detail) => this.take_files(detail, cx),
-                        // Read again after the rest: written on in, its text
-                        // is kept as a new note.
-                        None if !rests => {}
-                        None => {
-                            // Deleted elsewhere, with nothing unsaved here.
-                            this.set_load(Load::Missing, cx);
-                            cx.notify();
-                        }
-                    },
-                    Err(e) => log::warn!("notes.get (refresh): {e}"),
+                // The model is at work on the text shown: the note is read again
+                // once it has answered.
+                if this.ai.is_none() {
+                    this.take_stored(result, &since, cx);
                 }
             });
         })
         .detach();
+    }
+
+    /// Asks for the page shown as it is stored by now.
+    fn read_stored(
+        &mut self,
+        cx: &App,
+    ) -> (
+        impl Future<Output = Result<NoteResult, RpcError>> + use<>,
+        Since,
+    ) {
+        self.heard_meanwhile = false;
+        self.refresh_asked += 1;
+        let since = Since {
+            page: self.page_asked,
+            refresh: self.refresh_asked,
+            landed: self.saves_landed,
+            revision: self.editor.read(cx).revision(),
+        };
+        let call = self.rpc.call::<methods::NotesGet>(&NoteOpen {
+            id: self.id.clone(),
+            page_id: Some(self.page_id.clone()),
+            newest: false,
+            account_id: self.opened_under.clone(),
+        });
+        (call, since)
+    }
+
+    /// Takes in what [`Self::read_stored`] brought, unless something was written
+    /// or saved here meanwhile.
+    fn take_stored(
+        &mut self,
+        result: Result<NoteResult, RpcError>,
+        since: &Since,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page_asked != since.page || self.page_loading || self.refresh_asked != since.refresh
+        {
+            return;
+        }
+        let found = match result {
+            Ok(found) => found,
+            Err(e) => {
+                log::warn!("notes.get (refresh): {e}");
+                // No longer one this account may read. Words stored since are
+                // the server's to refuse.
+                if e.code == ErrorCode::Unauthorized
+                    && self.saves_landed == since.landed
+                    && self.saving_rev.is_none()
+                {
+                    self.read_refused(cx);
+                }
+                return;
+            }
+        };
+        if self.saves_landed != since.landed
+            || self.editor.read(cx).revision() != since.revision
+            || self.dirty(cx)
+            || self.run.is_some()
+        {
+            return;
+        }
+        let rests = self.rest_left(cx).is_none();
+        match found.note {
+            // Words that the server refused are the ones shown: said at once. And a page
+            // that may not be edited any more isn't written on in.
+            Some(detail) if rests || detail.unsent_draft || !detail.summary.can_edit => {
+                self.adopt_quietly(detail, cx)
+            }
+            Some(detail) => self.take_files(detail, cx),
+            // Read again after the rest: written on in, its text is kept as a
+            // new note.
+            None if !rests => {}
+            None => {
+                // Deleted elsewhere, with nothing unsaved here.
+                self.set_load(Load::Missing, cx);
+                cx.notify();
+            }
+        }
     }
 
     /// How long the page is still left alone, if somebody just wrote in it.
@@ -727,42 +836,6 @@ impl NotePane {
             .now()
             .saturating_duration_since(self.written_at?);
         NOTE_REST.checked_sub(past).filter(|left| !left.is_zero())
-    }
-
-    /// Shows the files the stored page gained, as cards at the end, and leaves
-    /// the text shown as it is. Nothing is unsaved here, and nothing is after.
-    fn take_files(&mut self, detail: NoteDetail, cx: &mut Context<Self>) {
-        // A line that shows already stays with its copy; a first one waits, as
-        // the copy can hold the very text shown.
-        if self.copy.shown() {
-            self.copy.named(&detail);
-            cx.notify();
-        }
-        let ids = |ops: &[Value]| -> Vec<String> {
-            Doc::from_ops(ops)
-                .blocks
-                .iter()
-                .filter_map(|b| b.file_link().map(|f| f.id))
-                .collect()
-        };
-        let known = [ids(&self.base_ops), ids(&self.saved_ops)].concat();
-        let gained: Vec<FileLink> = Doc::from_ops(&detail.ops)
-            .blocks
-            .iter()
-            .filter_map(|b| b.file_link())
-            .filter(|f| !known.contains(&f.id))
-            .collect();
-        if gained.is_empty() {
-            return;
-        }
-        self.base_ops = with_files(&self.base_ops, &gained);
-        if let Some(shown) = &mut self.detail {
-            shown.files = detail.files;
-        }
-        self.editor.update(cx, |e, cx| e.append_cards(&gained, cx));
-        self.saved_ops = self.editor.read(cx).ops();
-        self.playable_changed(cx);
-        cx.notify();
     }
 
     /// Takes in a stored copy that differs (another device's edit, a
@@ -865,13 +938,15 @@ impl NotePane {
             return;
         }
         if self.dictation.read(cx).is_active() {
-            self.dictation.update(cx, |d, cx| d.stop(cx));
+            self.dictation.update(cx, |d, cx| d.finish(cx));
         }
         // A dictation's last words go on the page they were said on: the
-        // page changes once they are in (3 s at most), and saved.
+        // page changes once they are in (3 s at most), and saved. Not where the note
+        // is left before that: nobody waits for the page then, and the words may come
+        // whenever they are ready.
         let ended = self.run_ended();
         let timer = cx.background_executor().timer(RUN_END_WAIT);
-        cx.spawn_in(window, async move |this, cx| {
+        self.page_change = Some(cx.spawn_in(window, async move |this, cx| {
             let _ = futures::future::select(ended, Box::pin(timer)).await;
             let Ok(flushed) = this.update(cx, |this, cx| {
                 this.end_run();
@@ -887,134 +962,23 @@ impl NotePane {
                 }
                 this.open_page(Some(page), window, cx);
             });
-        })
-        .detach();
+        }));
     }
 
-    // ── AI ──────────────────────────────────────────────────────────────
-
-    pub fn generate_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ai.is_some() || !self.editable() {
-            return;
-        }
-        let ops = self.editor.read(cx).ops();
-        self.ai = Some(AiAction::Title);
-        cx.notify();
-        let call = self
-            .rpc
-            .call::<methods::NotesGenerateTitle>(&NoteAi { ops, model: None });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = call.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.ai = None;
-                let l = this.l(cx);
-                match result {
-                    Ok(t) => {
-                        this.title
-                            .update(cx, |input, cx| input.set_value(t.title, window, cx));
-                        this.edited(cx);
-                    }
-                    Err(e) => {
-                        let text = if is_reason(&e, "empty") {
-                            l.no_content_to_generate_title()
-                        } else {
-                            l.failed_to_generate_title()
-                        };
-                        this.toast(NoticeLevel::Error, text, cx);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+    /// Whether another account than the note's is in charge: it is told nothing.
+    pub(super) fn is_anothers_turn(&self, cx: &App) -> bool {
+        let mine = &self.opened_under;
+        mine.is_some() && self.stores.accounts.read(cx).is_another(mine)
     }
 
-    pub fn enhance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ai.is_some() || !self.editable() {
-            return;
-        }
-        let ops = self.editor.read(cx).ops();
-        self.ai = Some(AiAction::Enhance);
-        self.editor.update(cx, |e, cx| e.set_read_only(true, cx));
-        cx.notify();
-        let call = self
-            .rpc
-            .call::<methods::NotesEnhance>(&NoteAi { ops, model: None });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = call.await;
-            let _ = this.update_in(cx, |this, _, cx| {
-                this.ai = None;
-                let can_edit = this.detail.as_ref().is_some_and(|d| d.summary.can_edit);
-                this.editor.update(cx, |e, cx| {
-                    e.set_read_only(!can_edit || this.refused.is_some() || this.page_loading, cx)
-                });
-                let l = this.l(cx);
-                match result {
-                    Ok(body) => {
-                        // One step: ⌘Z takes the enhancement back.
-                        let doc = Doc::from_ops(&body.ops);
-                        this.editor.update(cx, |e, cx| e.set_doc(doc, false, cx));
-                        this.toast(NoticeLevel::Info, l.desktop_note_enhanced(), cx);
-                    }
-                    Err(e) => {
-                        let text = if is_reason(&e, "empty") {
-                            l.no_content_to_enhance()
-                        } else {
-                            l.failed_to_enhance_note()
-                        };
-                        this.toast(NoticeLevel::Error, text, cx);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
+    /// Tells the account the note was opened under, not the next one.
     fn toast(&self, level: NoticeLevel, text: String, cx: &mut App) {
+        if self.is_anothers_turn(cx) {
+            return;
+        }
         self.stores
             .toasts
             .update(cx, |t, cx| t.show(level, text, cx));
-    }
-
-    // ── Link ────────────────────────────────────────────────────────────
-
-    fn ask_link(&mut self, current: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = cx.l10n().desktop_link_placeholder();
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        if let Some(url) = &current {
-            input.update(cx, |i, cx| i.set_value(url.clone(), window, cx));
-        }
-        let sub = cx.subscribe_in(&input, window, |this, input, e: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = e {
-                let url = input.read(cx).value().to_string();
-                this.apply_link(Some(url), window, cx);
-            }
-        });
-        self._subscriptions.push(sub);
-        let focus = input.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
-        self.link = Some(LinkPrompt { input, current });
-        cx.notify();
-    }
-
-    fn apply_link(&mut self, url: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.link = None;
-        let url = url.map(normalize_url);
-        self.editor.update(cx, |e, cx| e.set_link(url, cx));
-        let focus = self.editor.read(cx).focus.clone();
-        window.focus(&focus, cx);
-        cx.notify();
-    }
-
-    /// ⌘K's field, while it asks (the E2E).
-    pub fn link_field_for_tests(&self) -> Option<Entity<InputState>> {
-        self.link.as_ref().map(|l| l.input.clone())
-    }
-
-    /// Types `url` into ⌘K's field and applies it (the E2E).
-    pub fn apply_link_for_tests(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.apply_link(Some(url.to_string()), window, cx);
     }
 
     /// Holds autosave (the E2E deletes the note behind a waiting change);
@@ -1024,13 +988,6 @@ impl NotePane {
         if !hold {
             self.save_now(cx);
         }
-    }
-
-    fn cancel_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.link = None;
-        let focus = self.editor.read(cx).focus.clone();
-        window.focus(&focus, cx);
-        cx.notify();
     }
 
     // ── Find ────────────────────────────────────────────────────────────
@@ -1257,6 +1214,22 @@ impl Render for NotePane {
                         .child(l.note_missing_message()),
                 )
                 .into_any_element(),
+            Load::NoAccess => div()
+                .id("note-no-access")
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .child(icon(IconName::FileText, 32., r.text_faint))
+                .child(div().text_color(r.text).child(l.note_no_access()))
+                .child(live_text(
+                    "note-no-access-said",
+                    Some(l.note_no_access().into()),
+                    Priority::Medium,
+                ))
+                .into_any_element(),
             Load::NotHere | Load::Failed(_) => {
                 let said = match self.load {
                     Load::NotHere => l.note_not_on_device(),
@@ -1373,7 +1346,10 @@ impl Render for NotePane {
                     .child(self.editor.clone())
                     .children(self.waiting_recordings(&t, cx))
                     .children(self.listed_files(&t, cx))
-                    .child(div().h(px(40.)));
+                    // Both can lie over it at once, the window's banner above the note's.
+                    .child(div().debug_selector(|| "note-end".into()).h(px(40.)
+                        + self.still.room.get()
+                        + crate::views::status::EndRoom::of(cx)));
                 let scroll = self.editor.read(cx).scroll.clone();
                 let editor_focus = self.editor.read(cx).focus.clone();
                 let editor = self.editor.downgrade();
@@ -1382,40 +1358,44 @@ impl Render for NotePane {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .when(editable, |d| d.child(self.format_bar(&t, cx)))
+                    .children(self.format_bar(&t, cx))
                     .children(self.find_bar(&t, window, cx))
                     .children(self.link_bar(&t, window, cx))
-                    .children(self.banner(&t, window, cx))
+                    .children(self.banner(&t, false, cx))
                     .children(self.recording_strip(&t, cx))
                     .child(
-                        div()
-                            .id("note-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&scroll)
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            // A click below the text puts the caret at its end.
-                            .on_click(move |e: &ClickEvent, window, cx| {
-                                if !editor_focus.is_focused(window) {
-                                    window.focus(&editor_focus, cx);
-                                }
-                                let at = e.position();
-                                editor
-                                    .update(cx, |ed, cx| {
-                                        let below = ed.layout.borrow().bounds.bottom();
-                                        if at.y > below && !ed.is_read_only() {
-                                            let end = ed.doc.end();
-                                            ed.select_to(end, false, cx);
-                                        }
-                                    })
-                                    .ok();
-                            })
-                            .child(column),
+                        self.over_text(
+                            div()
+                                .id("note-scroll")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .track_scroll(&scroll)
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                // A click below the text puts the caret at its end.
+                                .on_click(move |e: &ClickEvent, window, cx| {
+                                    if !editor_focus.is_focused(window) {
+                                        window.focus(&editor_focus, cx);
+                                    }
+                                    let at = e.position();
+                                    editor
+                                        .update(cx, |ed, cx| {
+                                            let below = ed.layout.borrow().bounds.bottom();
+                                            if at.y > below && !ed.is_read_only() {
+                                                let end = ed.doc.end();
+                                                ed.select_to(end, false, cx);
+                                            }
+                                        })
+                                        .ok();
+                                })
+                                .child(column),
+                            &t,
+                            cx,
+                        ),
                     )
-                    .child(self.footer(&t, cx))
+                    .child(self.footer(&t, window, cx))
                     .into_any_element()
             }
         };
@@ -1437,7 +1417,9 @@ impl Render for NotePane {
             }))
             .on_action(
                 cx.listener(|this, _: &crate::actions::Dictate, window, cx| {
-                    this.toggle_dictation(window, cx)
+                    if !matches!(hold::press(), hold::Press::Repeat(_)) {
+                        this.toggle_dictation(window, cx)
+                    }
                 }),
             )
             .on_action(cx.listener(|this, a: &PaneCommand, window, cx| {
@@ -1464,7 +1446,9 @@ impl Render for NotePane {
     }
 }
 
+mod ai;
 mod bars;
+use bars::Still;
 mod files;
 mod recordings;
 mod saving;

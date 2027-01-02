@@ -514,6 +514,13 @@ fn a_draft_refused_for_another_account_waits_for_its_account(cx: &mut gpui_kit::
         "account A's draft was sent while account B was active"
     );
     assert!(weak.upgrade().is_some(), "the held draft was dropped");
+    // Another person has account B now: A's words are still A's.
+    vcx.update(|_, cx| crate::stores::chat_list::another_person(&stores, cx));
+    vcx.run_until_parked();
+    assert!(
+        weak.upgrade().is_some(),
+        "A's draft went with another person's sign-in to B"
+    );
     // Account A again: the draft is saved, under it.
     stores
         .accounts
@@ -664,7 +671,7 @@ fn quit_waits_for_the_notes_save(cx: &mut gpui_kit::TestAppContext) {
     });
     let handing = daemon.hold::<methods::NotesAddRecording>();
     pane.update(vcx, |p, cx| {
-        p.keep_recording("/tmp/take.wav".into(), "main".into(), cx)
+        p.keep_recording(bench::take(p, "main", cx), cx)
     });
     quit(vcx);
     vcx.run_until_parked();

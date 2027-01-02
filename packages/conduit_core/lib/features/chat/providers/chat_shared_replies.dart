@@ -57,11 +57,7 @@ bool putAwayUndecidedReply(dynamic ref, String questionId) {
     chatId,
     questionId,
   );
-  final messages = ref.read(chatMessagesProvider) as List<ChatMessage>;
-  final at = messages.indexWhere((message) => message.id == questionId);
-  (ref.read(chatMessagesProvider.notifier) as ChatMessagesNotifier).setMessages(
-    [...messages.take(at), ...messages.skip(at + 2)],
-  );
+  _takeOffPage(ref, questionId);
   return true;
 }
 
@@ -161,6 +157,8 @@ Future<void> _replyInSharedChat(
   });
   final sent = handle;
   if (sent == null || sent.accepted || sent.failure == null) return;
+  final stopped = sent.failure is ChatCompletionStopped;
+  if (stopped && !sent._storing) return;
   final waits = await _settleSharedReply(
     ref,
     owner: owner,
@@ -169,6 +167,7 @@ Future<void> _replyInSharedChat(
     turn: turn,
     undecided: undecided,
   );
+  if (stopped && !sent.accepted) return;
   final box = ref.read(contextAttachmentsProvider.notifier)
       as ContextAttachmentsNotifier;
   final held = [...box.everywhere];
@@ -187,6 +186,83 @@ Future<void> _replyInSharedChat(
               if (!left.any((other) => identical(other, item))) item,
           ],
     ),
+  );
+  unawaited(
+    _lookForReply(
+      _shownIn(ref),
+      owner: owner,
+      chatId: chat.id,
+      handle: sent,
+      reply: waits,
+      undecided: undecided,
+    ),
+  );
+}
+
+/// Reads chat [chatId] until a copy settles [reply], which may have arrived, and
+/// shows what became of it. So it does once another read settled it, also after the
+/// last look, and after its chat was closed: a window can still have that open.
+Future<void> _lookForReply(
+  ProviderContainer container, {
+  required ChatMutationOwnerToken owner,
+  required String chatId,
+  required ChatSendPlaceholderHandle handle,
+  required List<ChatMessage> reply,
+  required UndecidedReplies undecided,
+}) async {
+  T? whileOpen<T>(T Function() work) {
+    try {
+      return work();
+    } on StateError {
+      return null;
+    }
+  }
+
+  final pause = whileOpen(() => container.read(undecidedReplyPauseProvider));
+  if (pause == null) return;
+  final settled = undecided.settled(reply);
+  Conversation? copy;
+  for (final wait in [...undecidedReplyLooks, null]) {
+    await (wait == null ? settled : Future.any([pause(wait), settled]));
+    // An answer being written has the page. The look waits for its end.
+    while (undecided.has(chatId, reply) &&
+        (whileOpen(() => container.read(isChatStreamingProvider)) ?? false)) {
+      await Future.any([pause(undecidedReplyLooks.first), settled]);
+    }
+    if (undecided.isOver) return;
+    if (!undecided.has(chatId, reply)) break;
+    try {
+      copy = await _readSharedChat(owner, chatId, undecided, sent: handle);
+    } catch (_) {
+      continue;
+    }
+    // Another account can have come in during the read.
+    if (undecided.isOver) return;
+    if (!undecided.has(chatId, reply)) break;
+    copy = null;
+  }
+  final arrived = undecided.arrived(reply);
+  if (arrived == null) return;
+  whileOpen(() {
+    if (container.read(activeConversationProvider)?.id != chatId) return;
+    if (!arrived) {
+      _takeOffPage(container, reply.first.id);
+    } else if (copy != null) {
+      _showSharedChat(container, copy, follow: true);
+    }
+  });
+  undecided
+    ..tellReturned()
+    ..onFound?.call(chatId);
+}
+
+/// Takes the question [questionId] and its answer off the page.
+void _takeOffPage(dynamic ref, String questionId) {
+  final messages = ref.read(chatMessagesProvider) as List<ChatMessage>;
+  final at = messages.indexWhere((message) => message.id == questionId);
+  if (at < 0) return;
+  (ref.read(chatMessagesProvider.notifier) as ChatMessagesNotifier).setMessages(
+    [...messages.take(at), ...messages.skip(at + 2)],
   );
 }
 
@@ -208,12 +284,7 @@ Future<List<ChatMessage>?> _settleSharedReply(
     throw SharedReplyNotSent(refusal, reason);
   }
 
-  if (!handle._storing) notSent(_refusalOf(cause));
-  final Conversation? now;
-  try {
-    now = await _readSharedChat(owner, chatId, undecided, sent: handle);
-  } catch (_) {
-    if (_neverLeft(cause)) notSent(SharedReplyRefusal.unreachable);
+  List<ChatMessage> waits() {
     final maybeSent = answerErrorFor(
       AnswerErrorCode.maybeSent,
       _openWebUiSource(ref),
@@ -233,6 +304,15 @@ Future<List<ChatMessage>?> _settleSharedReply(
             : handle._question ?? message,
     ];
   }
+
+  if (!handle._storing) notSent(_refusalOf(cause));
+  final Conversation? now;
+  try {
+    now = await _readSharedChat(owner, chatId, undecided, sent: handle);
+  } catch (_) {
+    if (_neverLeft(cause)) notSent(SharedReplyRefusal.unreachable);
+    return waits();
+  }
   final question = handle.userMessageId;
   if (now != null && now.messages.any((message) => message.id == question)) {
     handle.accepted = true;
@@ -240,9 +320,13 @@ Future<List<ChatMessage>?> _settleSharedReply(
     _showSharedChat(ref, now, follow: true);
     return null;
   }
+  final userId = (ref.read(currentUserProvider2) as User?)?.id;
+  // The server can still be at it.
+  if (takesRepliesOf(now, userId) && _mayHaveArrived(cause)) return waits();
+  // It was stopped, which is no refusal: it stands as any stopped message does.
+  if (takesRepliesOf(now, userId) && cause is ChatCompletionStopped) return null;
   discardUncommittedChatSend(ref, handle);
   if (chatMutationTokenStillActive(ref, owner)) _showSharedChat(ref, now);
-  final userId = (ref.read(currentUserProvider2) as User?)?.id;
   throw SharedReplyNotSent(
     takesRepliesOf(now, userId)
         ? _refusalOf(cause)
@@ -255,6 +339,10 @@ SharedReplyRefusal _refusalOf(Object cause) =>
     cause is DioException && unansweredRequestOf(cause) != null
     ? SharedReplyRefusal.unreachable
     : SharedReplyRefusal.refused;
+
+bool _mayHaveArrived(Object cause) =>
+    cause is DioException &&
+    unansweredRequestOf(cause) == UnansweredRequest.mayHaveArrived;
 
 bool _neverLeft(Object cause) =>
     cause is DioException &&

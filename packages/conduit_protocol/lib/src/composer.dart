@@ -108,6 +108,12 @@ abstract class ComposerOptions with _$ComposerOptions {
     /// server, and a direct model never reaches it.
     @Default(<ToolSummary>[]) List<ToolSummary> mcpTools,
 
+    /// What a message to this model can't have beside [mcpTools]: `webSearch`, where
+    /// its provider does the search, and `imageGeneration`. While one of these is on, the
+    /// servers that were turned on rest: they show as off, with why, and don't go with a
+    /// message. They stay chosen. Turning one on turns these off.
+    @Default(<String>[]) List<String> mcpRestsBeside,
+
     /// Open WebUI's toggle filters (the server's `toggle` functions), as
     /// mobile's + panel lists them under Filters.
     @Default(<ToolSummary>[]) List<ToolSummary> filters,
@@ -148,12 +154,14 @@ abstract class ComposerOptions with _$ComposerOptions {
     /// `@` lists the server's users and channels besides the models.
     @Default(false) bool mentions,
 
-    /// The selected model is Hermes on a Desktop Gateway: a message typed
-    /// while it answers goes to the running turn (`turns.steer`).
+    /// The selected model is Hermes on a Desktop Gateway, in a new chat or a
+    /// Hermes session's own: a message typed while it answers goes to the
+    /// running turn (`turns.steer`). In an Open WebUI chat it is queued.
     @Default(false) bool steer,
 
     /// The gateway can also redirect a running turn (`turns.steer` with
-    /// `redirect`): a Desktop Gateway of contract 4 or later.
+    /// `redirect`): where [steer] is, on a Desktop Gateway of contract 4 or
+    /// later.
     @Default(false) bool redirect,
 
     /// `@` completes the gateway's paths and references
@@ -243,10 +251,17 @@ abstract class ComposerOptions with _$ComposerOptions {
     /// a Hermes or a LibreChat one, and for a chat that is open already.
     @Default(false) bool chatInFolder,
 
-    /// The machine the chat's folder holds every chat in it to (Open WebUI
-    /// 0.13.5), which its turns run on whatever the account selects: the
-    /// Terminal section offers no other. Null when the folder fixes none.
+    /// The machine the chat's turns run on whatever the account selects, so the
+    /// Terminal section offers no other: a coding agent's own, or the one that the
+    /// chat's folder holds every chat in it to (Open WebUI 0.13.5). Null where a
+    /// terminal can be chosen, as in a new chat in which an agent was only picked.
     FolderTerminal? folderTerminal,
+
+    /// The terminal the saved chat is on where each chat has its own (Open WebUI
+    /// 0.13.4 and later): the Terminal section ticks it, and `terminal.select` from
+    /// the chat changes that chat's alone. Null where `terminal.servers` says it
+    /// for all: in a new chat, on an older server, and under [folderTerminal].
+    ChatTerminal? chatTerminal,
   }) = _ComposerOptions;
 
   factory ComposerOptions.fromJson(Map<String, dynamic> json) =>
@@ -321,17 +336,34 @@ abstract class ComparisonFeaturesDto with _$ComparisonFeaturesDto {
       _$ComparisonFeaturesDtoFromJson(json);
 }
 
-/// A folder's machine, which every chat in the folder runs on.
+/// The terminal a chat is on ([ComposerOptions.chatTerminal]).
+@freezed
+abstract class ChatTerminal with _$ChatTerminal {
+  const factory ChatTerminal({
+    /// As `terminal.select` names it; null for none, and for one that the account
+    /// can't use or that is gone: its turns name none then.
+    String? id,
+  }) = _ChatTerminal;
+
+  factory ChatTerminal.fromJson(Map<String, dynamic> json) =>
+      _$ChatTerminalFromJson(json);
+}
+
+/// The one machine a chat's turns run on: the one its folder fixes, or its coding
+/// agent's own.
 @freezed
 abstract class FolderTerminal with _$FolderTerminal {
   const factory FolderTerminal({
     /// The terminal (as `terminal.select` names it) the chat runs on; null
-    /// when the account cannot use the folder's machine, so its turns run on
-    /// none.
+    /// when the account cannot use the machine, so its turns run on none.
     String? id,
 
     /// The machine's name, else its id.
     required String name,
+
+    /// It is the coding agent's own, whatever the folder fixes: say that the agent
+    /// runs there, and not that the folder allows no other.
+    @Default(false) bool ofAgent,
   }) = _FolderTerminal;
 
   factory FolderTerminal.fromJson(Map<String, dynamic> json) =>
@@ -455,7 +487,14 @@ abstract class AttachmentAvailability with _$AttachmentAvailability {
 /// `context.search` and `files.list`.
 @freezed
 abstract class ComposerSearch with _$ComposerSearch {
-  const factory ComposerSearch({@Default('') String query}) = _ComposerSearch;
+  const factory ComposerSearch({
+    @Default('') String query,
+
+    /// For `skills.search`: asks for the skills on this chat's Open Terminal
+    /// alone, each marked [SkillSummary.onTerminal]. A search without it lists
+    /// the server's.
+    ComposerOptionsQuery? onTerminalOf,
+  }) = _ComposerSearch;
 
   factory ComposerSearch.fromJson(Map<String, dynamic> json) =>
       _$ComposerSearchFromJson(json);
@@ -495,6 +534,9 @@ abstract class SkillSummary with _$SkillSummary {
     required String id,
     required String name,
     String? description,
+
+    /// It is on the chat's Open Terminal, not on the server.
+    @Default(false) bool onTerminal,
   }) = _SkillSummary;
 
   factory SkillSummary.fromJson(Map<String, dynamic> json) =>

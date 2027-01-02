@@ -91,7 +91,7 @@ final class PromptsService {
     final processor = PromptProcessor(
       parser: _parser,
       systemResolver: SystemVariableResolver(
-        userName: user?.name ?? user?.username,
+        userName: user?.name,
         userLanguage: userLanguageTag(_container),
         userLocation: await _userLocation(prompt.content),
         clipboard: _GivenClipboard(request.clipboard),
@@ -128,6 +128,8 @@ final class PromptsService {
               defaultValue: variable.defaultValue,
               required: variable.isRequired,
               options: variable.options,
+              min: variable.min,
+              max: variable.max,
             ),
       ],
     );

@@ -1681,6 +1681,15 @@ abstract final class ConduitMethodSpecs {
     ConduitMethods.callsMute,
     result: CallState.fromJson,
   );
+  static const callsBeginTalking = ConduitMethodSpec<void, CallState>(
+    ConduitMethods.callsBeginTalking,
+    result: CallState.fromJson,
+  );
+  static const callsEndTalking = ConduitMethodSpec<CallEndTalking, CallState>(
+    ConduitMethods.callsEndTalking,
+    params: CallEndTalking.fromJson,
+    result: CallState.fromJson,
+  );
   static const callsSkip = ConduitMethodSpec<void, CallState>(
     ConduitMethods.callsSkip,
     result: CallState.fromJson,
@@ -2124,6 +2133,24 @@ abstract final class ConduitMethodSpecs {
     params: ChannelPost.fromJson,
     result: ChannelMessageDto.fromJson,
   );
+  static const channelsUnsent =
+      ConduitMethodSpec<ChannelMessagesQuery, ChannelMessages>(
+        ConduitMethods.channelsUnsent,
+        params: ChannelMessagesQuery.fromJson,
+        result: ChannelMessages.fromJson,
+      );
+  static const channelsDropUnsent =
+      ConduitMethodSpec<ChannelMessageRef, OkResult>(
+        ConduitMethods.channelsDropUnsent,
+        params: ChannelMessageRef.fromJson,
+        result: OkResult.fromJson,
+      );
+  static const channelsRestoreUnsent =
+      ConduitMethodSpec<ChannelMessageRef, ChannelUnsentRestored>(
+        ConduitMethods.channelsRestoreUnsent,
+        params: ChannelMessageRef.fromJson,
+        result: ChannelUnsentRestored.fromJson,
+      );
   static const channelsEditMessage =
       ConduitMethodSpec<ChannelMessageEdit, ChannelMessageDto>(
         ConduitMethods.channelsEditMessage,
@@ -2177,6 +2204,12 @@ abstract final class ConduitMethodSpecs {
     params: ChannelFocus.fromJson,
     result: OkResult.fromJson,
   );
+  static const channelsAnswering =
+      ConduitMethodSpec<ChannelAnswering, OkResult>(
+        ConduitMethods.channelsAnswering,
+        params: ChannelAnswering.fromJson,
+        result: OkResult.fromJson,
+      );
   static const channelsSetMuted = ConduitMethodSpec<ChannelMute, ChannelList>(
     ConduitMethods.channelsSetMuted,
     params: ChannelMute.fromJson,
@@ -2240,11 +2273,12 @@ abstract final class ConduitMethodSpecs {
     params: WorkspaceRef.fromJson,
     result: OkResult.fromJson,
   );
-  static const workspaceToggle = ConduitMethodSpec<WorkspaceRef, WorkspaceItem>(
-    ConduitMethods.workspaceToggle,
-    params: WorkspaceRef.fromJson,
-    result: WorkspaceItem.fromJson,
-  );
+  static const workspaceToggle =
+      ConduitMethodSpec<WorkspaceToggle, WorkspaceItem>(
+        ConduitMethods.workspaceToggle,
+        params: WorkspaceToggle.fromJson,
+        result: WorkspaceItem.fromJson,
+      );
   static const workspaceSetAccess =
       ConduitMethodSpec<WorkspaceAccessEdit, WorkspaceDetail>(
         ConduitMethods.workspaceSetAccess,
@@ -2787,6 +2821,12 @@ abstract final class ConduitMethodSpecs {
         params: HermesQueuedTurnRef.fromJson,
         result: HermesQueueResult.fromJson,
       );
+  static const hermesWorkQueueAgain =
+      ConduitMethodSpec<HermesQueuedAgain, OkResult>(
+        ConduitMethods.hermesWorkQueueAgain,
+        params: HermesQueuedAgain.fromJson,
+        result: OkResult.fromJson,
+      );
   static const hermesContextGet =
       ConduitMethodSpec<HermesContextRef, HermesContextReportDto>(
         ConduitMethods.hermesContextGet,
@@ -2849,11 +2889,22 @@ abstract final class ConduitMethodSpecs {
     ConduitMethods.hermesRoomsUnlist,
     result: OkResult.fromJson,
   );
-  static const hermesRoomsSend =
-      ConduitMethodSpec<HermesRoomMessage, HermesRoomSendResult>(
-        ConduitMethods.hermesRoomsSend,
-        params: HermesRoomMessage.fromJson,
-        result: HermesRoomSendResult.fromJson,
+  static const hermesRoomsSend = ConduitMethodSpec<HermesRoomMessage, OkResult>(
+    ConduitMethods.hermesRoomsSend,
+    params: HermesRoomMessage.fromJson,
+    result: OkResult.fromJson,
+  );
+  static const hermesRoomsSendAgain =
+      ConduitMethodSpec<HermesRoomUnsentRef, OkResult>(
+        ConduitMethods.hermesRoomsSendAgain,
+        params: HermesRoomUnsentRef.fromJson,
+        result: OkResult.fromJson,
+      );
+  static const hermesRoomsDropUnsent =
+      ConduitMethodSpec<HermesRoomUnsentRef, OkResult>(
+        ConduitMethods.hermesRoomsDropUnsent,
+        params: HermesRoomUnsentRef.fromJson,
+        result: OkResult.fromJson,
       );
   static const hermesRoomsStop =
       ConduitMethodSpec<HermesRoomRef, HermesRoomStopped>(
@@ -3486,6 +3537,8 @@ abstract final class ConduitMethodSpecs {
         callsPause,
         callsResume,
         callsMute,
+        callsBeginTalking,
+        callsEndTalking,
         callsSkip,
         callsStopWork,
         callsReport,
@@ -3562,6 +3615,9 @@ abstract final class ConduitMethodSpecs {
         channelsLeave,
         channelsMessages,
         channelsPost,
+        channelsUnsent,
+        channelsDropUnsent,
+        channelsRestoreUnsent,
         channelsEditMessage,
         channelsDeleteMessage,
         channelsReact,
@@ -3572,6 +3628,7 @@ abstract final class ConduitMethodSpecs {
         channelsOpen,
         channelsResolveLink,
         channelsFocus,
+        channelsAnswering,
         channelsSetMuted,
         channelsMentions,
         channelsMemberPage,
@@ -3677,6 +3734,7 @@ abstract final class ConduitMethodSpecs {
         hermesWorkDismiss,
         hermesWorkEditQueued,
         hermesWorkRemoveQueued,
+        hermesWorkQueueAgain,
         hermesContextGet,
         hermesContextCompact,
         hermesDecisionsAnswer,
@@ -3689,6 +3747,8 @@ abstract final class ConduitMethodSpecs {
         hermesRoomsUnwatch,
         hermesRoomsUnlist,
         hermesRoomsSend,
+        hermesRoomsSendAgain,
+        hermesRoomsDropUnsent,
         hermesRoomsStop,
         hermesRoomsContinue,
         hermesRoomsAnswer,

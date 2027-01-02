@@ -1,28 +1,34 @@
 part of 'chat_providers.dart';
 
 /// How the open chat takes a stored or server copy of itself: whether it
-/// does, what of its own unfinished answer it keeps, and when the copy ends
-/// the stream.
+/// does, what of its own unfinished answer it keeps and stores, and when the
+/// copy ends the stream.
 extension _ChatMessagesAdoption on ChatMessagesNotifier {
-  /// What stays of [conversation] as the client, the socket or the session is
-  /// replaced. The store brings back a chat the server has; one without a
-  /// server's id is not followed there, and a temporary one, or one opened
-  /// from its link, is kept nowhere else, so its messages stay for as long as
-  /// the client sends to the same account, on whatever address, with the same
-  /// user signed in. The user alone is not enough: a server restored from
-  /// another's backup has its ids. The replaced client's answers have ended.
-  List<ChatMessage> _messagesOutsideTheStore(Conversation? conversation) {
+  /// What stays on screen as the client, the socket or the session is
+  /// replaced: the messages, for as long as the client sends to the same
+  /// account, on whatever address, with the same user signed in. The store
+  /// brings a chat the server has up to date; one without a server's id is
+  /// kept nowhere else. The user alone is not enough: a server restored from
+  /// another's backup has its ids.
+  ///
+  /// An answer the server writes goes on without this client: it stays running
+  /// until its task is found or known to be over ([_detectActiveOnOpen]). One
+  /// that nothing can find again has ended with the client.
+  List<ChatMessage> _messagesOfSameAccount() {
     final before = _activeOpenWebUiOwner;
-    final now = _readOpenWebUiOwner(_ref, before);
+    final now = readOpenWebUiOwner(_ref, before);
     _activeOpenWebUiOwner = now;
     if (now.user == null || now != before) return const [];
     // The open chat is still the one it was: a change to its settings is
     // none to its messages.
     _openWebUiContextChangedSinceConversation = false;
-    if (!isChatIdOnlyHere(conversation?.id)) return const [];
     return [
       for (final message in _messages)
-        message.isStreaming ? message.copyWith(isStreaming: false) : message,
+        message.isStreaming &&
+                (isChatIdOnlyHere(_ref.read(activeConversationProvider)?.id) ||
+                    !chatReplyGoesToOpenWebUi(message))
+            ? message.copyWith(isStreaming: false)
+            : message,
     ];
   }
 
@@ -151,28 +157,71 @@ extension _ChatMessagesAdoption on ChatMessagesNotifier {
     };
   }
 
-  /// Keeps the open [chat]'s settings as they are stored: a sync can change
-  /// them alone. A save here stores first and then shows, so whatever this
+  /// Keeps the open [chat]'s settings, and the terminal it was put on, as they are
+  /// stored: a sync can change them alone. A save here stores first and then shows, so whatever this
   /// tells late is followed by the newer ones.
   StreamSubscription<Object?> _watchStoredSettings(
     Conversation chat,
     AppDatabase db,
     OpenWebUiCompletionOwner owner,
-  ) => watchStoredChatParams(db, chat.id).listen(
+  ) => watchStoredChatSettings(db, chat.id).listen(
     (stored) {
       final active = _ref.read(activeConversationProvider);
       if (stored == null ||
           !isSameStoredConversation(active, chat) ||
           activeOpenWebUiChatIdForMutation(_ref, owner) == null ||
-          const DeepCollectionEquality().equals(active!.chatParams, stored)) {
+          active!.metadata[kChatMachineMetadataKey] == stored.terminal &&
+              const DeepCollectionEquality().equals(
+                active.chatParams,
+                stored.params,
+              )) {
         return;
       }
       _ref
           .read(activeConversationProvider.notifier)
-          .set(active.copyWith(chatParams: stored));
+          .set(
+            active.copyWith(
+              chatParams: stored.params,
+              metadata: {
+                ...active.metadata,
+                kChatMachineMetadataKey: ?stored.terminal,
+              }..removeWhere(
+                (key, _) =>
+                    key == kChatMachineMetadataKey && stored.terminal == null,
+              ),
+            ),
+          );
     },
     onError: (Object error, StackTrace stackTrace) => DebugLogger.error(
       'settings-watch-failed',
+      scope: 'chat/providers',
+      error: error,
+      stackTrace: stackTrace,
+    ),
+  );
+
+  /// The open chat goes by the title stored for it, as the list does, whoever
+  /// stored it: an event, the chat's own copy, a list, or a rename here.
+  StreamSubscription<Object?> _watchStoredTitle(
+    Conversation chat,
+    AppDatabase db,
+    OpenWebUiCompletionOwner owner,
+  ) => watchStoredChatTitle(db, chat.id).listen(
+    (stored) {
+      final active = _ref.read(activeConversationProvider);
+      if (stored == null ||
+          awaitsGeneratedTitle(stored.trim()) ||
+          !isSameStoredConversation(active, chat) ||
+          activeOpenWebUiChatIdForMutation(_ref, owner) == null ||
+          active!.title == stored) {
+        return;
+      }
+      _ref
+          .read(activeConversationProvider.notifier)
+          .set(active.copyWith(title: stored));
+    },
+    onError: (Object error, StackTrace stackTrace) => DebugLogger.error(
+      'title-watch-failed',
       scope: 'chat/providers',
       error: error,
       stackTrace: stackTrace,
@@ -558,7 +607,7 @@ extension _ChatMessagesAdoption on ChatMessagesNotifier {
   }
 
   /// [copy], and at its end the messages shown that the LibreChat server refused,
-  /// each with why: no copy has them, and they are there to be sent again. Not one
+  /// each with why, or that were stopped before it took them: no copy has them, and they are there to be sent again. Not one
   /// that the copy has after all, under the id its server gave it.
   List<ChatMessage> _withRefusedHere(List<ChatMessage> copy) {
     final shown = {for (final message in _messages) message.id};
@@ -573,13 +622,35 @@ extension _ChatMessagesAdoption on ChatMessagesNotifier {
     );
     final refused = [
       for (final (at, answer) in _messages.indexed)
-        if (at > 0 && answer.error != null && !answer.isStreaming)
+        if (at > 0 && answer.role == 'assistant' && !answer.isStreaming)
           if (_messages[at - 1] case final question
               when question.role == 'user' &&
                   question.metadata?[_kLibreChatPendingKey] == true &&
                   !has(question)) ...[question, answer],
     ];
     return refused.isEmpty ? copy : [...copy, ...refused];
+  }
+
+  /// [copy] with the answers as a server's filters left them, until the store has
+  /// them so: one read before that still has the text from before, or less. Once it
+  /// says anything else, what was left counts no more.
+  List<ChatMessage> _withTextsLeftByOutlet(List<ChatMessage> copy) {
+    if (leftByOutlet.isEmpty) return copy;
+    return [
+      for (final message in copy)
+        switch (leftByOutlet[message.id]) {
+          null => message,
+          (:final before, :final left)
+              when message.content == left ||
+                  !hasStillTextGiven(before, message.content) &&
+                      !serverBodyTruncatesLocal(before, message.content) =>
+            () {
+              leftByOutlet.remove(message.id);
+              return message;
+            }(),
+          final changed => changed.shownIn(message),
+        },
+    ];
   }
 
   /// Shows [copy], the server's. One without a message is taken for a chat not
@@ -589,7 +660,7 @@ extension _ChatMessagesAdoption on ChatMessagesNotifier {
     required String source,
     bool justRead = false,
   }) {
-    final storedMessages = _withEndsShownHere(copy);
+    final storedMessages = _withEndsShownHere(_withTextsLeftByOutlet(copy));
     final serverMessages = _withRefusedHere(
       _keepRunningComparisonAnswers(
         _withRunningReplies(_withoutAnswersFinishedHere(storedMessages)),
@@ -652,6 +723,8 @@ extension _ChatMessagesAdoption on ChatMessagesNotifier {
     _streamingContentTimer = null;
     _clearStreamingContent();
 
+    final tailBefore = _messages.lastOrNull?.id;
+    shownIds.reread(_messages, serverMessages);
     // Preserve while `_boundRemoteMessageId` is still set. Dropping transport
     // first cleared that binding (and the resume task monitor), so a stale
     // empty echo under the foreign server id could replace the local streaming
@@ -659,6 +732,7 @@ extension _ChatMessagesAdoption on ChatMessagesNotifier {
     _messages = _restoreLiveTransportRunState(
       _preserveFreshLocalMessageState(serverMessages),
       _ref.read(activeConversationProvider),
+      fromCopy: true,
     );
     _syncStreamingProfileWithState();
 
@@ -690,6 +764,7 @@ extension _ChatMessagesAdoption on ChatMessagesNotifier {
         _remoteTaskMonitorMessageId != _messages.last.id) {
       _engageReopenedTailMonitor(_messages.last.id);
     }
+    if (_messages.lastOrNull?.id != tailBefore) _followAnswerNotStartedHere();
     // After adoption: the copy may be the first to show the answers.
     _recheckEarlierAnswers();
   }
@@ -814,7 +889,7 @@ extension _ChatMessagesAdoption on ChatMessagesNotifier {
                     message.content.trim().isNotEmpty ||
                     message.statusHistory.isNotEmpty ||
                     message.followUps.isNotEmpty ||
-                    _messageModelName(message) != null)) ||
+                    messageModelName(message) != null)) ||
             (message.id == localTrailingUserId &&
                 message.id == serverTrailingUserId &&
                 (message.attachmentIds?.isNotEmpty == true ||
@@ -899,8 +974,8 @@ extension _ChatMessagesAdoption on ChatMessagesNotifier {
       // (notably an empty placeholder whose first token hasn't landed).
       final shouldPreserveModelName =
           serverMessage.role == 'assistant' &&
-          _messageModelName(localMessage) != null &&
-          _messageModelName(serverMessage) == null;
+          messageModelName(localMessage) != null &&
+          messageModelName(serverMessage) == null;
       if (!preserveContent &&
           !shouldPreserveFollowUps &&
           !shouldPreserveStatusHistory &&
@@ -932,7 +1007,7 @@ extension _ChatMessagesAdoption on ChatMessagesNotifier {
         // The raw server map may carry an empty/whitespace `modelName` that the
         // union spread on top of the local one; restore the normalized local
         // value so an empty server field can't blank the displayed model name.
-        metadata['modelName'] = _messageModelName(preservedLocalMessage);
+        metadata['modelName'] = messageModelName(preservedLocalMessage);
       }
       merged.add(
         serverMessage.copyWith(
@@ -1030,25 +1105,13 @@ extension _ChatMessagesAdoption on ChatMessagesNotifier {
     )) {
       return true;
     }
-    // Compare answer bodies with rendered semantic <details> wrappers
-    // stripped. Local and server renders of the same turn carry different
-    // details attributes (e.g. the locally measured reasoning duration vs the
-    // server's own, or none at all), which would otherwise defeat both the
-    // length and the prefix checks and let a mid-write server body replace a
-    // complete local answer on every reasoning turn.
-    final localContent = comparableAssistantBody(localMessage.content);
-    final serverContent = comparableAssistantBody(serverMessage.content);
-    if (localContent.isEmpty) {
-      return localMessage.content.trim().isNotEmpty &&
-          serverMessage.content.trim().isEmpty;
-    }
-    if (serverContent.isEmpty) {
-      return true;
-    }
-    if (localContent.length <= serverContent.length) {
-      return false;
-    }
-    return _sameAssistantResponsePrefix(localContent, serverContent);
+    // An answer of blocks alone has no words to compare.
+    return serverBodyTruncatesLocal(
+          localMessage.content,
+          serverMessage.content,
+        ) ||
+        (localMessage.content.trim().isNotEmpty &&
+            serverMessage.content.trim().isEmpty);
   }
 
   bool _hasLocalStreamingProvenance(ChatMessage message) {
@@ -1062,11 +1125,6 @@ extension _ChatMessagesAdoption on ChatMessagesNotifier {
 
   bool _sameAssistantResponseText(String left, String right) {
     return left == right || left.trim() == right.trim();
-  }
-
-  bool _sameAssistantResponsePrefix(String longer, String shorter) {
-    return longer.startsWith(shorter) ||
-        longer.trimLeft().startsWith(shorter.trimLeft());
   }
 
   /// Checks if streaming cleanup is needed when adopting server messages.
@@ -1128,5 +1186,71 @@ extension _ChatMessagesAdoption on ChatMessagesNotifier {
     }
 
     return false;
+  }
+
+  /// Stores what the shown answer has by now, where no run of its own does.
+  Future<void> _echoShownAnswer() async {
+    if (!_hasStreamingAssistant) return;
+    final activeId = _ref.read(activeConversationProvider)?.id;
+    if (activeId == null || activeId.isEmpty || isTemporaryChat(activeId)) {
+      return;
+    }
+    final db = _maybeDatabase();
+    if (db == null) {
+      return;
+    }
+    syncStreamingBuffer();
+    final messages = _messages;
+    final assistant = messages.lastOrNull;
+    if (assistant?.role != 'assistant' ||
+        assistant!.metadata?['transport'] == kDirectTransport ||
+        _writesHermesAnswer(_ref, activeId, assistant.id)) {
+      return;
+    }
+    final trailingUser = _trailingUserMessage(messages);
+    final ChatLocks locks;
+    try {
+      locks = _ref.read(chatLocksProvider);
+    } catch (_) {
+      return;
+    }
+    await _writeTurnEcho(
+      db: db,
+      locks: locks,
+      chatId: activeId,
+      trailingUser: trailingUser,
+      assistant: assistant,
+    );
+  }
+}
+
+/// The open chat after Open WebUI said that one of its prompts was settled before.
+extension ChatSettledPrompts on ChatMessagesNotifier {
+  /// Reads the chat again; whether [pending] waits no more in it.
+  Future<bool> readAfterSettledPrompt(
+    OpenWebUiPendingToolPrompt pending,
+  ) async {
+    final chatId = _ref.read(activeConversationProvider)?.id;
+    if (chatId == null) return false;
+    final api = _ref.read(apiServiceProvider);
+    final session = _ref.read(openWebUiAuthSessionEpochProvider);
+    try {
+      final pulled = await _ref
+          .read(syncEngineProvider.notifier)
+          .pullChatNow(chatId);
+      if (pulled == null ||
+          _disposed ||
+          !identical(_ref.read(apiServiceProvider), api) ||
+          !identical(_ref.read(openWebUiAuthSessionEpochProvider), session) ||
+          _ref.read(activeConversationProvider)?.id != chatId) {
+        return false;
+      }
+      _adoptServerMessages(pulled.messages, source: 'settled prompt');
+    } catch (_) {
+      return false;
+    }
+    final row = _messages.where((m) => m.id == pending.messageId).toList();
+    return findPendingOpenWebUiToolPrompt(row)?.prompt.identity !=
+        pending.prompt.identity;
   }
 }

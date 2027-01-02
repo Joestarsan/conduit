@@ -10,7 +10,10 @@ import 'package:clock/clock.dart';
 import 'package:conduit_core/database/database_provider.dart'
     show appDatabaseProvider, openWebUiCertifiedDatabaseServerProvider;
 import 'package:conduit_core/features/chat/providers/undecided_replies.dart'
-    show requestMayBeUnderWay;
+    show
+        requestMayBeUnderWay,
+        undecidedRepliesProvider,
+        undecidedReplyPauseProvider;
 import 'package:conduit_core/providers/app_providers.dart';
 import 'package:conduit_core/sync/sync_engine.dart' show syncEngineProvider;
 import 'package:conduit_protocol/conduit_protocol.dart';
@@ -30,6 +33,8 @@ void main() {
   late ChatsService chats;
   late TurnsService turns;
   late StepClock clock;
+  late EventBus events;
+  late Completer<void> nextLook;
 
   setUp(() async {
     final temporary = Directory.systemTemp.createTempSync('shared-replies');
@@ -40,6 +45,9 @@ void main() {
       overrides: [
         settingsOnClock(clock),
         socketServiceProvider.overrideWithValue(null),
+        undecidedReplyPauseProvider.overrideWithValue(
+          (_) => (nextLook = Completer<void>()).future,
+        ),
       ],
     );
     addTearDown(runtime.dispose);
@@ -50,7 +58,7 @@ void main() {
     )
       ..models = const ['kettle-model'];
     addTearDown(owui.close);
-    final events = EventBus();
+    events = EventBus();
     final accounts = AccountsService(runtime.container, events: events);
     addTearDown(accounts.dispose);
     final auth = AuthService(runtime.container);
@@ -112,6 +120,16 @@ void main() {
       };
   });
 
+  /// The next read asks the server. The last one is given to who reads the chat until
+  /// it is let go of, a turn of the event loop after it ended.
+  void readAnew() =>
+      runtime.container.invalidate(loadConversationProvider(_chat));
+
+  Future<ChatDetail?> opened() {
+    readAnew();
+    return chats.get(_chat);
+  }
+
   Future<void> notStored() async {
     final db = runtime.container.read(appDatabaseProvider)!;
     check(await db.chatsDao.getChat(_chat)).isNull();
@@ -131,6 +149,7 @@ void main() {
   }
 
   Future<RpcError> refused() async {
+    readAnew();
     try {
       await clock.during(
         turns.send(
@@ -149,7 +168,7 @@ void main() {
 
   test('the chat opens by its id, says that it takes replies, and names who '
       'asked', () async {
-    final chat = await chats.get(_chat);
+    final chat = await opened();
     check(chat).isNotNull();
     check(chat!.readOnly).isTrue();
     check(chat.abilities.takesReplies).isTrue();
@@ -160,13 +179,13 @@ void main() {
     await notStored();
 
     owui.chats.stored[_chat]!['write_access'] = false;
-    check((await chats.get(_chat))!.abilities.takesReplies).isFalse();
+    check((await opened())!.abilities.takesReplies).isFalse();
   });
 
   test('its replies ended while it is open, it is there to be read, and takes them '
       'again once they are allowed', () async {
     final row = shareByLink();
-    check((await chats.get(_chat))!.abilities.takesReplies).isTrue();
+    check((await opened())!.abilities.takesReplies).isTrue();
 
     // It is on a model of its own, not the account's.
     owui.models = const ['kettle-model', 'storm-model'];
@@ -174,30 +193,31 @@ void main() {
     final models = ModelsService(runtime.container, scopeOf: turns.scopeOf);
     addTearDown(models.dispose);
     await models.refresh(const RefreshModels());
-    Future<String?> model() async =>
-        (await models.list(const ModelListQuery(chatId: _chat))).selectedId;
+    Future<String?> model() async {
+      readAnew();
+      return (await models.list(const ModelListQuery(chatId: _chat))).selectedId;
+    }
+
     (owui.chats.shares['share-herons']!['chat'] as Map)['models'] = [
       'storm-model',
     ];
     check(await model()).equals('storm-model');
     // As Open WebUI has it then: no such chat, by its id.
     row.remove('write_access');
-    await pumpEventQueue();
     check(await model()).equals('storm-model');
     check(owui.chats.shareReads).isNotEmpty();
-    await pumpEventQueue();
-    final ended = (await chats.get(_chat))!;
+    final ended = (await opened())!;
     check(ended.summary.id).equals(_chat);
     check((ended.readOnly, ended.abilities.takesReplies)).equals((true, false));
     check(ended.messages.single.content).equals('Any herons?');
     check(ended.messages.single.authorName).equals('Wren');
 
     row['write_access'] = true;
-    check((await chats.get(_chat))!.abilities.takesReplies).isTrue();
+    check((await opened())!.abilities.takesReplies).isTrue();
 
     row.remove('write_access');
     owui.chats.shares.clear();
-    check(await chats.get(_chat)).isNull();
+    check(await opened()).isNull();
     await notStored();
   });
 
@@ -234,16 +254,16 @@ void main() {
         '${still ? 'as it is there to be read' : 'though it is not shared any more'}',
         () async {
       final row = shareByLink();
-      await chats.get(_chat);
+      await opened();
       row.remove('write_access');
       if (!still) owui.chats.shares.clear();
       check((await refused()).args).deepEquals({'reason': 'sharedReplies'});
-      check((await chats.get(_chat)) != null).equals(still);
+      check((await opened()) != null).equals(still);
       check(owui.chats.completions).isEmpty();
 
       // Allowed again, and opened again.
       row['write_access'] = true;
-      check((await chats.get(_chat))!.abilities.takesReplies).isTrue();
+      check((await opened())!.abilities.takesReplies).isTrue();
       await clock.during(
         turns
             .send(
@@ -269,15 +289,15 @@ void main() {
     );
     final db = runtime.container.read(appDatabaseProvider)!;
     Future<void> stays(String words) async {
+      readAnew();
       final kept = await drafts.save(DraftSave(chatId: _chat, text: words));
       check(because: words, kept.stored).isFalse();
       check(await db.select(db.composerDrafts).get()).isEmpty();
       await pumpEventQueue();
     }
 
-    await chats.get(_chat);
+    await opened();
     row.remove('write_access');
-    await pumpEventQueue();
     await stays('And storks?');
     owui.chats.shares.clear();
     await stays('And gulls?');
@@ -286,9 +306,8 @@ void main() {
     row
       ..['write_access'] = true
       ..remove('share_id');
-    await chats.get(_chat);
+    await opened();
     row.remove('write_access');
-    await pumpEventQueue();
     await stays('And terns?');
     check((await refused()).args).deepEquals({'reason': 'sharedReplies'});
 
@@ -329,8 +348,8 @@ void main() {
           .then((_) {}),
     );
     owui.chats.holdChatReads = null;
-    for (var opened = 0; opened < 2; opened++) {
-      final messages = (await chats.get(_chat))!.messages;
+    for (final _ in [1, 2]) {
+      final messages = (await opened())!.messages;
       check([for (final m in messages) m.content]).deepEquals([
         'Any herons?', 'And storks?', '', //
       ]);
@@ -339,16 +358,14 @@ void main() {
 
     // Its replies ended meanwhile, it waits there, too.
     final row = shareByLink();
-    check((await chats.get(_chat))!.abilities.takesReplies).isTrue();
+    check((await opened())!.abilities.takesReplies).isTrue();
     row.remove('write_access');
-    await pumpEventQueue();
-    final ended = (await chats.get(_chat))!;
+    final ended = (await opened())!;
     check(ended.abilities.takesReplies).isFalse();
     check([for (final m in ended.messages) m.content]).deepEquals([
       'Any herons?', 'And storks?', '', //
     ]);
     row['write_access'] = true;
-    await pumpEventQueue();
 
     owui.chats
       ..turnRefusal = null
@@ -375,7 +392,7 @@ void main() {
             .then((_) {}),
       ),
     );
-    final after = (await chats.get(_chat))!.messages;
+    final after = (await opened())!.messages;
     check([
       for (final m in after)
         if (m.role == 'user') m.content,
@@ -406,4 +423,74 @@ void main() {
     );
     check(await there()).isFalse();
   });
+
+  for (final (how, found) in <(String, Future<void> Function())>[
+    ('looked for by itself', () async => nextLook.complete()),
+    (
+      'looked for after its chat was closed',
+      () async {
+        turns.forgetIdle(_chat);
+        await pumpEventQueue();
+        nextLook.complete();
+      },
+    ),
+    ('found as the chat is read', () async => opened()),
+  ]) {
+    test('one $how tells the window what became of it', () async {
+    owui.chats
+      ..turnRefusal = {'detail': 'Bad gateway'}
+      ..dropHeldChats = true
+      ..chatReadsToPass = 2
+      ..holdChatReads = (Completer<void>()..complete());
+    var now = DateTime.now();
+    await withClock(
+      Clock(() => now),
+      () => clock.during(
+        turns
+            .send(
+              const SendTurn(
+                chatId: _chat,
+                model: 'kettle-model',
+                text: 'And storks?',
+              ),
+            )
+            .then((_) {}),
+      ),
+    );
+    owui.chats.holdChatReads = null;
+    final told = Completer<void>();
+    final failed = <Object?>[];
+    events.attach('window', (envelope) {
+      if (envelope.event == ConduitEventSpecs.chatsChanged.name &&
+          !told.isCompleted &&
+          !runtime.container.read(undecidedRepliesProvider).hasAny(_chat)) {
+        told.complete();
+      }
+      if (envelope.event == ConduitEvents.turnFailed) failed.add(envelope);
+    });
+    // As a window opens the chat.
+    void opens() => turns.catchUp(
+      'window',
+      const EventSubscription(scopes: [_chat], events: []),
+    );
+    opens();
+    check(failed).length.equals(1);
+    now = now.add(requestMayBeUnderWay);
+    await pumpEventQueue();
+    await withClock(Clock(() => now), found);
+    await clock.during(told.future);
+    opens();
+    check(because: 'it is told of no more', failed).length.equals(1);
+    final messages = (await opened())!.messages;
+    check([for (final m in messages) m.content]).deepEquals(['Any herons?']);
+    final drafts = DraftsService(
+      runtime.container,
+      temporary: turns.temporary,
+      windowsPickModels: true,
+    );
+    check(
+      (await drafts.get(const DraftRef(chatId: _chat))).text,
+    ).equals('And storks?');
+  });
+  }
 }

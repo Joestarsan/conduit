@@ -65,11 +65,10 @@ impl Recorder {
             let (tx, mut rx) = futures::channel::mpsc::unbounded();
             let config = SessionConfig {
                 // Never the pause: only Stop ends a recording.
-                pause_ms: LIMIT_MS,
                 no_speech_ms: LIMIT_MS,
                 limit_ms: LIMIT_MS,
-                keep_pcm: true,
                 final_wait: std::time::Duration::from_millis(0),
+                ..SessionConfig::new(LIMIT_MS, true)
             };
             let session = Session::spawn(config, voice::input(input.as_ref()), None, tx);
             if this
@@ -181,6 +180,22 @@ impl Recorder {
             Phase::Recording { since } => since.elapsed(),
             _ => std::time::Duration::ZERO,
         }
+    }
+}
+
+#[cfg(test)]
+impl Recorder {
+    /// Records without a microphone: what its session is told.
+    pub(crate) fn records_for_test(
+        &mut self,
+    ) -> std::sync::mpsc::Receiver<crate::voice::session::WorkerMsg> {
+        let (session, told) = Session::stand_in();
+        self._run = None;
+        self.session = Some(session);
+        self.phase = Phase::Recording {
+            since: Instant::now(),
+        };
+        told
     }
 }
 

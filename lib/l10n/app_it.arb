@@ -50,6 +50,7 @@
   "searchModels": "Cerca modelli...",
   "searchFiles": "Cerca file...",
   "errorMessage": "Qualcosa è andato storto. Riprova.",
+  "namedActionFailed": "“{action}” non ha funzionato. Riprova.",
   "closeButtonSemantic": "Chiudi",
   "loadingContent": "Caricamento contenuto",
   "noItems": "Nessun elemento",
@@ -1329,6 +1330,16 @@
   "@terminalNoServersConfigured": {
     "description": "Empty state shown when there are no terminal servers configured."
   },
+  "agentMachineOnly": "Questo agente gira su {machine}",
+  "@agentMachineOnly": {
+    "description": "Shown in the terminal lists of a chat with a coding agent (such as Codex or Claude Code), which runs on a terminal of its own: no other can be chosen there.",
+    "placeholders": {
+      "machine": {
+        "type": "String",
+        "example": "Build box"
+      }
+    }
+  },
   "folderMachineOnly": "In questa cartella si può usare solo {machine}",
   "@folderMachineOnly": {
     "description": "Shown in the terminal lists for a chat in an Open WebUI folder that fixes the machine its chats run on: no other terminal can be chosen there, and when the account cannot use that machine, the chat runs on none.",
@@ -1361,6 +1372,7 @@
   },
   "terminalShells": "Shell",
   "terminalShellsNote": "Una shell resta in esecuzione sul server finché non la termini, anche quando la sua pagina è chiusa.",
+  "terminalShellsNoteDirect": "Sono elencate solo le shell avviate da Conduit su questo dispositivo.",
   "terminalShellsNone": "Nessuna shell in esecuzione per questa pagina.",
   "terminalShellsOtherChats": "In altre chat",
   "terminalShellAnotherChat": "Un’altra chat",
@@ -1462,6 +1474,9 @@
   "channelJoin": "Unisciti al canale",
   "channelLeave": "Abbandona canale",
   "channelDelete": "Elimina canale",
+  "channelLeaveRefused": "Conduit non è riuscito ad abbandonare “{channel}”. Riprova.",
+  "deleteRefused": "Conduit non è riuscito a eliminare “{name}”. Riprova.",
+  "channelDeleteRefused": "Conduit non è riuscito a eliminare “{channel}”. Riprova.",
   "channelEdit": "Modifica canale",
   "channelDeleteConfirm": "Eliminare questo canale? Questa azione non può essere annullata.",
   "channelLeaveConfirm": "Abbandonare questo canale?",
@@ -1477,6 +1492,10 @@
   "channelMessageReact": "Reagisci",
   "channelMessageEdit": "Modifica",
   "channelMessageDelete": "Elimina",
+  "channelMessageDeleteTitle": "Eliminare questo messaggio?",
+  "channelMessageDeleteConfirm": "Viene eliminato per tutti nel canale.",
+  "channelMessageDeleteConfirmThread": "Viene eliminato per tutti nel canale, insieme al suo thread.",
+  "channelMessageDeleted": "Messaggio eliminato",
   "channelLoadError": "Impossibile caricare i canali",
   "channelSendError": "Impossibile inviare il messaggio",
   "channelDeleted": "Questo canale è stato eliminato",
@@ -1567,6 +1586,7 @@
   "globalSystemPromptEditorDescription": "Salvato nelle impostazioni utente Open WebUI e usato come prompt di sistema predefinito della chat.",
   "modelNoEditableServerRecord": "Questo modello non ha un record server modificabile.",
   "modelSystemPromptTitle": "Prompt di sistema di {modelName}",
+  "wordsNotSaved": "“{title}” non è stato salvato. Il tuo testo è ancora lì.",
   "modelSystemPromptEditorDescription": "Salvato in Open WebUI in params.system del modello.",
   "modelNoWriteAccessDescription": "Non hai accesso in scrittura a questo modello.",
   "unableToLoadFolder": "Impossibile caricare questa cartella.",
@@ -1588,7 +1608,7 @@
   "memoryDisabledDescription": "Le memorie salvate restano sul server, ma non saranno inserite nelle chat.",
   "manageMemories": "Gestisci memorie",
   "manageMemoriesDescription": "Aggiungi, modifica e rimuovi i fatti che il server ricorda su di te.",
-  "savedMemoriesCount": "{count} memorie salvate",
+  "savedMemoriesCount": "{count, plural, =1{1 memoria salvata} other{{count} memorie salvate}}",
   "memoryEditorDescription": "Mantieni le memorie brevi e specifiche, così il server può applicarle in modo coerente.",
   "memoryHint": "Esempio: preferisco risposte concise con esempi di codice.",
   "memoryTypeLabel": "Tipo",
@@ -1728,6 +1748,7 @@
   "@scrollToBottom": {
     "description": "Tooltip for the button that scrolls a chat to the newest message."
   },
+  "folderNameTaken": "Il nome «{name}» è già in uso.",
   "editFolder": "Modifica cartella",
   "@editFolder": {
     "description": "Title and menu label for editing a folder."
@@ -2022,6 +2043,8 @@
   "@editPhoto": {
     "description": "Action to edit the profile photo."
   },
+  "replyMessageDeleted": "Il messaggio a cui rispondi è stato eliminato",
+  "replySentAlone": "Il messaggio a cui hai risposto è stato eliminato. Il tuo è stato inviato come messaggio a sé.",
   "replyingToUser": "Risposta a {name}",
   "@replyingToUser": {
     "description": "Label shown above the channel composer when replying to a user.",
@@ -2276,10 +2299,6 @@
   "slidingSidebarDescription": "Mostra Note, Terminale e Canali sopra le tue chat invece che come schede e, su un telefono, lascia visibile parte della chat.",
   "settingsPrivacy": "Privacy",
   "settingsData": "Dati e connessione",
-  "settingsAccessibility": "Accessibilità",
-  "settingsReduceMotion": "Riduci movimento",
-  "settingsAnimationSpeed": "Velocità delle animazioni",
-  "settingsHighContrast": "Contrasto elevato",
   "settingsTransportSignIn": "Accedi a Open WebUI per cambiare la modalità di connessione.",
   "settingsAppearance": "Aspetto",
   "settingsAppearanceSubtitle": "Tema, tavolozza colori e lingua",
@@ -2296,6 +2315,10 @@
   "workspaceDenied": "Non hai il permesso di gestire questa sezione dell'area di lavoro.",
   "workspaceUnsupported": "Questo server non supporta la gestione dell'area di lavoro.",
   "workspaceLoadFailed": "Impossibile caricare l'area di lavoro.",
+  "workspaceModelKnowledgeUnread": "Impossibile caricare la conoscenza.",
+  "workspaceModelSkillsUnread": "Impossibile caricare le skill.",
+  "workspaceModelFiltersUnread": "Impossibile caricare i filtri.",
+  "workspaceModelActionsUnread": "Impossibile caricare le azioni.",
   "workspaceRetry": "Riprova",
   "workspaceSearchHint": "Cerca nelle risorse dell'area di lavoro",
   "workspaceLoadMore": "Carica altro",
@@ -2578,10 +2601,6 @@
   "@workspaceModelSaveFailed": {
     "description": "Error when saving the model fails."
   },
-  "workspaceModelDeleted": "Modello eliminato.",
-  "@workspaceModelDeleted": {
-    "description": "Confirmation that the model was deleted."
-  },
   "workspaceKnowledgeCreateTitle": "Nuova base di conoscenza",
   "@workspaceKnowledgeCreateTitle": {
     "description": "Title of the create form for a new knowledge base."
@@ -2605,10 +2624,6 @@
   "workspaceKnowledgeSaveFailed": "Impossibile salvare la base di conoscenza.",
   "@workspaceKnowledgeSaveFailed": {
     "description": "Error when saving a knowledge base fails."
-  },
-  "workspaceKnowledgeDeleted": "Base di conoscenza eliminata.",
-  "@workspaceKnowledgeDeleted": {
-    "description": "Confirmation that the knowledge base was deleted."
   },
   "workspaceKnowledgeDelete": "Elimina base di conoscenza",
   "@workspaceKnowledgeDelete": {
@@ -2743,7 +2758,11 @@
   },
   "workspaceKnowledgeFolderCreateFailed": "Impossibile creare la cartella.",
   "@workspaceKnowledgeFolderCreateFailed": {
-    "description": "Error when creating or renaming a knowledge base folder fails."
+    "description": "Error when creating a knowledge base folder fails."
+  },
+  "workspaceKnowledgeFolderRenameFailed": "Impossibile rinominare la cartella.",
+  "@workspaceKnowledgeFolderRenameFailed": {
+    "description": "Error when renaming a knowledge base folder fails."
   },
   "workspaceKnowledgeRenameFolder": "Rinomina cartella",
   "@workspaceKnowledgeRenameFolder": {
@@ -2944,10 +2963,6 @@
       }
     }
   },
-  "workspacePromptDeleted": "Prompt eliminato",
-  "@workspacePromptDeleted": {
-    "description": "Confirmation that a prompt was deleted."
-  },
   "workspacePromptSaved": "Prompt salvato",
   "@workspacePromptSaved": {
     "description": "Confirmation that a prompt was saved."
@@ -3031,10 +3046,6 @@
   "workspacePromptHistoryDeleteConfirmMessage": "Questa istantanea della versione verrà rimossa. L'operazione non può essere annullata.",
   "@workspacePromptHistoryDeleteConfirmMessage": {
     "description": "Confirmation dialog body for deleting a prompt version."
-  },
-  "workspacePromptHistoryDeleted": "Versione eliminata",
-  "@workspacePromptHistoryDeleted": {
-    "description": "Confirmation that a prompt version was deleted."
   },
   "workspacePromptHistoryDeleteProduction": "La versione di produzione attiva non può essere eliminata.",
   "@workspacePromptHistoryDeleteProduction": {
@@ -3137,10 +3148,6 @@
       }
     }
   },
-  "workspaceSkillDeleted": "Skill eliminata",
-  "@workspaceSkillDeleted": {
-    "description": "Confirmation that a skill was deleted."
-  },
   "workspaceSkillImport": "Importa skill",
   "@workspaceSkillImport": {
     "description": "Title of the JSON skill import sheet."
@@ -3181,7 +3188,6 @@
   "workspaceToolContentRequired": "Aggiungi il codice sorgente Python prima di salvare.",
   "workspaceToolWarning": "Gli strumenti eseguono codice Python arbitrario sul server. Aggiungi solo codice da fonti attendibili.",
   "workspaceToolSaved": "Strumento salvato",
-  "workspaceToolDeleted": "Strumento eliminato",
   "workspaceToolSaveFailed": "Impossibile salvare lo strumento.",
   "workspaceToolManageAccess": "Gestisci l'accesso",
   "workspaceToolClone": "Duplica",
@@ -3222,6 +3228,9 @@
   "workspaceValveEnabled": "Attivato",
   "workspaceValveDisabled": "Disattivato",
   "noteConflictCopyBadge": "Copia in conflitto",
+  "noteShownInCopy": "Il testo mostrato qui è in una copia in conflitto. La nota contiene l’altra versione.",
+  "noteCopyKept": "Questa nota è stata modificata in due posti. L’altra versione è in una copia in conflitto.",
+  "noteOpenCopy": "Apri copia",
   "noteConflictCopySuffix": " (copia in conflitto)",
   "notificationChannelDescription": "Avvisa quando qualcuno invia un messaggio in un canale o in un MD.",
   "notificationChannelMessagesDescription": "Risposte, messaggi dei canali e risposte completate",
@@ -3295,6 +3304,8 @@
   "notificationDeviceChatGone": "Questa chat non è più su questo dispositivo.",
   "notificationTemporaryChatGone": "Questa chat era temporanea e non è più disponibile.",
   "notificationsEnabledDescription": "Ricevi avvisi quando l'app è in background e all'interno dell'app.",
+  "notificationOtherChatsTitle": "Altre chat su questo dispositivo",
+  "notificationOtherChatsDescription": "Notifiche delle chat che non sono in Open WebUI.",
   "notificationsEnabledTitle": "Abilita le notifiche",
   "notificationsPermissionDenied": "Le notifiche sono disattivate nelle impostazioni di sistema.",
   "notificationsSubtitle": "Avvisi per risposte, messaggi e risposte completate",
@@ -3638,7 +3649,6 @@
   "hermesRoomRefreshFailed": "Impossibile aggiornare la stanza.",
   "hermesRoomGone": "Questa stanza non è più disponibile.",
   "hermesRoomNotRunning": "Hermes non sta eseguendo questa stanza al momento, quindi non può ricevere messaggi.",
-  "hermesRoomSendUnclear": "Hermes non ha confermato il messaggio. Invialo di nuovo; non verrà pubblicato due volte.",
   "hermesRoomStoppedCount": "{count, plural, =0{Non c'era nulla in esecuzione} =1{1 attività fermata} other{{count} attività fermate}}",
   "@hermesRoomStoppedCount": {"placeholders": {"count": {"type": "int", "example": "2"}}},
   "hermesRoomRefused": "Hermes ha rifiutato: {reason}",
@@ -3673,6 +3683,8 @@
   "hermesApprovalAlwaysSiteNote": "«Consenti sempre» aggiunge questo sito ai siti consentiti del profilo. Hermes non lo chiederà più in nessuna chat.",
   "hermesApprovalAccessReadOnly": "Sola lettura",
   "hermesApprovalAccessReadWrite": "Lettura e scrittura",
+  "hermesApprovalRestNotShown": "{count, plural, =1{Circa 1 altro carattere non è mostrato qui.} other{Circa altri {count} caratteri non sono mostrati qui.}}",
+  "hermesApprovalPartHidden": "Una parte è nascosta perché può contenere una password o una chiave.",
   "hermesClarificationTitle": "Hermes ha bisogno di un chiarimento",
   "hermesSudoTitle": "Hermes ha bisogno dell'accesso sudo",
   "hermesSecretTitle": "Hermes ha bisogno di un segreto",
@@ -3709,10 +3721,14 @@
   "markdownShowMoreLines": "{count, plural, =1{Mostra 1 riga in più} other{Mostra {count} righe in più}}",
   "@markdownShowMoreLines": {"placeholders":{"count":{"type":"int"}}},
   "markdownShowLess": "Mostra meno",
+  "assistantCallEndsAfterAnswer": "Termina la chiamata dopo la risposta",
+  "assistantCallEndsAfterAnswerAndroid": "Una chiamata avviata con l’assistente Android termina dopo averti risposto. Se la risposta ti chiede qualcosa, la chiamata continua.",
+  "assistantCallEndsAfterAnswerSiri": "Una chiamata avviata con Siri o Comandi Rapidi termina dopo averti risposto. Se la risposta ti chiede qualcosa, la chiamata continua.",
   "voiceHoldToTalkDescription": "Tieni premuto il pulsante del microfono mentre parli. Le chiamate Standard iniziano con il microfono disattivato. Un tocco breve attiva o disattiva ancora il microfono.",
   "voiceCallHoldRelease": "Rilascia per inviare",
   "voiceHoldRelease": "Rilascia per terminare",
   "voiceHoldBeside": "Rilascia per annullare",
+  "voiceCallChatWaits": "Guarda la chat, per favore: c'è qualcosa da approvare o a cui rispondere. Aspetto.",
   "voiceCallNoticeNothingHeard": "Non è stata sentita alcuna parola, quindi non è stato inviato nulla.",
   "voiceCallNoticeHoldTooLong": "Non puoi tenere premuto più a lungo.",
   "voiceBargeIn": "Interrompi",
@@ -3749,8 +3765,6 @@
   "hermesJobUpdated": "Attività pianificata aggiornata.",
   "hermesJobDeleteTitle": "Elimina attività",
   "hermesJobDeleteMessage": "Eliminare questa attività pianificata? Questa azione non può essere annullata.",
-  "hermesJobDeleteFailed": "Impossibile eliminare l'attività pianificata.",
-  "hermesJobDeleted": "Attività pianificata eliminata.",
   "hermesJobEditorEditTitle": "Modifica attività",
   "hermesJobNameHint": "Riepilogo giornaliero",
   "hermesJobPromptLabel": "Prompt",
@@ -3829,6 +3843,7 @@
   ,"directMcpContentRequestFailed": "Impossibile caricare questo contenuto MCP. Riprova."
   ,"directMcpContentUnsupported": "Questo elemento è binario o non è supportato. Scegli un prompt o una risorsa di testo."
   ,"directMcpContentChanged": "Questo elemento è cambiato sul server. Aggiorna e sceglilo di nuovo."
+  ,"directMcpContentPromptRenewed": "Questo prompt è cambiato sul server. Controllalo e continua."
   ,"directMcpContentTooLarge": "Questo contenuto è troppo grande per essere inserito."
   ,"directMcpContentComposerTooLarge": "La bozza e questo contenuto superano il limite di 256 KiB per messaggio. Accorcia la bozza o il contenuto e riprova."
   ,"directMcpContentLoading": "Caricamento dei contenuti MCP…"
@@ -4009,9 +4024,12 @@
   "personalToolSettingsOwnerChanged": "L'account connesso è cambiato, quindi non è stato salvato nulla. Riapri le impostazioni per continuare.",
   "personalToolSettingsInvalid": "Il server non ha accettato questi valori.",
   "noteReadOnlyNotice": "Questa nota è di sola lettura. Puoi leggerla, ma non modificarla.",
+  "folderChangeRefused": "Il tuo server non ha accettato la modifica alla cartella “{folder}”, quindi non è salvata lì.",
   "chatChangeRefused": "Il tuo server non ha accettato la modifica a “{title}”, quindi non è salvata lì.",
   "chatMoveRefused": "Il tuo server non ha spostato “{title}”. La chat è di nuovo dov'era.",
+  "chatDeleteRefused": "Il tuo server non ha eliminato “{title}”. La chat è di nuovo tra le tue chat.",
   "chatGoneFromServer": "“{title}” non è più sul tuo server, quindi la modifica non è stata salvata lì.",
+  "folderChangesRefused": "Il tuo server non ha accettato le modifiche a diverse cartelle.",
   "chatChangesRefused": "Il tuo server non ha accettato le modifiche a diverse chat.",
   "noteDeleteRefused": "Conduit non è riuscito a eliminare “{title}”. Solo chi può modificare la nota può eliminarla.",
   "notePages": "Pagine",
@@ -4094,14 +4112,17 @@
   "chatBranchMessageMissing": "Quella versione non è più disponibile.",
   "chatForkOffline": "Connettiti a internet per creare un ramo di questa chat.",
   "chatForkForbidden": "Il tuo account non può creare rami delle chat.",
+  "chatDuplicateForbidden": "Il tuo account non può duplicare le chat.",
   "chatForkSourceMissing": "Il server non ha più questa chat.",
   "chatForkUnsupported": "Questo server non può creare rami delle chat.",
   "chatForkFailed": "Impossibile creare un ramo di questa chat. Riprova.",
   "codeInterpreter": "Interprete di codice",
   "codeInterpreterDescription": "Esegui codice sul server per analizzare dati e creare file.",
   "codeInterpreterBrowserEngine": "Questo server esegue il codice nel browser web, cosa che Conduit non può ancora fare.",
+  "codeInterpreterTerminalOn": "Disattiva prima il terminale",
+  "offWhileFeatureOn": "Disattivato finché {feature} è attivo",
   "codeInterpreterUnavailable": "Non disponibile per questo server, account o modello.",
-  "folderProjectSettings": "Impostazioni del progetto",
+  "folderProjectSettings": "Impostazioni cartella",
   "folderProjectSettingsDescription": "Valori predefiniti per le nuove chat in questa cartella. Il server applica conoscenza e prompt di sistema a ogni chat al suo interno.",
   "folderProjectModels": "Modelli predefiniti",
   "folderProjectModelsHint": "Una nuova chat parte con il primo modello disponibile di questo elenco.",
@@ -4116,8 +4137,8 @@
   "folderProjectKindCollection": "Base di conoscenza",
   "folderProjectKindFile": "File",
   "folderProjectKindNote": "Nota",
-  "folderProjectOwnerChanged": "L'account connesso è cambiato, quindi non è stato salvato nulla. Riapri le impostazioni del progetto per continuare.",
-  "folderProjectReadOnly": "Questa cartella condivisa è di sola lettura, quindi le sue impostazioni del progetto non possono essere modificate.",
+  "folderProjectOwnerChanged": "L'account connesso è cambiato, quindi non è stato salvato nulla. Riapri le impostazioni della cartella per continuare.",
+  "folderProjectReadOnly": "Questa cartella condivisa è di sola lettura, quindi le sue impostazioni non possono essere modificate.",
   "folderProjectGone": "Questa cartella non è più disponibile.",
   "folderProjectModelFallbackNotice": "Il modello predefinito di questa cartella non è disponibile, quindi viene usato il tuo modello predefinito.",
   "@folderProjectMoveUp": {"placeholders": {"name": {"type": "String"}}},
@@ -4247,6 +4268,7 @@
   "calendarRsvpDeclined": "Non partecipo",
   "calendarRsvpPending": "Nessuna risposta",
   "calendarRsvpFailed": "Impossibile inviare la tua risposta.",
+  "calendarRsvpRefused": "Conduit non è riuscito a inviare la tua risposta a “{name}”. Riprova.",
   "calendarEventEdit": "Modifica",
   "calendarEventEditSeries": "Modifica serie",
   "calendarEventDelete": "Elimina",
@@ -4564,7 +4586,7 @@
   "chatMergeErrorOwnerChanged": "L'account o la chat sono cambiati, quindi l'unione è stata interrotta.",
   "chatComparisonStopAnswerAction": "Interrompi questa risposta",
   "chatMergeChooseDescription": "Scegli le risposte da unire. Selezionane almeno due; le originali restano invariate.",
-  "folderProjectComparisonFallbackNotice": "Non tutti i modelli salvati di questo progetto possono essere usati, quindi la chat parte con meno modelli. Un confronto ne usa esattamente due.",
+  "folderProjectComparisonFallbackNotice": "Non tutti i modelli salvati di questa cartella possono essere usati, quindi la chat parte con meno modelli. Un confronto ne usa esattamente due.",
   "advancedFeaturesFooter": "Aggiunge confronto tra modelli, impostazioni per chat, impostazioni degli strumenti, attività pianificate, connessioni personali, webhook e controlli dei dati. Disattivarlo li nasconde soltanto; ciò che è già configurato continua a funzionare.",
   "profileAdvancedFooter": "Mostrato perché Avanzate è attivo in Chat.",
   "advancedRequiredTitle": "Parte di Avanzate",
@@ -4899,6 +4921,10 @@
   "libreChatMcpConnect": "Connetti in LibreChat",
   "libreChatApprovalRun": "Consentire l’esecuzione di {tool}?",
   "libreChatQuestionProgress": "Domanda {current} di {total}",
+  "promptAnswerSending": "Invio della risposta…",
+  "promptAnswerUnsure": "Non è arrivata nessuna conferma. La tua risposta potrebbe essere arrivata oppure no.",
+  "promptAnswerCountsOnce": "Puoi inviare di nuovo la stessa risposta. Conta una sola volta.",
+  "promptAnswerSendAgain": "Invia di nuovo",
   "libreChatAnswerFailed": "Impossibile inviare la risposta. Riprova.",
   "libreChatApprovalRespond": "Rispondi",
   "libreChatApprovalArguments": "Argomenti (JSON)",
@@ -4915,6 +4941,7 @@
   "libreChatChangeServer": "Usa un altro server",
   "libreChatSessionEnded": "La tua sessione su {server} è scaduta. Accedi di nuovo.",
   "libreChatDuplicateChat": "Duplica chat",
+  "chatCopying": "Duplicazione…",
   "libreChatCopyFailed": "Impossibile copiare la chat. Controlla la connessione e riprova.",
   "libreChatMemoryKeyLabel": "Chiave",
   "libreChatMemoryKeyHint": "es. preferenze",
@@ -4939,6 +4966,7 @@
   "hermesBranchFromHere": "Dirama da qui",
   "hermesBranchFailed": "Impossibile diramare questa chat. Riprova.",
   "hermesUndoLastTurn": "Annulla l’ultimo scambio",
+  "hermesUndoingLastTurn": "Annullamento…",
   "hermesUndoLastTurnDone": "Ultimo scambio annullato.",
   "hermesUndoLastTurnFailed": "Impossibile annullare l’ultimo scambio. Riprova.",
   "hermesArchivedLoadError": "Impossibile caricare le chat archiviate.",
@@ -4957,6 +4985,8 @@
   "@hermesChangedFiles": {"placeholders": {"count": {"type": "int"}}},
   "hermesChangedFilesMore": "{count, plural, one{Un altro file} other{Altri {count} file}}",
   "@hermesChangedFilesMore": {"placeholders": {"count": {"type": "int"}}},
+  "hermesWantedToShow": "Hermes voleva mostrare",
+  "hermesShownOnItsComputer": "Sul computer di Hermes, quindi non si può aprire qui",
   "hermesDiffUnnamedFile": "File modificato",
   "hermesDiffLineCounts": "Righe aggiunte: {added}, rimosse: {removed}",
   "@hermesDiffLineCounts": {"placeholders": {"added": {"type": "int"}, "removed": {"type": "int"}}},
@@ -5195,6 +5225,7 @@
     }
   },
   "hermesMcpActionFailed": "L'azione MCP di Hermes non è riuscita.",
+  "hermesMcpNotReloaded": "Salvato. Le chat di Hermes aperte potrebbero non avere ancora la modifica.",
   "hermesMcpKeepsValues": "Hermes conserva ogni valore per {name}.",
   "@hermesMcpKeepsValues": {
     "placeholders": {
@@ -5499,6 +5530,8 @@
   "pushExplainSettingUp": "Conduit sta registrando questo dispositivo sul server.",
   "pushExplainVerifying": "Il server sta inviando una notifica di prova a questo dispositivo.",
   "pushExplainNotificationsOff": "Il push è configurato, ma le notifiche sono disattivate per questo account, quindi non vengono mostrate.",
+  "pushStatusOtherChatsOff": "Attivo · Notifiche disattivate su questo dispositivo",
+  "pushExplainOtherChatsOff": "Il push è configurato, ma le notifiche di Hermes sono disattivate su questo dispositivo, quindi non vengono mostrate.",
   "pushExplainNeedsAdminSetup": "Il push richiede la funzione open source Conduit Push su questo server e solo un admin può installarla. Invia al tuo admin il link di configurazione.",
   "pushExplainCanInstall": "Il push richiede la funzione open source Conduit Push su questo server. Sei admin, quindi puoi installarla ora.",
   "pushExplainUpdateAvailable": "Il push funziona. Questa app include una versione più recente della funzione Conduit Push.",
@@ -5613,6 +5646,11 @@
     }
   },
   "hermesShowScheduledRunsAction": "Mostra",
+  "hermesGroupByProject": "Raggruppa per progetto",
+  "hermesGroupByProjectDescription": "Le tue chat di Hermes compaiono sotto il progetto a cui appartengono.",
+  "hermesGroupByProjectNeedsGateway": "Richiede una connessione Desktop Gateway.",
+  "hermesNoProject": "Nessun progetto",
+  "hermesProjectsTooOld": "Aggiorna Hermes per raggruppare le chat per progetto.",
   "voiceCallLibreChatUnavailable": "Le chiamate vocali non sono disponibili nelle chat di LibreChat.",
   "voiceCallModelRequired": "Scegli un modello prima di avviare una chiamata vocale.",
   "@voiceCallModelRequired": {"description": "Why a voice call can't start: no model is chosen."},
@@ -5920,6 +5958,25 @@
   "artifactNoChanges": "Le modifiche fatte qui non vengono salvate e la pagina non può usare i tuoi strumenti. Per farlo, aprila in un browser.",
   "artifactMissingFiles": "Non è stato possibile caricare qui alcuni file di questa pagina, quindi alcune parti potrebbero mancare.",
   "artifactLeft": "Questa pagina ha provato ad andare a un altro indirizzo, cosa che qui non è possibile. Per farlo, aprila in un browser.",
+  "sidebarLibraryTab": "Libreria",
+  "artifacts": "Artefatti",
+  "artifactsSearch": "Cerca artefatti",
+  "artifactsAll": "Tutti",
+  "artifactsMine": "I miei",
+  "artifactsShared": "Condivisi con me",
+  "artifactsEmpty": "Ancora nessun artefatto",
+  "artifactsEmptyHint": "Quando un modello crea una pagina per te in una chat, come un registro o un gioco, il tuo server la conserva e la trovi qui.",
+  "artifactsNoMatch": "Nessun artefatto corrisponde.",
+  "artifactsShowAll": "Mostra tutti gli artefatti",
+  "artifactsLoadFailed": "Impossibile caricare i tuoi artefatti.",
+  "artifactsOffline": "I tuoi artefatti si trovano sul tuo server, che al momento non è raggiungibile.",
+  "artifactsSignedOut": "Accedi di nuovo per vedere i tuoi artefatti.",
+  "artifactsNotAllowed": "Questo account non può usare gli artefatti su questo server.",
+  "artifactDeleteTitle": "Eliminare “{title}”?",
+  "artifactDeleteMessage": "Viene eliminato per tutte le persone con cui è condiviso, insieme a tutto ciò che vi è salvato. L'operazione non può essere annullata.",
+  "artifactNotDeleted": "L'artefatto non è stato eliminato.",
+  "artifactDeleteOffline": "Il tuo server non è raggiungibile, quindi l'artefatto potrebbe non essere stato eliminato.",
+  "artifactOpen": "Apri",
   "artifactUntitled": "Pagina senza titolo",
   "artifactOffline": "Questa pagina si trova sul tuo server, che al momento non è raggiungibile.",
   "artifactSignedOut": "Accedi di nuovo per aprire questa pagina.",
@@ -5977,6 +6034,7 @@
   "nativeChatPageSelectText": "Seleziona testo",
   "nativeChatPageFormula": "Formula",
   "nativeChatPageDiagram": "Diagramma",
+  "pluginDrawingNotShown": "Un plugin ha creato un disegno qui. Conduit non può mostrarlo.",
   "contextCompacted": "Contesto compattato",
   "compactingContext": "Compattazione del contesto…",
   "contextCompactionFailed": "Compattazione del contesto non riuscita",
@@ -6070,6 +6128,7 @@
   "chatShareUnavailableHermes": "Le chat di Hermes non hanno link da condividere.",
   "chatShareUnavailableReadOnly": "Questa chat appartiene a qualcun altro, quindi non puoi condividerla.",
   "chatShareUnavailableUnsent": "Questa chat non è ancora sul tuo server. Potrai condividerla quando ci sarà.",
+  "composerSkillsLeftOut": "Questo modello non può usare le skill di Open WebUI, quindi vengono inviate come testo semplice: {names}",
   "chatContextNotTaken": "Questo modello non può usare note, conoscenze o pagine web. Rimuovile per inviare.",
   "visualizationFallbackTitle": "Visualizzazione",
   "visualizationDrawingPreview": "Disegno dell’anteprima…",
@@ -6092,6 +6151,7 @@
   "serverTakesHttpsOnly": "Questo server accetta messaggi solo al suo indirizzo https. Cambia il suo indirizzo in Impostazioni › Account › Indirizzi.",
   "tailscaleAlwaysNotInBuild": "Questo server è impostato per usare sempre Tailscale, che non è incluso in questa build.",
   "tailscaleAlwaysNoRoute": "Questo server è impostato per usare sempre Tailscale, ma Tailscale non ha una route verso il suo indirizzo.",
+  "tailscaleNotAllowed": "Conduit non è autorizzato a raggiungere questo server tramite la tua tailnet. Controlla le regole di accesso della tailnet.",
   "savedServersUnread": "Conduit non può connettersi perché non è riuscito a leggere l'elenco dei server salvati: riavvia Conduit o imposta il Routing Tailscale di questo server su Solo diretto.",
   "webPageServersUnread": "Impossibile mostrare questa pagina perché Conduit non è riuscito a leggere l'elenco dei server salvati. Riavvia Conduit.",
   "tailscaleAlwaysNotSavedNotConnected": "Non modificato: Sempre richiede Tailscale, e Tailscale non è connesso.",
@@ -6100,6 +6160,7 @@
   "tailscaleAlwaysNote": "Conduit si collega a questo server solo tramite Tailscale. Finché Tailscale non è connesso, non si collega affatto. Alcuni video dal vivo nelle sue pagine web non funzionano.",
   "toolSignInNotSetUp": "L'accesso a questo strumento non è configurato correttamente sul server. Rivolgiti a un amministratore.",
   "toolSignInMessageSentWithout": "{tool} richiede il tuo accesso, quindi il messaggio è stato inviato senza questo strumento.",
+  "toolMessageSentWithout": "Il messaggio è stato inviato senza {tool}.",
   "toolSignInsTitle": "Accessi agli strumenti",
   "toolSignInsDescription": "Strumenti di questo server a cui hai effettuato l'accesso",
   "toolSignInsNone": "Non hai effettuato l'accesso a nessuno strumento.",
@@ -6147,5 +6208,13 @@
   "answerErrorLibreChatHttpsOnly": "Questo server accetta messaggi, modifiche e file solo al suo indirizzo https. Accedi di nuovo a quell’indirizzo in Impostazioni › Account › Aggiungi account.",
   "serverTakesFilesHttpsOnly": "Questo server accetta file solo al suo indirizzo https. Cambia il suo indirizzo in Impostazioni › Account › Indirizzi.",
   "shortcutFocusMessageBox": "Vai alla casella del messaggio",
-  "shortcutDictate": "Avvia o interrompi la dettatura"
+  "shortcutDictate": "Avvia o interrompi la dettatura",
+  "libreChatToolSignIn": "Accedi a {server} in LibreChat sul web",
+  "@libreChatToolSignIn": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  }
 }

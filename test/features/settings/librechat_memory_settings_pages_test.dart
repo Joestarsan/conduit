@@ -82,57 +82,210 @@ void main() {
     );
   });
 
-  testWidgets('an empty value goes to the server, which says whether it '
-      'takes it', (tester) async {
-    final rig = await _open(tester, {
-      'work': 'Engineer',
-    }, refusal: 'A memory needs a value.');
-    await rig.openPage(_work);
+  testWidgets('a memory saved closes its page at once; refused, that is told, '
+      'and the page has the words and the reason again', (tester) async {
+    for (final (page, key, value, reason) in [
+      (_work, 'work', '', 'A memory needs a value.'),
+      (_work, 'job', 'Engineer', 'Memory with this key already exists.'),
+      (libreChatMemoryNewPageId, 'tone', 'Concise', 'Too many memories.'),
+    ]) {
+      final rig = await _open(tester, {'work': 'Engineer'}, refusal: reason);
+      await rig.openPage(page);
+      await rig.change(libreChatMemoryRowId('key', page), key);
+      await rig.change(libreChatMemoryRowId('value', page), value);
+      final gate = rig.memories.saveGate = Completer<void>();
 
-    await rig.change(libreChatMemoryRowId('value', _work), '');
-    await rig.change(libreChatMemoryRowId('save', _work), true);
+      await rig.change(libreChatMemoryRowId('save', page), true);
+      expect(rig.closed, [page]);
+      expect(rig.said, isEmpty);
 
-    expect(rig.memories.saves.single.value, '');
-    expect(
-      rig.rows(_work).first.title,
-      'A change wasn\'t saved.\n'
-      'LibreChat says: "A memory needs a value."',
-    );
-    expect(rig.closed, isEmpty);
+      gate.complete();
+      await tester.pump();
+      final told = 'A change wasn\'t saved.\nLibreChat says: "$reason"';
+      expect(rig.said, [told]);
+      expect(rig.memories.saves.single.value, value);
+
+      await rig.openPage(libreChatMemoriesPageId);
+      await rig.openPage(page);
+      expect(rig.rows(page).first.title, told);
+      Object? field(String name) => rig
+          .rows(page)
+          .singleWhere((row) => row.id == libreChatMemoryRowId(name, page))
+          .value;
+      expect((field('key'), field('value')), (key, value));
+    }
   });
 
-  testWidgets("a refusal shows the server's reason and keeps the draft", (
+  testWidgets('a refusal that comes after something newer was asked of the memory '
+      'leaves nothing on its page', (tester) async {
+    for (final newer in ['save', 'delete']) {
+      final rig = await _open(tester, {'work': 'Engineer'});
+      await rig.openPage(_work);
+      await rig.change(libreChatMemoryRowId('value', _work), 'Older');
+      final older = rig.memories.saveGate = Completer<void>();
+      await rig.change(libreChatMemoryRowId('save', _work), true);
+
+      await rig.openPage(libreChatMemoriesPageId);
+      await rig.openPage(_work);
+      await rig.change(libreChatMemoryRowId('value', _work), 'Newer');
+      rig.memories
+        ..saveGate = null
+        ..deleteGate = Completer<void>();
+      await rig.change(libreChatMemoryRowId(newer, _work), true);
+      older.completeError(
+        const LibreChatApiException(message: 'No.', said: true),
+      );
+      await tester.pump();
+      expect(rig.said, hasLength(1));
+
+      for (final page in [_work, libreChatMemoryNewPageId]) {
+        await rig.openPage(libreChatMemoriesPageId);
+        await rig.openPage(page);
+        final shown = rig.rows(page).map((row) => '${row.title} ${row.value}');
+        expect(shown.join(), isNot(contains('Older')));
+        expect(shown.join(), isNot(contains('No.')));
+      }
+    }
+  });
+
+  testWidgets('one that is deleted while it is still being added, or renamed, leaves '
+      'nothing typed either', (tester) async {
+    for (final (page, key) in [(libreChatMemoryNewPageId, 'tone'), (_work, 'job')]) {
+      final rig = await _open(tester, {'work': 'Engineer'});
+      rig.memories.showsAtOnce = true;
+      await rig.openPage(page);
+      await rig.change(libreChatMemoryRowId('key', page), key);
+      await rig.change(libreChatMemoryRowId('value', page), 'Older');
+      final saving = rig.memories.saveGate = Completer<void>();
+      await rig.change(libreChatMemoryRowId('save', page), true);
+      await rig.openPage(libreChatMemoriesPageId);
+      final shown = '$libreChatMemoryPagePrefix$key';
+      await rig.openPage(shown);
+      await rig.change(libreChatMemoryRowId('delete', shown), true);
+      expect(rig.memories.deleted, [key]);
+      saving.completeError(
+        const LibreChatApiException(message: 'No.', said: true),
+      );
+      await tester.pump();
+
+      await rig.openPage(libreChatMemoriesPageId);
+      await rig.openPage(page);
+      final rows = rig.rows(page).map((row) => '${row.title} ${row.value}');
+      expect(rows.join(), isNot(contains('Older')));
+    }
+  });
+
+  testWidgets('a refusal is not told once another account came while the list was '
+      'drawn', (tester) async {
+    final rig = await _open(tester, {'work': 'Engineer'}, refusal: 'No.');
+    await rig.openPage(_work);
+    await rig.change(libreChatMemoryRowId('value', _work), 'Sailor');
+    final answer = rig.memories.saveGate = Completer<void>();
+    await rig.change(libreChatMemoryRowId('save', _work), true);
+    (rig.container.read(settingsSurfaceProvider) as _Surface).drawing =
+        rig.switchAccount;
+    answer.complete();
+    await tester.pump();
+    expect(rig.said, isEmpty);
+  });
+
+  testWidgets('what was typed for a memory, or for a new one, and refused as its key is '
+      'taken, outlasts the delete of the memory that has the key', (tester) async {
+    for (final page in [_work, libreChatMemoryNewPageId]) {
+      final rig = await _open(tester, {
+        'work': 'Engineer',
+        'job': 'Painter',
+      }, refusal: 'Taken.');
+      await rig.openPage(page);
+      await rig.change(libreChatMemoryRowId('key', page), 'job');
+      await rig.change(libreChatMemoryRowId('value', page), 'Sailor');
+      await rig.change(libreChatMemoryRowId('save', page), true);
+      await tester.pump();
+      expect(rig.said, hasLength(1));
+
+      const other = '${libreChatMemoryPagePrefix}job';
+      await rig.openPage(libreChatMemoriesPageId);
+      await rig.openPage(other);
+      await rig.change(libreChatMemoryRowId('delete', other), true);
+      await rig.openPage(libreChatMemoriesPageId);
+      await rig.openPage(page);
+      expect(
+        rig.rows(page).map((row) => row.value),
+        contains('Sailor'),
+        reason: page,
+      );
+    }
+  });
+
+  testWidgets('two memories added one after the other, and both refused, are each '
+      'there to add again', (tester) async {
+    final rig = await _open(tester, {}, refusal: 'Too many memories.');
+    const page = libreChatMemoryNewPageId;
+    final gate = rig.memories.saveGate = Completer<void>();
+    for (final key in ['tone', 'pace']) {
+      await rig.openPage(libreChatMemoriesPageId);
+      await rig.openPage(page);
+      await rig.change(libreChatMemoryRowId('key', page), key);
+      await rig.change(libreChatMemoryRowId('save', page), true);
+    }
+    gate.complete();
+    await tester.pump();
+    final again = <Object?>[];
+    for (var i = 0; i < 2; i++) {
+      await rig.openPage(libreChatMemoriesPageId);
+      await rig.openPage(page);
+      again.add(
+        rig
+            .rows(page)
+            .singleWhere((row) => row.id == libreChatMemoryRowId('key', page))
+            .value,
+      );
+    }
+    expect(again, unorderedEquals(['tone', 'pace']));
+  });
+
+  testWidgets('what one account typed is on no page of the next', (
     tester,
   ) async {
-    final rig = await _open(tester, {
-      'work': 'Engineer',
-    }, refusal: 'Memory with this key already exists.');
+    final rig = await _open(tester, {'work': 'Engineer'}, refusal: 'No.');
     await rig.openPage(_work);
-
-    await rig.change(libreChatMemoryRowId('key', _work), 'job');
+    await rig.change(libreChatMemoryRowId('value', _work), 'Secret');
     await rig.change(libreChatMemoryRowId('save', _work), true);
+    await tester.pump();
+    expect(rig.said, hasLength(1));
 
-    expect(rig.memories.saves.single.originalKey, 'work');
-    final rows = rig.rows(_work);
-    expect(
-      rows.first.title,
-      'A change wasn\'t saved.\n'
-      'LibreChat says: "Memory with this key already exists."',
-    );
-    expect(
-      rows
-          .singleWhere((row) => row.id == libreChatMemoryRowId('key', _work))
-          .value,
-      'job',
-    );
-    expect(rig.closed, isEmpty);
+    rig.switchAccount();
+    await rig.openPage(libreChatMemoriesPageId);
+    await rig.openPage(_work);
+    expect(rig.rows(_work).map((row) => row.value), isNot(contains('Secret')));
+  });
 
-    // One the app has a sentence of its own for is said with that.
-    rig.memories.failure = const LibreChatSessionExpiredException();
-    await rig.change(libreChatMemoryRowId('save', _work), true);
+  testWidgets('the switch goes over at once with the words under it, and back '
+      'with the reason where it is refused', (tester) async {
+    final rig = await _open(tester, {'work': 'Engineer'});
+    (Object?, String?) shown() {
+      final section = rig
+          .page(libreChatMemoriesPageId)
+          .sections
+          .singleWhere(
+            (it) => it.items.any((row) => row.id == libreChatMemoriesEnabledId),
+          );
+      return (section.items.single.value, section.footer);
+    }
+
+    final answer = rig.memories.switching = Completer<bool>();
+    await rig.change(libreChatMemoriesEnabledId, false);
+    expect(shown(), (false, _l10n.memoryDisabledDescription));
+
+    answer.completeError(
+      const LibreChatApiException(message: 'Not for this role.', said: true),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(shown(), (true, _l10n.memoryEnabledDescription));
     expect(
-      rig.rows(_work).first.title,
-      AppLocalizationsEn().answerErrorSignedOut('LibreChat'),
+      rig.rows(libreChatMemoriesPageId).first.title,
+      contains('Not for this role.'),
     );
   });
 
@@ -182,29 +335,25 @@ void main() {
     expect(titles, isNot(contains('work')));
   });
 
-  testWidgets('a save answered after its page was left and opened again '
-      'leaves the new visit alone', (tester) async {
+  testWidgets('a save answered once its page is open again leaves the new visit '
+      'alone', (tester) async {
     final rig = await _open(tester, {'work': 'Engineer'});
     const page = libreChatMemoryNewPageId;
     await rig.openPage(page);
     await rig.change(libreChatMemoryRowId('key', page), 'tone');
     await rig.change(libreChatMemoryRowId('value', page), 'Concise');
     final gate = rig.memories.saveGate = Completer<void>();
-    final saving = rig.module.handleChange(
-      libreChatMemoryRowId('save', page),
-      true,
-      _l10n,
-    );
-    await tester.pump();
+    await rig.change(libreChatMemoryRowId('save', page), true);
+    expect(rig.closed, [page]);
 
     // Back on the list, then Add Memory again, before the save is answered.
     await rig.openPage(libreChatMemoriesPageId);
     await rig.openPage(page);
     gate.complete();
-    await rig._settle(saving);
+    await tester.pump();
 
     expect(rig.memories.saves, hasLength(1));
-    expect(rig.closed, isEmpty);
+    expect(rig.closed, [page]);
   });
 
   testWidgets('delete asks first, then deletes and goes back', (tester) async {
@@ -219,6 +368,43 @@ void main() {
 
     expect(rig.memories.deleted, ['work']);
     expect(rig.closed, [_work]);
+  });
+
+  testWidgets('a memory deleted leaves its page at once, and is said by name '
+      'when that is refused', (tester) async {
+    final rig = await _open(tester, {'work': 'Engineer'});
+    await rig.openPage(_work);
+    final answer = rig.memories.deleteGate = Completer<void>();
+
+    await rig.change(libreChatMemoryRowId('delete', _work), true);
+    expect(rig.closed, [_work]);
+    expect(rig.said, isEmpty);
+    Iterable<String?> listed() =>
+        rig.rows(libreChatMemoriesPageId).map((row) => row.title);
+    await rig.openPage(libreChatMemoriesPageId);
+    expect(listed(), isNot(contains('work')));
+
+    answer.completeError(
+      const LibreChatApiException(message: 'Not for you.', said: true),
+    );
+    await tester.pump();
+    expect(listed(), contains('work'));
+    expect(rig.said.single, contains(_l10n.deleteRefused('work')));
+    expect(rig.said.single, contains('Not for you.'));
+  });
+
+  testWidgets('a refused delete is not told to the account whose list was '
+      'opened since', (tester) async {
+    final rig = await _open(tester, {'work': 'Engineer'});
+    await rig.openPage(_work);
+    final answer = rig.memories.deleteGate = Completer<void>();
+    await rig.change(libreChatMemoryRowId('delete', _work), true);
+    rig.switchAccount();
+    await rig.openPage(libreChatMemoriesPageId);
+
+    answer.completeError(const LibreChatApiException(message: 'No.'));
+    await tester.pump();
+    expect(rig.said, isEmpty);
   });
 
   testWidgets('without leave to change memories, rows only read and the '
@@ -302,6 +488,10 @@ final class _FakeMemories extends LibreChatMemoriesController {
   Completer<void>? saveGate;
   final List<String> deleted = [];
 
+  /// Holds a delete back until completed, when set.
+  Completer<void>? deleteGate;
+  String? _leaving;
+
   /// How many reads fail before one succeeds.
   int failedReads;
 
@@ -322,7 +512,8 @@ final class _FakeMemories extends LibreChatMemoriesController {
     memories: LibreChatMemories(
       memories: [
         for (final entry in saved.entries)
-          LibreChatMemory(key: entry.key, value: entry.value, tokenCount: 5),
+          if (entry.key != _leaving)
+            LibreChatMemory(key: entry.key, value: entry.value, tokenCount: 5),
       ],
       totalTokens: saved.length * 5,
       tokenLimit: 20,
@@ -337,23 +528,96 @@ final class _FakeMemories extends LibreChatMemoriesController {
     required String value,
   }) async {
     saves.add((originalKey: originalKey, key: key, value: value));
-    await saveGate?.future;
+    final before = {...saved};
+    if (showsAtOnce) _put(originalKey, key, value);
+    try {
+      await saveGate?.future;
+    } catch (_) {
+      if (showsAtOnce) {
+        saved
+          ..clear()
+          ..addAll(before);
+      }
+      rethrow;
+    }
     if (failure case final failure?) throw failure;
     final refusal = this.refusal;
     if (refusal != null) {
       throw LibreChatApiException(message: refusal, said: true);
     }
+    _put(originalKey, key, value);
+    ref.invalidateSelf();
+  }
+
+  /// Whether a save shows before it is answered.
+  var showsAtOnce = false;
+
+  void _put(String? originalKey, String key, String value) {
     saved
       ..remove(originalKey)
       ..[key] = value;
-    ref.invalidateSelf();
+    state = AsyncData(_read());
+  }
+
+  /// What the switch is told, when set; it shows at once either way.
+  Completer<bool>? switching;
+
+  @override
+  Future<bool> setEnabled(bool enabled) async {
+    LibreChatMemoryState turned(bool on) =>
+        LibreChatMemoryState(memories: _read().memories, enabled: on);
+    state = AsyncData(turned(enabled));
+    try {
+      return await switching!.future;
+    } catch (_) {
+      state = AsyncData(turned(!enabled));
+      rethrow;
+    }
   }
 
   @override
   Future<void> delete(String key) async {
     deleted.add(key);
-    saved.remove(key);
-    ref.invalidateSelf();
+    _leaving = key;
+    state = AsyncData(_read());
+    try {
+      await deleteGate?.future;
+      saved.remove(key);
+    } finally {
+      _leaving = null;
+      state = AsyncData(_read());
+    }
+  }
+}
+
+/// Keeps what Settings says over its pages.
+final class _Surface extends SettingsSurface {
+  _Surface(super.ref);
+
+  final said = <String>[];
+
+  @override
+  Future<void> say(
+    AppLocalizations l10n,
+    String message, {
+    bool isError = false,
+    bool foreignWords = false,
+    bool Function()? whileMeant,
+  }) async {
+    if (whileMeant?.call() ?? true) said.add(message);
+  }
+
+  /// Runs while a page is being drawn.
+  void Function()? drawing;
+
+  @override
+  Future<bool> applyDetail(
+    NativeSheetDetailConfig detail, {
+    List<NativeSheetDetailConfig> detailSheets = const [],
+  }) async {
+    final drawn = await super.applyDetail(detail, detailSheets: detailSheets);
+    drawing?.call();
+    return drawn;
   }
 }
 
@@ -412,6 +676,9 @@ final class _Rig {
     return [...detail.items, for (final s in detail.sections) ...s.items];
   }
 
+  List<String> get said =>
+      (container.read(settingsSurfaceProvider) as _Surface).said;
+
   List<String> get closed => [
     for (final MapEntry(:key, :value)
         in container.read(settingsPagesProvider).closeRequests.entries)
@@ -468,6 +735,7 @@ Future<_Rig> _open(
     // page's own handling of it shows.
     retry: (_, _) => null,
     overrides: [
+      settingsSurfaceProvider.overrideWith(_Surface.new),
       libreChatCapabilitiesProvider.overrideWith((ref) async => capabilities),
       libreChatMemoriesProvider.overrideWith(() => memories),
       activeLibreChatAccountProvider.overrideWith((ref) => ref.watch(inCharge)),

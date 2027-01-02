@@ -83,10 +83,6 @@
   "slidingSidebarDescription": "Pokazuje Notatki, Terminal i Kanały nad listą czatów zamiast jako karty, a na telefonie zostawia część czatu na widoku.",
   "settingsPrivacy": "Prywatność",
   "settingsData": "Dane i połączenie",
-  "settingsAccessibility": "Dostępność",
-  "settingsReduceMotion": "Ogranicz ruch",
-  "settingsAnimationSpeed": "Szybkość animacji",
-  "settingsHighContrast": "Wysoki kontrast",
   "settingsTransportSignIn": "Zaloguj się do Open WebUI, aby zmienić tryb połączenia.",
   "settingsAppearance": "Wygląd",
   "@settingsAppearance": {
@@ -295,6 +291,13 @@
   "errorMessage": "Coś poszło nie tak. Spróbuj ponownie.",
   "@errorMessage": {
     "description": "Generic error message for unexpected failures."
+  },
+  "namedActionFailed": "„{action}”: nie udało się. Spróbuj ponownie.",
+  "@namedActionFailed": {
+    "description": "Something didn't work, said where it can't be seen what that was: a notice after its menu, sheet or page is gone. {action} is the name of what was pressed, as its button or row has it, such as “Group by Project” or “Delete Memory”.",
+    "placeholders": {
+      "action": {"type": "String"}
+    }
   },
   "closeButtonSemantic": "Zamknij",
   "@closeButtonSemantic": {
@@ -2330,6 +2333,18 @@
   "@noteConflictCopyBadge": {
     "description": "Badge label shown on a conflict-copy note in the list and editor so the user understands two copies of the note exist."
   },
+  "noteShownInCopy": "Tekst widoczny tutaj jest w kopii konfliktowej. Sama notatka ma drugą wersję.",
+  "@noteShownInCopy": {
+    "description": "In an open note, while somebody writes in it: the note was changed on another device too, the text on screen was kept in a conflict copy, and the note holds the other device's text, which shows once the writing rests. In the Mac app it stands in the footer in place of 'Saved'. Use the words of noteCopyKept."
+  },
+  "noteCopyKept": "Ta notatka została zmieniona w dwóch miejscach. Druga wersja jest w kopii konfliktowej.",
+  "@noteCopyKept": {
+    "description": "Quiet notice in an open note, with noteOpenCopy and Done: the note was changed here and on another device, and the text that isn't shown was kept as a note of its own. It can be either one's text. Use the words of the note list's badge 'Conflict copy' (noteConflictCopyBadge)."
+  },
+  "noteOpenCopy": "Otwórz kopię",
+  "@noteOpenCopy": {
+    "description": "Button beside noteCopyKept: opens the conflict copy. Title Case."
+  },
   "createFirstNoteHint": "Dotknij przycisku +, aby utworzyć pierwszą notatkę.",
   "@createFirstNoteHint": {
     "description": "Hint text encouraging user to create their first note."
@@ -3410,6 +3425,16 @@
   "@terminalNoServersConfigured": {
     "description": "Empty state shown when there are no terminal servers configured."
   },
+  "agentMachineOnly": "Ten agent działa na {machine}",
+  "@agentMachineOnly": {
+    "description": "Shown in the terminal lists of a chat with a coding agent (such as Codex or Claude Code), which runs on a terminal of its own: no other can be chosen there.",
+    "placeholders": {
+      "machine": {
+        "type": "String",
+        "example": "Build box"
+      }
+    }
+  },
   "folderMachineOnly": "W tym folderze można używać tylko {machine}",
   "@folderMachineOnly": {
     "description": "Shown in the terminal lists for a chat in an Open WebUI folder that fixes the machine its chats run on: no other terminal can be chosen there, and when the account cannot use that machine, the chat runs on none.",
@@ -3442,6 +3467,10 @@
   },
   "terminalShells": "Powłoki",
   "terminalShellsNote": "Powłoka działa na serwerze, dopóki jej nie zakończysz, nawet gdy jej strona jest zamknięta.",
+  "terminalShellsNoteDirect": "Lista zawiera tylko powłoki uruchomione przez Conduit na tym urządzeniu.",
+  "@terminalShellsNoteDirect": {
+    "description": "Under the list of running shells of a terminal that several people may use with one key, before terminalShellsNote: shells begun elsewhere or by others are not in it."
+  },
   "terminalShellsNone": "Dla tej strony nie działa żadna powłoka.",
   "terminalShellsOtherChats": "W innych czatach",
   "terminalShellAnotherChat": "Inny czat",
@@ -3624,6 +3653,33 @@
   "@channelDelete": {
     "description": "Button label to delete a channel"
   },
+  "channelLeaveRefused": "Conduit nie mógł opuścić „{channel}”. Spróbuj ponownie.",
+  "@channelLeaveRefused": {
+    "description": "Notice when the server did not leave a channel that was already taken off the list; the channel is in the list again.",
+    "placeholders": {
+      "channel": {
+        "type": "String"
+      }
+    }
+  },
+  "deleteRefused": "Conduit nie mógł usunąć „{name}”. Spróbuj ponownie.",
+  "@deleteRefused": {
+    "description": "Notice when the server did not delete something that was already taken off its list, such as a scheduled task or a prompt; it is in the list again.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "channelDeleteRefused": "Conduit nie mógł usunąć „{channel}”. Spróbuj ponownie.",
+  "@channelDeleteRefused": {
+    "description": "Notice when the server did not delete a channel that was already taken off the list; the channel is in the list again.",
+    "placeholders": {
+      "channel": {
+        "type": "String"
+      }
+    }
+  },
   "channelEdit": "Edytuj kanał",
   "@channelEdit": {
     "description": "Button label to edit channel details"
@@ -3703,6 +3759,10 @@
   "@channelMessageDelete": {
     "description": "Context menu option to delete own message"
   },
+  "channelMessageDeleteTitle": "Usunąć tę wiadomość?",
+  "channelMessageDeleteConfirm": "Zostanie usunięta dla wszystkich na kanale.",
+  "channelMessageDeleteConfirmThread": "Zostanie usunięta dla wszystkich na kanale razem ze swoim wątkiem.",
+  "channelMessageDeleted": "Usunięto wiadomość",
   "channelLoadError": "Nie udało się wczytać kanałów",
   "@channelLoadError": {
     "description": "Error message when channels fail to load"
@@ -3920,6 +3980,13 @@
         "type": "String",
         "example": "GPT-4"
       }
+    }
+  },
+  "wordsNotSaved": "„{title}”: zmiana nie została zapisana. Twój tekst nadal tam jest.",
+  "@wordsNotSaved": {
+    "description": "The server refused what was typed on a page of Settings. Said there, or as a notice where that was left: the words are in their field again. {title} is the page's title, such as “GPT-4 System Prompt”, “System Prompt” for one's own, or “Profile”.",
+    "placeholders": {
+      "title": {"type": "String"}
     }
   },
   "modelSystemPromptEditorDescription": "Zapisywane w parametrze params.system modelu Open WebUI.",
@@ -4490,6 +4557,14 @@
   "@scrollToBottom": {
     "description": "Tooltip for the button that scrolls a chat to the newest message."
   },
+  "folderNameTaken": "Nazwa „{name}” jest już zajęta.",
+  "@folderNameTaken": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "editFolder": "Edytuj folder",
   "@editFolder": {
     "description": "Title and menu label for editing a folder."
@@ -4802,6 +4877,8 @@
   "@editPhoto": {
     "description": "Action to edit the profile photo."
   },
+  "replyMessageDeleted": "Wiadomość, na którą odpowiadasz, została usunięta",
+  "replySentAlone": "Wiadomość, na którą odpowiadasz, została usunięta. Twoja została wysłana jako osobna wiadomość.",
   "replyingToUser": "Odpowiadasz użytkownikowi {name}",
   "@replyingToUser": {
     "description": "Label shown above the channel composer when replying to a user.",
@@ -4920,6 +4997,8 @@
   "@notificationsEnabledDescription": {
     "description": "Master toggle description."
   },
+  "notificationOtherChatsTitle": "Inne czaty na tym urządzeniu",
+  "notificationOtherChatsDescription": "Powiadomienia z czatów, których nie ma w Open WebUI.",
   "notificationSoundTitle": "Dźwięk",
   "@notificationSoundTitle": {
     "description": "Toggle title for the notification sound/haptic cue."
@@ -5155,6 +5234,22 @@
   "workspaceLoadFailed": "Nie można wczytać obszaru roboczego.",
   "@workspaceLoadFailed": {
     "description": "Error message shown when the Workspace fails to load."
+  },
+  "workspaceModelKnowledgeUnread": "Nie można wczytać wiedzy.",
+  "@workspaceModelKnowledgeUnread": {
+    "description": "On the model editor's page that chooses them: the knowledge bases could not be read; Retry reads them again."
+  },
+  "workspaceModelSkillsUnread": "Nie można wczytać umiejętności.",
+  "@workspaceModelSkillsUnread": {
+    "description": "On the model editor's page that chooses them: the skills could not be read; Retry reads them again."
+  },
+  "workspaceModelFiltersUnread": "Nie można wczytać filtrów.",
+  "@workspaceModelFiltersUnread": {
+    "description": "On the model editor's page that chooses them: the filter functions could not be read; Retry reads them again."
+  },
+  "workspaceModelActionsUnread": "Nie można wczytać akcji.",
+  "@workspaceModelActionsUnread": {
+    "description": "On the model editor's page that chooses them: the action functions could not be read; Retry reads them again."
   },
   "workspaceRetry": "Ponów",
   "@workspaceRetry": {
@@ -5563,10 +5658,6 @@
   "@workspaceModelSaveFailed": {
     "description": "Error when saving the model fails."
   },
-  "workspaceModelDeleted": "Model usunięty.",
-  "@workspaceModelDeleted": {
-    "description": "Confirmation that the model was deleted."
-  },
   "workspaceKnowledgeCreateTitle": "Nowa baza wiedzy",
   "@workspaceKnowledgeCreateTitle": {
     "description": "Title of the create form for a new knowledge base."
@@ -5590,10 +5681,6 @@
   "workspaceKnowledgeSaveFailed": "Nie można zapisać bazy wiedzy.",
   "@workspaceKnowledgeSaveFailed": {
     "description": "Error when saving a knowledge base fails."
-  },
-  "workspaceKnowledgeDeleted": "Baza wiedzy usunięta.",
-  "@workspaceKnowledgeDeleted": {
-    "description": "Confirmation that the knowledge base was deleted."
   },
   "workspaceKnowledgeDelete": "Usuń bazę wiedzy",
   "@workspaceKnowledgeDelete": {
@@ -5728,7 +5815,11 @@
   },
   "workspaceKnowledgeFolderCreateFailed": "Nie można utworzyć folderu.",
   "@workspaceKnowledgeFolderCreateFailed": {
-    "description": "Error when creating or renaming a knowledge base folder fails."
+    "description": "Error when creating a knowledge base folder fails."
+  },
+  "workspaceKnowledgeFolderRenameFailed": "Nie można zmienić nazwy folderu.",
+  "@workspaceKnowledgeFolderRenameFailed": {
+    "description": "Error when renaming a knowledge base folder fails."
   },
   "workspaceKnowledgeRenameFolder": "Zmień nazwę folderu",
   "@workspaceKnowledgeRenameFolder": {
@@ -5929,10 +6020,6 @@
       }
     }
   },
-  "workspacePromptDeleted": "Prompt usunięty",
-  "@workspacePromptDeleted": {
-    "description": "Confirmation that a prompt was deleted."
-  },
   "workspacePromptSaved": "Prompt zapisany",
   "@workspacePromptSaved": {
     "description": "Confirmation that a prompt was saved."
@@ -6016,10 +6103,6 @@
   "workspacePromptHistoryDeleteConfirmMessage": "Ta wersja zostanie usunięta. Tej operacji nie można cofnąć.",
   "@workspacePromptHistoryDeleteConfirmMessage": {
     "description": "Confirmation dialog body for deleting a prompt version."
-  },
-  "workspacePromptHistoryDeleted": "Wersja usunięta",
-  "@workspacePromptHistoryDeleted": {
-    "description": "Confirmation that a prompt version was deleted."
   },
   "workspacePromptHistoryDeleteProduction": "Nie można usunąć aktywnej wersji produkcyjnej.",
   "@workspacePromptHistoryDeleteProduction": {
@@ -6122,10 +6205,6 @@
       }
     }
   },
-  "workspaceSkillDeleted": "Umiejętność usunięta",
-  "@workspaceSkillDeleted": {
-    "description": "Confirmation that a skill was deleted."
-  },
   "workspaceSkillImport": "Importuj umiejętności",
   "@workspaceSkillImport": {
     "description": "Title of the JSON skill import sheet."
@@ -6213,10 +6292,6 @@
   "workspaceToolSaved": "Narzędzie zapisane",
   "@workspaceToolSaved": {
     "description": "Confirmation that a tool was saved."
-  },
-  "workspaceToolDeleted": "Narzędzie usunięte",
-  "@workspaceToolDeleted": {
-    "description": "Confirmation that a tool was deleted."
   },
   "workspaceToolSaveFailed": "Nie można zapisać narzędzia.",
   "@workspaceToolSaveFailed": {
@@ -7198,8 +7273,6 @@
   "hermesJobUpdated": "Zaktualizowano zaplanowane zadanie.",
   "hermesJobDeleteTitle": "Usuń zadanie",
   "hermesJobDeleteMessage": "Usunąć to zaplanowane zadanie? Tej operacji nie można cofnąć.",
-  "hermesJobDeleteFailed": "Nie można usunąć zaplanowanego zadania.",
-  "hermesJobDeleted": "Usunięto zaplanowane zadanie.",
   "hermesJobEditorEditTitle": "Edytuj zadanie",
   "hermesJobNameHint": "Codzienne podsumowanie",
   "hermesJobPromptLabel": "Prompt",
@@ -7559,7 +7632,6 @@
   "hermesRoomRefreshFailed": "Nie można odświeżyć pokoju.",
   "hermesRoomGone": "Ten pokój nie jest już dostępny.",
   "hermesRoomNotRunning": "Hermes nie obsługuje teraz tego pokoju, więc nie może przyjmować wiadomości.",
-  "hermesRoomSendUnclear": "Hermes nie potwierdził wiadomości. Wyślij ją ponownie; nie zostanie opublikowana dwa razy.",
   "hermesRoomStoppedCount": "{count, plural, =0{Nic nie było uruchomione} =1{Zatrzymano 1 zadanie} few{Zatrzymano {count} zadania} many{Zatrzymano {count} zadań} other{Zatrzymano {count} zadania}}",
   "@hermesRoomStoppedCount": {
     "placeholders": {
@@ -7613,6 +7685,9 @@
   "hermesApprovalAlwaysSiteNote": "„Zawsze zezwalaj” dodaje tę witrynę do dozwolonych witryn profilu. Hermes nie zapyta o nią ponownie w żadnym czacie.",
   "hermesApprovalAccessReadOnly": "Tylko odczyt",
   "hermesApprovalAccessReadWrite": "Odczyt i zapis",
+  "hermesApprovalRestNotShown": "{count, plural, one{Około 1 dalszy znak nie jest tu pokazany.} few{Około {count} dalsze znaki nie są tu pokazane.} many{Około {count} dalszych znaków nie jest tu pokazanych.} other{Około {count} dalszego znaku nie jest tu pokazane.}}",
+  "@hermesApprovalRestNotShown": {"description": "On a Hermes approval whose command or text is too long for the card: how much of it is left out, above the buttons that allow or deny it.", "placeholders": {"count": {"type": "int"}}},
+  "hermesApprovalPartHidden": "Część jest ukryta, bo może zawierać hasło lub klucz.",
   "hermesClarificationTitle": "Hermes potrzebuje doprecyzowania",
   "hermesSudoTitle": "Hermes potrzebuje dostępu sudo",
   "hermesSecretTitle": "Hermes potrzebuje sekretu",
@@ -7663,10 +7738,17 @@
   "@markdownShowLess": {
     "description": "Action that collapses an expanded Markdown code block."
   },
+  "assistantCallEndsAfterAnswer": "Kończ połączenie po odpowiedzi",
+  "@assistantCallEndsAfterAnswer": {"description": "Settings › Voice: a switch. A call begun by the Android assistant, Siri or a Shortcut ends by itself after one answer."},
+  "assistantCallEndsAfterAnswerAndroid": "Połączenie rozpoczęte asystentem Androida kończy się, gdy otrzymasz odpowiedź. Jeśli odpowiedź zawiera pytanie do Ciebie na końcu, połączenie trwa dalej.",
+  "@assistantCallEndsAfterAnswerAndroid": {"description": "Explains assistantCallEndsAfterAnswer on Android."},
+  "assistantCallEndsAfterAnswerSiri": "Połączenie rozpoczęte przez Siri lub Skróty kończy się, gdy otrzymasz odpowiedź. Jeśli odpowiedź zawiera pytanie do Ciebie na końcu, połączenie trwa dalej.",
+  "@assistantCallEndsAfterAnswerSiri": {"description": "Explains assistantCallEndsAfterAnswer on iPhone and iPad. Siri and Shortcuts are Apple's names."},
   "voiceHoldToTalkDescription": "Przytrzymaj przycisk mikrofonu, gdy mówisz. Połączenia typu Standardowe zaczynają się wyciszone. Krótkie dotknięcie nadal włącza i wyłącza mikrofon.",
   "voiceCallHoldRelease": "Puść, aby wysłać",
   "voiceHoldRelease": "Puść, aby zakończyć",
   "voiceHoldBeside": "Puść, aby odrzucić",
+  "voiceCallChatWaits": "Sprawdź, proszę, czat: jest tam coś do zatwierdzenia lub odpowiedzi. Poczekam.",
   "voiceCallNoticeNothingHeard": "Nie usłyszano żadnych słów, więc nic nie wysłano.",
   "voiceCallNoticeHoldTooLong": "Dłużej nie można przytrzymać.",
   "voiceBargeIn": "Przerywanie",
@@ -7716,6 +7798,7 @@
   ,"directMcpContentRequestFailed": "Nie udało się wczytać tej zawartości MCP. Spróbuj ponownie."
   ,"directMcpContentUnsupported": "Ten element jest binarny lub nieobsługiwany. Wybierz prompt tekstowy lub zasób tekstowy."
   ,"directMcpContentChanged": "Ten element zmienił się na serwerze. Odśwież i wybierz go ponownie."
+  ,"directMcpContentPromptRenewed": "Ten prompt zmienił się na serwerze. Sprawdź go i kontynuuj."
   ,"directMcpContentTooLarge": "Ta zawartość jest za duża, aby ją wstawić."
   ,"directMcpContentComposerTooLarge": "Szkic i ta zawartość przekraczają limit wiadomości 256 KiB. Skróć szkic lub zawartość i spróbuj ponownie."
   ,"directMcpContentLoading": "Wczytywanie zawartości MCP…"
@@ -7813,6 +7896,13 @@
   "personalToolSettingsOwnerChanged": "Zalogowane konto zostało zmienione, więc nic nie zapisano. Otwórz ustawienia ponownie, aby kontynuować.",
   "personalToolSettingsInvalid": "Serwer nie zaakceptował tych wartości.",
   "noteReadOnlyNotice": "Ta notatka jest tylko do odczytu. Możesz ją czytać, ale nie możesz jej zmieniać.",
+  "folderChangeRefused": "Serwer nie przyjął zmiany folderu „{folder}”, więc nie jest tam zapisana.",
+  "@folderChangeRefused": {
+    "description": "Notice when the server refused a change of a folder: its system prompt, its models or its knowledge. The folder is as the server has it again. On the Mac its button opens Folder Settings with what was written, where the sentence stands too.",
+    "placeholders": {
+      "folder": {"type": "String"}
+    }
+  },
   "chatChangeRefused": "Serwer nie przyjął zmiany czatu „{title}”, więc nie jest tam zapisana.",
   "@chatChangeRefused": {
     "description": "Notice when the server refused a change of a chat. This device may keep it (a message, an edit, a setting) or have undone it (a pin, an archive, a move), so it says neither. {title} may be cut.",
@@ -7827,12 +7917,23 @@
       "title": {"type": "String"}
     }
   },
+  "chatDeleteRefused": "Serwer nie usunął czatu „{title}”. Czat jest znów wśród Twoich czatów.",
+  "@chatDeleteRefused": {
+    "description": "Notice when the server refused to delete a chat that was already taken off the list: it is in the list again. The refusal stays, so it doesn't say to try again. {title} may be cut.",
+    "placeholders": {
+      "title": {"type": "String"}
+    }
+  },
   "chatGoneFromServer": "Czatu „{title}” nie ma już na serwerze, więc zmiana nie została tam zapisana.",
   "@chatGoneFromServer": {
     "description": "Notice when a change could not be made because the chat was deleted on the server. It does not say what becomes of the chat here.",
     "placeholders": {
       "title": {"type": "String"}
     }
+  },
+  "folderChangesRefused": "Serwer nie przyjął zmian w kilku folderach.",
+  "@folderChangesRefused": {
+    "description": "One notice in place of many, when the server refused changes to more than three folders at once."
   },
   "chatChangesRefused": "Serwer nie przyjął zmian w kilku czatach.",
   "noteDeleteRefused": "Conduit nie mógł usunąć „{title}”. Notatkę mogą usunąć tylko osoby, które mogą ją edytować.",
@@ -7923,14 +8024,28 @@
   "chatBranchMessageMissing": "Ta wersja nie jest już dostępna.",
   "chatForkOffline": "Połącz się z internetem, aby rozgałęzić ten czat.",
   "chatForkForbidden": "Twoje konto nie może rozgałęziać czatów.",
+  "chatDuplicateForbidden": "Twoje konto nie może duplikować czatów.",
   "chatForkSourceMissing": "Serwer nie ma już tego czatu.",
   "chatForkUnsupported": "Ten serwer nie może rozgałęziać czatów.",
   "chatForkFailed": "Nie udało się rozgałęzić tego czatu. Spróbuj ponownie.",
   "codeInterpreter": "Interpreter kodu",
   "codeInterpreterDescription": "Uruchamiaj kod na serwerze, aby analizować dane i tworzyć pliki.",
   "codeInterpreterBrowserEngine": "Ten serwer uruchamia kod w przeglądarce internetowej, czego Conduit jeszcze nie potrafi.",
+  "codeInterpreterTerminalOn": "Najpierw wyłącz terminal",
+  "@codeInterpreterTerminalOn": {
+    "description": "Why the code interpreter can't be turned on in the composer's + menu: a terminal is on, which the model uses instead. Short, as it has one line. Use the words of chatCompareNeedsMessage."
+  },
+  "offWhileFeatureOn": "Wyłączone, dopóki włączone jest: {feature}",
+  "@offWhileFeatureOn": {
+    "description": "Line under an MCP server in the composer's + menu that was turned on, while a feature is on that can't go with it. It is on again once that is off. {feature} is the feature's own row: webSearch or imageGeneration. Short, as it has one line.",
+    "placeholders": {
+      "feature": {
+        "type": "String"
+      }
+    }
+  },
   "codeInterpreterUnavailable": "Niedostępny dla tego serwera, konta lub modelu.",
-  "folderProjectSettings": "Ustawienia projektu",
+  "folderProjectSettings": "Ustawienia folderu",
   "folderProjectSettingsDescription": "Wartości domyślne dla nowych czatów w tym folderze. Serwer stosuje jego wiedzę i prompt systemowy do każdego czatu w nim.",
   "folderProjectModels": "Modele domyślne",
   "folderProjectModelsHint": "Nowy czat zaczyna się od pierwszego dostępnego z tych modeli.",
@@ -7945,8 +8060,8 @@
   "folderProjectKindCollection": "Baza wiedzy",
   "folderProjectKindFile": "Plik",
   "folderProjectKindNote": "Notatka",
-  "folderProjectOwnerChanged": "Zalogowane konto się zmieniło, więc nic nie zapisano. Otwórz ustawienia projektu ponownie, aby kontynuować.",
-  "folderProjectReadOnly": "Ten udostępniony folder jest tylko do odczytu, więc jego ustawień projektu nie można zmienić.",
+  "folderProjectOwnerChanged": "Zalogowane konto się zmieniło, więc nic nie zapisano. Otwórz ustawienia folderu ponownie, aby kontynuować.",
+  "folderProjectReadOnly": "Ten udostępniony folder jest tylko do odczytu, więc jego ustawień nie można zmienić.",
   "folderProjectGone": "Ten folder nie jest już dostępny.",
   "folderProjectModelFallbackNotice": "Model domyślny tego folderu jest niedostępny, więc używany jest Twój model domyślny.",
   "@folderProjectMoveUp": {"placeholders": {"name": {"type": "String"}}},
@@ -8076,6 +8191,13 @@
   "calendarRsvpDeclined": "Nie biorę udziału",
   "calendarRsvpPending": "Brak odpowiedzi",
   "calendarRsvpFailed": "Nie udało się wysłać odpowiedzi.",
+  "calendarRsvpRefused": "Conduit nie mógł wysłać odpowiedzi na „{name}”. Spróbuj ponownie.",
+  "@calendarRsvpRefused": {
+    "description": "Notice when the server did not take the answer to an invitation, once the event is no longer shown.",
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  },
   "calendarEventEdit": "Edytuj",
   "calendarEventEditSeries": "Edytuj serię",
   "calendarEventDelete": "Usuń",
@@ -8408,7 +8530,7 @@
   "chatMergeErrorOwnerChanged": "Konto lub czat zostały zmienione, więc scalanie zostało zatrzymane.",
   "chatComparisonStopAnswerAction": "Zatrzymaj tę odpowiedź",
   "chatMergeChooseDescription": "Wybierz odpowiedzi do scalenia. Wybierz co najmniej dwie; oryginały pozostają bez zmian.",
-  "folderProjectComparisonFallbackNotice": "Nie wszystkie zapisane modele tego projektu mogą być użyte, więc czat rozpoczyna się z mniejszą ich liczbą. Porównanie używa dokładnie dwóch.",
+  "folderProjectComparisonFallbackNotice": "Nie wszystkie zapisane modele tego folderu mogą być użyte, więc czat rozpoczyna się z mniejszą ich liczbą. Porównanie używa dokładnie dwóch.",
   "advancedFeaturesFooter": "Dodaje porównywanie modeli, ustawienia czatu, ustawienia narzędzi, zaplanowane zadania, połączenia osobiste, webhooki i zarządzanie danymi. Wyłączenie tylko je ukrywa; to, co już skonfigurowano, nadal działa.",
   "profileAdvancedFooter": "Widoczne, ponieważ opcja Zaawansowane jest włączona w sekcji Czaty.",
   "advancedRequiredTitle": "Część trybu Zaawansowane",
@@ -9223,6 +9345,22 @@
       }
     }
   },
+  "promptAnswerSending": "Wysyłanie odpowiedzi…",
+  "@promptAnswerSending": {
+    "description": "On the card of a question or an approval, below the answer just given, until the server has taken it."
+  },
+  "promptAnswerUnsure": "Nie przyszło żadne potwierdzenie. Nie wiadomo, czy odpowiedź dotarła.",
+  "@promptAnswerUnsure": {
+    "description": "On the card of a question or an approval, below the answer given: the connection ended before the server said that it has it."
+  },
+  "promptAnswerCountsOnce": "Możesz wysłać tę samą odpowiedź ponownie. Liczy się tylko raz.",
+  "@promptAnswerCountsOnce": {
+    "description": "After promptAnswerUnsure, above the button promptAnswerSendAgain."
+  },
+  "promptAnswerSendAgain": "Wyślij ponownie",
+  "@promptAnswerSendAgain": {
+    "description": "Button under promptAnswerCountsOnce: sends the very same answer once more."
+  },
   "libreChatAnswerFailed": "Nie udało się wysłać odpowiedzi. Spróbuj ponownie.",
   "libreChatApprovalRespond": "Odpowiedz",
   "libreChatApprovalArguments": "Argumenty (JSON)",
@@ -9247,6 +9385,10 @@
     }
   },
   "libreChatDuplicateChat": "Duplikuj czat",
+  "chatCopying": "Duplikowanie…",
+  "@chatCopying": {
+    "description": "Notice while the server makes a copy of a chat or a Hermes session: after Duplicate Chat, Branch in New Chat or Fork. It goes as the copy opens. Use the verb of libreChatDuplicateChat."
+  },
   "libreChatCopyFailed": "Nie udało się skopiować czatu. Sprawdź połączenie i spróbuj ponownie.",
   "libreChatMemoryKeyLabel": "Klucz",
   "libreChatMemoryKeyHint": "np. preferencje",
@@ -9340,6 +9482,10 @@
   "@hermesUndoLastTurn": {
     "description": "Hermes reply menu action that removes the last message and its reply from the chat and from the Hermes server."
   },
+  "hermesUndoingLastTurn": "Cofanie…",
+  "@hermesUndoingLastTurn": {
+    "description": "Notice while Hermes undoes the chat's last turn, after Undo Last Turn. hermesUndoLastTurnDone follows it. Use the verb of hermesUndoLastTurn."
+  },
   "hermesUndoLastTurnDone": "Cofnięto ostatnią wymianę.",
   "@hermesUndoLastTurnDone": {
     "description": "Confirmation shown after the last turn of a Hermes chat is undone."
@@ -9408,6 +9554,14 @@
         "type": "int"
       }
     }
+  },
+  "hermesWantedToShow": "Hermes chciał pokazać",
+  "@hermesWantedToShow": {
+    "description": "Heads the addresses and files, one under the other, that a Hermes agent wanted to show beside the chat in its own desktop app. Conduit doesn't open them by itself."
+  },
+  "hermesShownOnItsComputer": "Na komputerze, na którym działa Hermes, więc nie da się tego tu otworzyć",
+  "@hermesShownOnItsComputer": {
+    "description": "Under an address or a file that a Hermes agent wanted to show: it is on the computer Hermes runs on, not on this device. Beside it is a Copy button."
   },
   "hermesDiffUnnamedFile": "Zmieniony plik",
   "@hermesDiffUnnamedFile": {
@@ -9958,6 +10112,7 @@
     }
   },
   "hermesMcpActionFailed": "Działanie MCP w Hermes nie powiodło się.",
+  "hermesMcpNotReloaded": "Zapisano. Otwarte czaty Hermes mogą jeszcze nie mieć tej zmiany.",
   "hermesMcpKeepsValues": "Hermes przechowuje każdą wartość dla {name}.",
   "@hermesMcpKeepsValues": {
     "description": "Footer of the values a catalog MCP server {name} asks for.",
@@ -10387,6 +10542,8 @@
   "pushExplainSettingUp": "Conduit rejestruje to urządzenie na serwerze.",
   "pushExplainVerifying": "Serwer wysyła powiadomienie testowe na to urządzenie.",
   "pushExplainNotificationsOff": "Push jest skonfigurowany, ale powiadomienia tego konta są wyłączone, więc się nie wyświetlają.",
+  "pushStatusOtherChatsOff": "Włączone · Powiadomienia są wyłączone na tym urządzeniu",
+  "pushExplainOtherChatsOff": "Push jest skonfigurowany, ale powiadomienia z Hermes są wyłączone na tym urządzeniu, więc się nie wyświetlają.",
   "pushExplainNeedsAdminSetup": "Push wymaga na tym serwerze funkcji open source Conduit Push, a zainstalować ją może tylko administrator. Wyślij administratorowi link do konfiguracji.",
   "pushExplainCanInstall": "Push wymaga na tym serwerze funkcji open source Conduit Push. Jesteś administratorem, więc możesz ją teraz zainstalować.",
   "pushExplainUpdateAvailable": "Push działa. Ta aplikacja zawiera nowszą wersję funkcji Conduit Push.",
@@ -10552,6 +10709,11 @@
     }
   },
   "hermesShowScheduledRunsAction": "Pokaż",
+  "hermesGroupByProject": "Grupuj według projektu",
+  "hermesGroupByProjectDescription": "Twoje czaty Hermes są pokazywane pod projektem, do którego należą.",
+  "hermesGroupByProjectNeedsGateway": "Wymaga połączenia Desktop Gateway.",
+  "hermesNoProject": "Bez projektu",
+  "hermesProjectsTooOld": "Zaktualizuj Hermes, aby grupować czaty według projektu.",
   "voiceCallLibreChatUnavailable": "Połączenia głosowe nie są dostępne w czatach LibreChat.",
   "voiceCallModelRequired": "Przed rozpoczęciem połączenia głosowego wybierz model.",
   "@voiceCallModelRequired": {"description": "Why a voice call can't start: no model is chosen."},
@@ -11002,6 +11164,87 @@
   "artifactNoChanges": "Zmiany wprowadzone tutaj nie są zapisywane, a strona nie może używać Twoich narzędzi. Aby to zrobić, otwórz ją w przeglądarce.",
   "artifactMissingFiles": "Nie udało się tu wczytać niektórych plików tej strony, więc może brakować niektórych części.",
   "artifactLeft": "Ta strona próbowała przejść pod inny adres, co tutaj nie jest możliwe. W tym celu otwórz ją w przeglądarce.",
+  "sidebarLibraryTab": "Biblioteka",
+  "@sidebarLibraryTab": {
+    "description": "Tab title for the Notes tab where the account has artifacts (pages a model made), too. Open WebUI's own word for the two together."
+  },
+  "artifacts": "Artefakty",
+  "@artifacts": {
+    "description": "The sidebar's row below Notes, its page and the Go menu's item: the pages a model made with Open WebUI, which the server keeps. Open WebUI's own name for them."
+  },
+  "artifactsSearch": "Szukaj artefaktów",
+  "@artifactsSearch": {
+    "description": "Artifacts: the placeholder of the field that searches the titles."
+  },
+  "artifactsAll": "Wszystkie",
+  "@artifactsAll": {
+    "description": "Artifacts: the first choice of what the list shows: one's own and those shared with one."
+  },
+  "artifactsMine": "Moje",
+  "@artifactsMine": {
+    "description": "Artifacts: the choice that shows one's own only."
+  },
+  "artifactsShared": "Udostępnione mi",
+  "@artifactsShared": {
+    "description": "Artifacts: the choice that shows other people's that are shared with one."
+  },
+  "artifactsEmpty": "Nie ma jeszcze artefaktów",
+  "@artifactsEmpty": {
+    "description": "Artifacts: in place of the list when there are none."
+  },
+  "artifactsEmptyHint": "Gdy model utworzy dla Ciebie stronę w czacie, na przykład rejestr lub grę, Twój serwer ją przechowa i pojawi się tutaj.",
+  "@artifactsEmptyHint": {
+    "description": "Artifacts: under desktopArtifactsEmpty, how one comes to be there."
+  },
+  "artifactsNoMatch": "Brak pasujących artefaktów.",
+  "@artifactsNoMatch": {
+    "description": "Artifacts: in place of the list when no title matches the search, or none is of the kind chosen."
+  },
+  "artifactsShowAll": "Pokaż wszystkie artefakty",
+  "@artifactsShowAll": {
+    "description": "Artifacts: the button under desktopArtifactsNoMatch that ends the search and shows all."
+  },
+  "artifactsLoadFailed": "Nie udało się wczytać Twoich artefaktów.",
+  "@artifactsLoadFailed": {
+    "description": "Artifacts: the list couldn't be read, with Try Again."
+  },
+  "artifactsOffline": "Twoje artefakty są na Twoim serwerze, który jest teraz nieosiągalny.",
+  "@artifactsOffline": {
+    "description": "Artifacts: the list couldn't be read as the server can't be reached, with Try Again."
+  },
+  "artifactsSignedOut": "Zaloguj się ponownie, aby zobaczyć swoje artefakty.",
+  "@artifactsSignedOut": {
+    "description": "Artifacts: the list couldn't be read as the session ended."
+  },
+  "artifactsNotAllowed": "To konto nie może używać artefaktów na tym serwerze.",
+  "@artifactsNotAllowed": {
+    "description": "Artifacts: the server has them switched off, or doesn't let the account use them."
+  },
+  "artifactDeleteTitle": "Usunąć „{title}”?",
+  "@artifactDeleteTitle": {
+    "description": "Artifacts: the question before one's own is deleted.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "artifactDeleteMessage": "Zostanie usunięty u wszystkich, którym jest udostępniony, razem ze wszystkim, co w nim zapisano. Tej czynności nie można cofnąć.",
+  "@artifactDeleteMessage": {
+    "description": "Artifacts: under desktopArtifactDeleteTitle. What the page saved goes too."
+  },
+  "artifactNotDeleted": "Artefakt nie został usunięty.",
+  "@artifactNotDeleted": {
+    "description": "Artifacts: a notice when the server refused to delete one."
+  },
+  "artifactDeleteOffline": "Twój serwer jest nieosiągalny, więc artefakt mógł nie zostać usunięty.",
+  "@artifactDeleteOffline": {
+    "description": "Artifacts: a notice when the server couldn't be reached while one was being deleted: it may be gone all the same."
+  },
+  "artifactOpen": "Otwórz",
+  "@artifactOpen": {
+    "description": "Artifacts: a row's menu item that opens its page here."
+  },
   "artifactUntitled": "Strona bez tytułu",
   "artifactOffline": "Ta strona jest na Twoim serwerze, który jest teraz nieosiągalny.",
   "artifactSignedOut": "Zaloguj się ponownie, aby otworzyć tę stronę.",
@@ -11199,6 +11442,10 @@
   "nativeChatPageSelectText": "Zaznacz tekst",
   "nativeChatPageFormula": "Wzór",
   "nativeChatPageDiagram": "Diagram",
+  "pluginDrawingNotShown": "Wtyczka utworzyła tu rysunek. Conduit nie może go wyświetlić.",
+  "@pluginDrawingNotShown": {
+    "description": "Line in an answer, in place of a drawing that a plugin on the Open WebUI server (Inline Visualizer) draws in the web client only. A button named videoOpenInBrowser under it opens the chat in the browser, where there is one."
+  },
   "contextCompacted": "Kontekst skompaktowany",
   "compactingContext": "Kompaktowanie kontekstu…",
   "contextCompactionFailed": "Nie udało się skompaktować kontekstu",
@@ -11313,6 +11560,14 @@
   "chatShareUnavailableHermes": "Czaty Hermes nie mają linków do udostępnienia.",
   "chatShareUnavailableReadOnly": "Ten czat należy do kogoś innego, więc nie możesz go udostępnić.",
   "chatShareUnavailableUnsent": "Tego czatu nie ma jeszcze na Twoim serwerze. Udostępnisz go, gdy się tam znajdzie.",
+  "composerSkillsLeftOut": "Ten model nie może używać umiejętności z Open WebUI, więc zostaną wysłane jako zwykły tekst: {names}",
+  "@composerSkillsLeftOut": {
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
   "chatContextNotTaken": "Ten model nie może używać notatek, wiedzy ani stron internetowych. Usuń je, aby wysłać.",
   "visualizationFallbackTitle": "Wizualizacja",
   "visualizationDrawingPreview": "Rysowanie podglądu…",
@@ -11335,6 +11590,7 @@
   "serverTakesHttpsOnly": "Ten serwer przyjmuje wiadomości tylko pod swoim adresem https. Zmień jego adres w Ustawienia › Konta › Adresy.",
   "tailscaleAlwaysNotInBuild": "Ten serwer ma zawsze używać Tailscale, który nie jest dołączony do tej kompilacji.",
   "tailscaleAlwaysNoRoute": "Ten serwer ma zawsze używać Tailscale, ale Tailscale nie ma trasy do jego adresu.",
+  "tailscaleNotAllowed": "Conduit nie ma zezwolenia na łączenie się z tym serwerem przez Twój tailnet. Sprawdź reguły dostępu tailnetu.",
   "savedServersUnread": "Conduit nie może się połączyć, ponieważ nie udało się odczytać listy zapisanych serwerów: uruchom Conduit ponownie albo ustaw Routing Tailscale tego serwera na Tylko bezpośrednio.",
   "webPageServersUnread": "Nie można wyświetlić tej strony, ponieważ Conduit nie mógł odczytać listy zapisanych serwerów. Uruchom Conduit ponownie.",
   "tailscaleAlwaysNotSavedNotConnected": "Nie zmieniono: opcja Zawsze wymaga Tailscale, a Tailscale nie jest połączony.",
@@ -11345,6 +11601,15 @@
   "toolSignInMessageSentWithout": "{tool} wymaga zalogowania, więc wiadomość została wysłana bez tego narzędzia.",
   "@toolSignInMessageSentWithout": {
     "description": "Status line in an answer: Open WebUI could not reach this tool because the user isn't signed in to it, and answered without it.",
+    "placeholders": {
+      "tool": {
+        "type": "String"
+      }
+    }
+  },
+  "toolMessageSentWithout": "Wiadomość została wysłana bez narzędzia {tool}.",
+  "@toolMessageSentWithout": {
+    "description": "Status line in an answer, in place of toolSignInMessageSentWithout once the user has signed in to the tool: this answer went without it. tool is the tool's name.",
     "placeholders": {
       "tool": {
         "type": "String"
@@ -11484,5 +11749,13 @@
     "description": "Why a file was not sent: the Open WebUI server is saved with an http address and takes files only at its https one. In the message box, a channel, a note, Knowledge, a terminal or for a dictated recording. Name the pages as they are called in Settings."
   },
   "shortcutFocusMessageBox": "Przejdź do pola wiadomości",
-  "shortcutDictate": "Rozpocznij lub zatrzymaj dyktowanie"
+  "shortcutDictate": "Rozpocznij lub zatrzymaj dyktowanie",
+  "libreChatToolSignIn": "Zaloguj się do {server} w LibreChat w przeglądarce",
+  "@libreChatToolSignIn": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  }
 }

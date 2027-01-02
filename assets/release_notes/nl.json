@@ -488,6 +488,45 @@
           "icon": "direct"
         }
       ]
+    },
+    {
+      "version": "4.5.0",
+      "title": "Nieuw",
+      "intro": "Hoi! Antwoorden verschijnen nu woord voor woord in een gelijkmatig tempo, en de pagina blijft staan waar je leest, ook als een antwoord klaar is. Het meeste waar je op tikt, zie je meteen, ook bij een trage server. Wat je nog niet hebt verzonden, staat er na een herstart weer, met de bestanden erbij. Je kunt de microfoonknop ingedrukt houden terwijl je praat, en nieuwe chats kunnen naar een map van je keuze gaan.",
+      "bullets": [
+        {
+          "text": "Lees dit als je Hermes gebruikt: als je in 4.4.0 een Hermes-chat opende en terugging, ging het volgende bericht in de vorige chat naar Hermes, samen met het hele eerdere gesprek van die chat. Dat is opgelost.",
+          "icon": "hermes"
+        },
+        {
+          "text": "Anders dan eerst: een chat gaat verder met het model dat je er het laatst in gebruikte, ook na een herstart. Dat kan Hermes zijn of een verbinding die geld kost, dus kijk bovenaan de chat voordat je verstuurt. Het tabblad Notities heet Bibliotheek als je account artefacten mag gebruiken, en je notities staan er nog steeds in. Met Open WebUI 0.13.4 of nieuwer opent een chat met de terminal die hij in de browser had. Nieuwe chats beginnen met het Standaardmodel uit Instellingen, wat je ook koos toen je Conduit instelde. Staan meldingen aan in je account, dan kan Conduit één keer vragen of dit apparaat ze mag tonen.",
+          "icon": "polish"
+        },
+        {
+          "text": "Antwoorden: woorden komen gelijkmatig in plaats van met sprongen, met elke server en elk model. Na het laatste woord beweegt er niets meer, en eerdere berichten zijn niet meer even weg als je iets opnieuw vraagt of een vraag bewerkt. Een antwoord dat je op een ander apparaat hebt gestart, gaat verder in de open chat. Formules worden ook in de redenering van een model getekend, en Kopiëren met redenering staat in het menu Meer van een antwoord.",
+          "icon": "polish"
+        },
+        {
+          "text": "Meteen: zodra je op Verzenden tikt, staat je bericht in de chat en is het invoerveld leeg. Chats vastpinnen, verplaatsen, hernoemen, archiveren en verwijderen, wijzigingen in mappen, en reacties, bewerkingen en berichten in kanalen zie je direct. Weigert je server iets, dan wordt het teruggedraaid en zegt de app dat.",
+          "icon": "direct"
+        },
+        {
+          "text": "Niet-verzonden berichten: bestanden, webpagina's, notities en kennis die je aan een bericht hebt toegevoegd, staan er na een herstart nog, met de tekst erbij. Berichten die achter een antwoord wachtten, of die LibreChat of Hermes nog niet had ontvangen, staan weer in het invoerveld van hun chat en gaan weg als je ze verzendt. Tijdelijke chats en chats die iemand met je heeft gedeeld, bewaren ze niet.",
+          "icon": "direct"
+        },
+        {
+          "text": "Stem en kleuren: zet Houd ingedrukt om te praten aan in Instellingen › Stem en houd de microfoonknop ingedrukt terwijl je praat. Laat je los, dan wordt in een Standaard-gesprek verstuurd wat je zei, en bij dicteren komt het in het invoerveld. Laat je naast de knop los, dan wordt het weggegooid. Op Android 12 en nieuwer geeft Apparaatkleuren in Instellingen › Weergave Conduit de kleuren van je achtergrond.",
+          "icon": "polish"
+        },
+        {
+          "text": "Open WebUI en accounts: kies waar nieuwe chats heen gaan in Instellingen › Chats › Nieuwe chats gaan naar. Met Open WebUI 0.13.4 of nieuwer kun je schrijven in een chat die iemand met je heeft gedeeld, als reacties zijn toegestaan. Gaat je LibreChat-server over op https, meld je daar dan aan en je account verhuist mee. Een server die je via de ingebouwde Tailscale van Conduit bereikt, antwoordt weer nadat Conduit op de achtergrond stond. Bij het afmelden zegt de app het eerst als chats of notities worden verwijderd die alleen op dit apparaat staan.",
+          "icon": "direct"
+        },
+        {
+          "text": "Hermes: een antwoord gaat door als je de app sluit en staat er als je terugkomt, met de stopknop en met wat Hermes je vraagt. Wat het zegt voordat het een tool gebruikt, blijft in het antwoord staan, en de redenering ook, als jouw Hermes die toont. Ruimtes met iets nieuws hebben een stip. Is je aanmelding bij een Hermes met een inlogpagina beëindigd, dan biedt de app Opnieuw inloggen aan. Kies je een andere Hermes-verbinding, dan gaat een antwoord door bij de verbinding die je verlaat en kan het daar tokens kosten.",
+          "icon": "hermes"
+        }
+      ]
     }
   ]
 }

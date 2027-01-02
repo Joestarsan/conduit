@@ -732,6 +732,13 @@ Future<void>? _requireAnsweringBackendReady(
   });
 }
 
+/// [_hermesMessageTransportId] where it is [message]'s own. A gateway names the
+/// session, and with it every answer of it.
+String? _hermesTurnId(Ref ref, ChatMessage message) =>
+    ref.read(hermesApiServiceProvider) is HermesApiService
+    ? _hermesMessageTransportId(message)
+    : null;
+
 String? _hermesMessageTransportId(ChatMessage message) {
   for (final key in const <String>['hermesResponseId', 'hermesRunId']) {
     final value = message.metadata?[key];
@@ -806,6 +813,7 @@ typedef HermesApprovalProjectionStateUpdater =
     ({bool found, bool changed, HermesRunKey? key}) Function({
       required String expectedState,
       required String nextState,
+  String? given,
     });
 
 /// Captures a ref-independent compare-and-set closure for one approval.
@@ -825,7 +833,11 @@ captureHermesApprovalProjectionStateUpdater(
   try {
     store = ref.read(_hermesRunProjectionStoreProvider);
   } catch (_) {}
-  return ({required String expectedState, required String nextState}) {
+  return ({
+    required String expectedState,
+    required String nextState,
+    String? given,
+  }) {
     final capturedStore = store;
     if (capturedStore == null) {
       return (found: false, changed: false, key: null);
@@ -838,6 +850,7 @@ captureHermesApprovalProjectionStateUpdater(
         approvalId: approvalId,
         expectedState: expectedState,
         nextState: nextState,
+        given: given,
       );
     } catch (_) {
       // A narrow unit container can dispose its store while the card's async
@@ -944,6 +957,7 @@ void _bindHermesSessionToConversation(
   }
 
   final ownerIsActive = owner.isActive(ref);
+  ownerMessages = _messagesOfTurn(ref, owner, ownerMessages);
   projectionStore.update(projection, (message) {
     final metadata = Map<String, dynamic>.from(message.metadata ?? const {});
     metadata['hermesSessionId'] = normalizedSessionId;
@@ -1089,6 +1103,9 @@ Future<void> _dispatchHermesRunFromChat(
   /// history read) and goes to its run.
   void Function()? onRunStarting,
 
+  /// Hermes has the prompt; or, not [sure], it may have it, or have cut its session.
+  void Function({bool sure})? onSessionTaken,
+
   /// Cuts a Desktop session's transcript before this user row first (an
   /// edit or a regenerate sent into the session it replaces), if the session
   /// still ends at [truncateSeenThroughRowId], as it did when it was chosen.
@@ -1099,7 +1116,7 @@ Future<void> _dispatchHermesRunFromChat(
   /// an edit): one kept off a model switch stays the session's.
   bool replaysStoredPrompt = false,
 }) async {
-  final releaseGeneration = holdLocalChatGeneration(ref);
+  final generation = ChatGenerationHold(ref);
   AnsweringHereHold? answering;
   _HermesConversationOwner? answeringOwner;
   try {
@@ -1112,6 +1129,7 @@ Future<void> _dispatchHermesRunFromChat(
     final owner =
         capturedOwner ??
         _HermesConversationOwner.capture(ref, originConversation);
+    _generationOf[owner] = generation;
     // An Open WebUI chat's Hermes answer shows on its row; a Hermes
     // session's own chat is listed in the Hermes tab, not here.
     if (owner.usesOpenWebUiBackend) {
@@ -1164,6 +1182,7 @@ Future<void> _dispatchHermesRunFromChat(
         voiceContext: voiceContext,
         voiceCall: voiceCall,
         onRunStarting: onRunStarting,
+        onSessionTaken: onSessionTaken,
         truncateBeforeRowId: truncateBeforeRowId,
         truncateSeenThroughRowId: truncateSeenThroughRowId,
         replaysStoredPrompt: replaysStoredPrompt,
@@ -1172,11 +1191,9 @@ Future<void> _dispatchHermesRunFromChat(
       await ownedDatabaseLease?.release();
     }
   } finally {
-    if (answering != null) {
-      answeringOwner?._answering.remove(answering);
-      answering.release();
-    }
-    releaseGeneration();
+    answeringOwner?._answering.remove(answering);
+    answering?.release();
+    generation.release();
   }
 }
 
@@ -1205,6 +1222,7 @@ Future<void> _dispatchOwnedHermesRunFromChat(
   required String? voiceContext,
   required bool voiceCall,
   required void Function()? onRunStarting,
+  required void Function({bool sure})? onSessionTaken,
   required int? truncateBeforeRowId,
   required int? truncateSeenThroughRowId,
   required bool replaysStoredPrompt,
@@ -1301,6 +1319,7 @@ Future<void> _dispatchOwnedHermesRunFromChat(
       if (!cleanupSettled.isCompleted) cleanupSettled.complete();
     },
   );
+  final asked = _hermesQuestionAhead(ref, capturedSessionId);
   final ownerMessages =
       turnMessages ?? ref.read(chatMessagesProvider) as List<ChatMessage>;
   projection = projectionStore.begin(
@@ -1325,6 +1344,7 @@ Future<void> _dispatchOwnedHermesRunFromChat(
       approvalPersistenceCoordinator.schedule,
     );
   }
+  projection.keepOpen(ref, owner, projectionStore, persistenceContext);
 
   StreamSubscription<RemapEvent>? remapSubscription;
   ProviderSubscription<_HermesOpenWebUiBackendContext>?
@@ -1446,11 +1466,17 @@ Future<void> _dispatchOwnedHermesRunFromChat(
       voiceContext: voiceContext,
       voiceCall: voiceCall,
       onRunStarting: onRunStarting,
+      onSessionTaken: onSessionTaken,
+      onAsked: asked,
       truncateBeforeRowId: truncateBeforeRowId,
       truncateSeenThroughRowId: truncateSeenThroughRowId,
       replaysStoredPrompt: replaysStoredPrompt,
     );
   } finally {
+    asked();
+    if (projection.message.error == null && !registry.wasStopped(cancelToken)) {
+      kept?.answered(cancelToken);
+    }
     var primaryProjectionPersisted = !owner.usesOpenWebUiBackend;
     final primaryPersistenceRevision = projection.persistenceRevision;
     if (projection.finalized && projectionStore.isCurrent(projection)) {
@@ -1471,6 +1497,7 @@ Future<void> _dispatchOwnedHermesRunFromChat(
           scope: 'hermes/transport',
         );
       }
+      projection.keeper?.ended(stored: primaryProjectionPersisted);
     }
     projectionStore.markPrimaryPersistenceSettled(
       projection,
@@ -1581,6 +1608,8 @@ Future<void> _dispatchRegisteredHermesRunFromChat(
   required String? voiceContext,
   required bool voiceCall,
   required void Function()? onRunStarting,
+  required void Function({bool sure})? onSessionTaken,
+  required void Function() onAsked,
   required int? truncateBeforeRowId,
   required int? truncateSeenThroughRowId,
   required bool replaysStoredPrompt,
@@ -1592,21 +1621,19 @@ Future<void> _dispatchRegisteredHermesRunFromChat(
   // changes, so a turn that ends unstopped ended here.
   final runConnectionId = ref.read(hermesActiveConnectionIdProvider) as String?;
   Map<String, String>? knownTitles;
-  if (!owner.usesOpenWebUiBackend &&
-      runConnectionId != null &&
-      runConnectionId.isNotEmpty) {
-    projection.prompts = HermesPromptWatch(
+  projection.prompts = HermesPromptWatch(
+    ref,
+    connectionId: runConnectionId,
+    waits: (waits) => _generationOf[owner]?.waits = waits,
+    chat: (message) => _hermesPromptChat(
       ref,
+      owner,
+      message,
       connectionId: runConnectionId,
       fallbackSessionId: capturedSessionId,
-      title: (sessionId) => _hermesChatTitleAtFinish(
-        ref,
-        owner._conversationSnapshot,
-        sessionId,
-        knownTitles?[sessionId],
-      ),
-    );
-  }
+      knownTitle: (sessionId) => knownTitles?[sessionId],
+    ),
+  );
   HermesRunKey currentRunKey() => owner.runKey(assistantMessageId);
   bool ownsRun() => registry.owns(currentRunKey(), cancelToken: cancelToken);
   bool cancelled() =>
@@ -1663,12 +1690,11 @@ Future<void> _dispatchRegisteredHermesRunFromChat(
       (message) => withCorrectedText(message, content),
       () {
         notifier.replaceMessageContentById(assistantMessageId, content);
-        final thoughts = hermesThoughtsOf(projection.message.metadata);
-        if (thoughts.isEmpty) return;
+        final settled = projection.message.metadata;
         notifier.updateMessageById(
           assistantMessageId,
           (message) => message.copyWith(
-            metadata: withHermesThoughts(message.metadata, thoughts),
+            metadata: withHermesPlacesOf(message.metadata, settled),
           ),
         );
       },
@@ -1743,11 +1769,20 @@ Future<void> _dispatchRegisteredHermesRunFromChat(
     }
   }
 
+  // Whether Hermes has the turn: what fails before, only this app can tell.
+  var taken = false;
+
   // A prompt kept off a model switch counts as sent once Hermes took it,
   // even after a stop sealed its reply: only the marker leaves it then.
   void markPromptAccepted() {
+    taken = true;
+    if (forceNewSession) {
+      (ref.read(hermesCopiedHistoryStoreProvider) as HermesCopiedHistoryStore)
+          .dropOldest()
+          .ignore();
+    }
     // Its own record: a newer edit of the question can have its id by now.
-    kept?.safe().ignore();
+    kept?.accepted(cancelToken);
     ChatMessage accepted(ChatMessage message) =>
         message.metadata?[kHermesModelSwitchKeptKey] == true
         ? message.copyWith(
@@ -1774,8 +1809,7 @@ Future<void> _dispatchRegisteredHermesRunFromChat(
   }
 
   // Notifies about a turn that ended without being stopped, as a push for it
-  // would: the reply, or its failure. Only for a native Hermes chat; a Hermes
-  // turn inside an Open WebUI chat belongs to that chat.
+  // would: the reply, or its failure, also of one inside an Open WebUI chat.
   var announcedFinish = false;
   // Its own id: a regeneration runs into the same assistant message.
   final turnRunId = const Uuid().v4();
@@ -1783,37 +1817,28 @@ Future<void> _dispatchRegisteredHermesRunFromChat(
   // The titles known for this connection's sessions; set once the turn has
   // its service.
   void announceFinished() {
-    if (announcedFinish || owner.usesOpenWebUiBackend) return;
+    if (announcedFinish) return;
     announcedFinish = true;
     // Hermes titles a chat during its turn; a gateway that announces no
     // title lists it by now.
-    ref.invalidate(hermesSessionsProvider);
+    if (!owner.usesOpenWebUiBackend) ref.invalidate(hermesSessionsProvider);
     // A stop finishes the stream too; there is no reply to tell about. A
     // call's reply is heard while its call lasts (`_voiceCallStillLive`).
     if (registry.wasStopped(cancelToken) || callStillLive()) {
       return;
     }
-    final connectionId = runConnectionId;
-    if (connectionId == null || connectionId.isEmpty) return;
     try {
-      final message = projection.message;
-      final sessionId =
-          message.metadata?['hermesSessionId'] ?? capturedSessionId;
-      if (sessionId is! String || sessionId.isEmpty) return;
-      registry.announceCompletion(
-        HermesTurnCompletion(
-          connectionId: connectionId,
-          sessionId: sessionId,
-          message: message,
-          runId: turnRunId,
-          title: _hermesChatTitleAtFinish(
-            ref,
-            owner._conversationSnapshot,
-            sessionId,
-            knownTitles?[sessionId],
-          ),
-        ),
+      final completion = _hermesTurnCompletion(
+        ref,
+        owner,
+        projection.message,
+        runId: turnRunId,
+        took: taken,
+        connectionId: runConnectionId,
+        fallbackSessionId: capturedSessionId,
+        knownTitle: (sessionId) => knownTitles?[sessionId],
       );
+      if (completion != null) registry.announceCompletion(completion);
     } catch (_) {
       DebugLogger.error(
         'turn-completion-announce-failed',
@@ -2056,7 +2081,23 @@ Future<void> _dispatchRegisteredHermesRunFromChat(
           );
           return;
         }
+        if (forceNewSession) {
+          await _keepTurnsBefore(
+            ref,
+            service,
+            owner._conversationSnapshot,
+            connectionIdentity: documentTrustConnectionIdentity,
+            toSessionId: createdSessionId,
+            before: existingMessages,
+            isAhead: true,
+          );
+        }
         if (cancelled()) {
+          _forgetTurnsBefore(
+            ref,
+            documentTrustConnectionIdentity,
+            createdSessionId,
+          );
           _deleteLateHermesSessionBestEffort(
             service,
             createdSessionId,
@@ -2115,7 +2156,7 @@ Future<void> _dispatchRegisteredHermesRunFromChat(
       ownerMessages: ownerMessages,
       sendHandle: sendHandle,
     );
-    await _watchHermesSessionForPush(
+    final watched = _watchHermesSessionForPush(
       ref,
       service,
       sessionId,
@@ -2123,6 +2164,8 @@ Future<void> _dispatchRegisteredHermesRunFromChat(
       voiceCall: voiceCall,
       cancelToken: cancelToken,
     );
+    // One that runs already counts as it was at its start.
+    if (_followed[owner] == null) await watched;
     if (cancelled()) return;
   }
 
@@ -2183,19 +2226,24 @@ Future<void> _dispatchRegisteredHermesRunFromChat(
     if (cancelled()) return;
     // Past its preflight, the turn goes to its run.
     sendHandle?._beginStoring();
-    noteRunStart(sessionId);
+    if (_followed[owner] == null) noteRunStart(sessionId);
     final told = _hermesToldNow(ref);
     onRunStarting?.call();
     // A Desktop gateway keeps the session's history itself.
     if (responseStartsNewChain && !isDesktop) noteLeftOut(responseHistory);
+    final source = _hermesSource(ref);
     await dispatchHermesTurn(
-      source: _hermesSource(ref),
+      source: source,
       // The Desktop gateway's connects and opens the session; its prompt is
       // sent under its stream.
-      startThrows: service is HermesDesktopTurnService
+      startThrows: _followed[owner] != null
+          ? HermesTurnStart.accepted
+          : service is HermesDesktopTurnService
           ? HermesTurnStart.notSent
           : HermesTurnStart.sent,
-      startTurn: (turnCancelToken) => switch (service) {
+      startTurn: (turnCancelToken) => projection.started(switch (service) {
+        final HermesDesktopApiService desktop when _followed[owner] != null =>
+          desktop.followTurn(_followed[owner]!, cancelToken: turnCancelToken),
         HermesDesktopTurnService() => service.streamDesktopResponse(
           responseInput ?? HermesChatInput.text(input),
           sessionId: sessionId,
@@ -2216,11 +2264,12 @@ Future<void> _dispatchRegisteredHermesRunFromChat(
           cancelToken: turnCancelToken,
         ),
         _ => throw StateError('Hermes turn transport is unavailable.'),
-      },
+      }, stop: turnCancelToken, onStopFailed: () => reportTerminalCleanupError(
+        answerErrorFor(AnswerErrorCode.hermesUnsure, source),
+      )).whenComplete(onAsked),
       sensitiveValues: hermesSentSecrets(service),
-      recoverResponse: service is HermesApiService
-          ? hermesResponseRecoverer(service)
-          : null,
+      recoverResponse: _hermesRecoverer(ref, service, owner),
+      reach: _hermesReachWait(ref, owner),
       registry: registry,
       assistantMessageId: assistantMessageId,
       runKey: currentRunKey(),
@@ -2304,7 +2353,19 @@ Future<void> _dispatchRegisteredHermesRunFromChat(
             rethrow;
           }
         }
+        if (responseCreatedSession && forceNewSession) {
+          await _keepTurnsBefore(
+            ref,
+            service,
+            owner._conversationSnapshot,
+            connectionIdentity: documentTrustConnectionIdentity,
+            toSessionId: establishedSessionId,
+            before: existingMessages,
+          );
+        }
         sessionId = establishedSessionId;
+        // Once stopped, the chat stays in the session it is in.
+        final moves = responseCreatedSession && !cancelled();
         _bindHermesSessionToConversation(
           ref,
           model: model,
@@ -2320,6 +2381,10 @@ Future<void> _dispatchRegisteredHermesRunFromChat(
           ownerMessages: ownerMessages,
           sendHandle: sendHandle,
         );
+        // From here on that session says whether it has the edit.
+        if (moves) {
+          await _editGoesInto(ref, kept, establishedSessionId, null);
+        }
         if (responseCreatedSession) {
           ref.invalidate(hermesSessionsProvider);
           // Its session comes from the run itself: nothing to wait for, and
@@ -2405,13 +2470,15 @@ Future<void> _dispatchRegisteredHermesRunFromChat(
           _noteTemporaryHermesCut(ref, place, answerId: assistantMessageId);
         }
         markPromptAccepted();
+        onSessionTaken?.call();
       },
-      onMayHaveTurn: () => _markToldToHermes(
-        ref,
-        owner._conversationSnapshot,
-        assistantMessageId,
-        told,
-      ),
+      onMayHaveTurn: () {
+        // A gateway's history says it.
+        onSessionTaken?.call(sure: !isDesktop);
+        _tellsHermes(ref, owner, assistantMessageId, told);
+      },
+      onTranscriptCut: () => onSessionTaken?.call(sure: false),
+      onWordsMissed: projection.wordsMissed,
       onPromptStored: (stored) {
         final rowId = stored.rowId;
         projection.turnStoredIn(stored.turnRowIds);
@@ -2553,13 +2620,12 @@ Future<void> _dispatchRegisteredHermesRunFromChat(
     appendStatus: appendProjectedStatus,
     updateMessage: updateProjectedMessage,
     reportStopError: reportTerminalCleanupError,
-    onMayHaveTurn: () => _markToldToHermes(
-      ref,
-      owner._conversationSnapshot,
-      assistantMessageId,
-      told,
-    ),
+    onMayHaveTurn: () {
+      onSessionTaken?.call();
+      _tellsHermes(ref, owner, assistantMessageId, told);
+    },
     onTurnAccepted: markPromptAccepted,
+    reach: _hermesReachWait(ref, owner),
     onSessionRefused: markSessionRefused,
     finishStreaming: finishOwned,
     completeStreamingUi: completeStreamingUiOwned,
@@ -2596,22 +2662,6 @@ String _hermesAnswerSettledWith(String? output, ChatMessage message) {
       (status) => status.action?.startsWith('hermes_tool_') ?? false,
     ),
   );
-}
-
-/// The run id of the newest Hermes `/v1/runs` answer when that answer ended
-/// in an error, which is when its outcome may still be unknown to Hermes.
-String? _lastFailedHermesRunId(List<ChatMessage> messages) {
-  for (final message in messages.reversed) {
-    if (message.role != 'assistant') continue;
-    final metadata = message.metadata;
-    if (metadata?['transport'] != kHermesTransport) return null;
-    final runId = metadata?['hermesRunId'];
-    if (runId is! String || runId.isEmpty || message.error == null) {
-      return null;
-    }
-    return runId;
-  }
-  return null;
 }
 
 /// Waits in the background for the answer of the message Hermes saved in
@@ -2712,17 +2762,17 @@ Future<void> _followQueuedHermesAnswer(
           if (message.role == 'assistant') message,
       ];
       final reply = steps.last;
-      final (:content, :thoughts) = joinHermesSteps(steps);
+      final (:content, :thoughts, :ends) = joinHermesSteps(steps);
       update(
         (message) => message.copyWith(
           content: content,
           files: reply.files,
           attachmentIds: reply.attachmentIds,
           // The answer's response id, so the next turn continues from it.
-          metadata: withHermesThoughts({
-            ...?message.metadata,
-            ...?reply.metadata,
-          }, thoughts),
+          metadata: withHermesThoughts(
+            withHermesSteps({...?message.metadata, ...?reply.metadata}, ends),
+            thoughts,
+          ),
           statusHistory: [
             ...settled(
               message.statusHistory,
@@ -2808,6 +2858,7 @@ Future<bool> _persistCompletedHermesProjection(
   required _HermesRunProjection projection,
   _HermesProjectionPersistenceContext? persistenceContext,
   bool allowCapturedContextAfterRevocation = false,
+  bool soFar = false,
 }) async {
   if (!owner.usesOpenWebUiBackend) return true;
   // Freeze the exact generation before the first provider/lease/lock await.
@@ -2820,12 +2871,14 @@ Future<bool> _persistCompletedHermesProjection(
       projectionStore.isCurrent(projection) &&
       (allowCapturedContextAfterRevocation ||
           (ref != null && owner.backendContextIsCurrent(ref)));
-  if (!projection.finalized || !ownsCapturedPersistence()) {
+  if (projection.finalized == soFar || !ownsCapturedPersistence()) {
     return false;
   }
   bool ownsSnapshotRevision() =>
       ownsCapturedPersistence() &&
-      projection.persistenceRevision == revisionSnapshot;
+      (soFar
+          ? !projection.finalized
+          : projection.persistenceRevision == revisionSnapshot);
   final database = owner._mutationOwner.openWebUiDatabase;
   final recordedChatId = owner._conversationId;
   // A temporary chat is stored nowhere, for as long as it is one.
@@ -2926,7 +2979,7 @@ Future<bool> _persistCompletedHermesProjection(
         } else {
           row = _directMessageRow(
             chatId: currentId,
-            message: messageSnapshot,
+            message: soFar ? projectionStore.read(projection) : messageSnapshot,
             parentId: messageSnapshot.metadata?['parentId']?.toString(),
             childrenIds: message_tree
                 .chatMessageChildrenIds(messageSnapshot)
@@ -3115,57 +3168,4 @@ void _retryHermesProjectionPersistenceAfterAdoption(
       );
     }
   }());
-}
-
-/// A REST copy's earlier messages live only on this device (see
-/// [HermesCopiedHistoryStore]). When the copy moves to another session (a
-/// new Responses chain's, or one Hermes moved its chain to), they follow it
-/// with the turns the copy stored: Hermes gives the new session neither, so
-/// reopening it would drop them. When those turns are over the bound a copy
-/// may keep, the earlier messages alone follow. Throws when none can be kept
-/// for the new session.
-Future<void> _carryHermesCopiedHistory(
-  dynamic ref,
-  HermesApiService service, {
-  required String connectionIdentity,
-  required String fromSessionId,
-  required String toSessionId,
-}) async {
-  final store =
-      ref.read(hermesCopiedHistoryStoreProvider) as HermesCopiedHistoryStore;
-  final saved = await store.load(
-    connectionIdentity: connectionIdentity,
-    sessionId: fromSessionId,
-  );
-  if (saved == null) return;
-  // The copy's own turns join them when they can be read; without them
-  // the earlier messages still follow, rather than none.
-  List<Map<String, dynamic>> own = const [];
-  try {
-    own = await service.getSessionMessages(fromSessionId);
-  } catch (error) {
-    DebugLogger.warning(
-      'copied-history-carry-read-failed',
-      scope: 'hermes/sessions',
-      data: {'errorType': error.runtimeType.toString()},
-    );
-  }
-  final merged = mergeHermesCopiedHistory(saved, own);
-  final kept = await store.save(
-    connectionIdentity: connectionIdentity,
-    sessionId: toSessionId,
-    messages: merged,
-  );
-  if (kept.isNotEmpty || merged.isEmpty) return;
-  // The newest of the copy's own messages alone is over the bound, so none
-  // was kept: the earlier messages are, without the copy's own turns.
-  DebugLogger.warning('copied-history-carry-trimmed', scope: 'hermes/sessions');
-  final earlier = await store.save(
-    connectionIdentity: connectionIdentity,
-    sessionId: toSessionId,
-    messages: saved,
-  );
-  if (earlier.isEmpty && saved.isNotEmpty) {
-    throw StateError("Hermes could not keep this chat's earlier messages.");
-  }
 }

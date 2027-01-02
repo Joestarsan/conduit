@@ -8,6 +8,7 @@ import 'package:conduit_core/testing/fake_open_webui_server.dart';
 import 'fake_owui_envelope_routes.dart';
 import 'fake_owui_note_routes.dart';
 
+part 'fake_owui_answers.dart';
 part 'fake_owui_chats.dart';
 part 'fake_owui_held_answers.dart';
 part 'fake_owui_sessions.dart';
@@ -68,6 +69,25 @@ final class FakeOwuiAuthServer {
   /// Whether that read is refused with a 500.
   bool settingsBroken = false;
   bool directConnections = false;
+
+  /// [email] keeps a Direct connection in the account, with [model].
+  void keepDirectConnection(String email, {required String model}) {
+    directConnections = true;
+    _settings[email] = {
+      'ui': {
+        'directConnections': {
+          'OPENAI_API_BASE_URLS': ['https://kept.example.test/v1'],
+          'OPENAI_API_KEYS': ['key'],
+          'OPENAI_API_CONFIGS': {
+            '0': {
+              'enable': true,
+              'model_ids': [model],
+            },
+          },
+        },
+      },
+    };
+  }
   final _settings = <String, Map<String, dynamic>>{};
   Completer<void> settingsAsked = Completer<void>();
   Completer<void> sessionChecked = Completer<void>();
@@ -76,7 +96,7 @@ final class FakeOwuiAuthServer {
   /// completes as one reaches it.
   Completer<void>? holdModels;
 
-  /// Whether that read is refused with a 500.
+  /// Whether a read that begins now is refused with a 500.
   bool modelsBroken = false;
   Completer<void> modelsAsked = Completer<void>();
 
@@ -85,6 +105,9 @@ final class FakeOwuiAuthServer {
 
   /// While set, a read of `/api/config` waits for it.
   Completer<void>? holdConfig;
+
+  /// Whether that read is refused with a 500.
+  bool configBroken = false;
 
   /// While set, a read of the account's machines waits for it.
   Completer<void>? holdMachines;
@@ -147,10 +170,16 @@ final class FakeOwuiAuthServer {
   /// The models the server offers (`/api/models`).
   List<String> models = const <String>[];
 
+  /// Those of them the admin set as the default.
+  List<String> defaultModels = const <String>[];
+
   /// The name a model of [models] goes by, by id; its id when none.
   Map<String, String> modelNames = const <String, String>{};
 
   List<Map<String, dynamic>> tools = const [];
+
+  /// The toggle filters of a model of [models], by id.
+  final modelFilters = <String, List<String>>{};
 
   /// What the admin set for a model of [models], by id.
   final modelCapabilities = <String, Map<String, bool>>{};
@@ -177,6 +206,10 @@ final class FakeOwuiAuthServer {
   /// Lets every request through all the same.
   bool proxyOpen = false;
 
+  /// Whether that proxy refuses with a 401, without a redirect, as Authelia
+  /// does what asks for no page.
+  bool proxyRefusesAtOnce = false;
+
   /// Another cookie it lets through.
   String? proxyAlsoTakes;
 
@@ -199,6 +232,10 @@ final class FakeOwuiAuthServer {
 
   /// While set, every request waits for it before it is answered.
   Future<void>? hold;
+
+  /// While set, a read of a chat (`GET /api/v1/chats/{id}`) waits for it before
+  /// it is answered with the chat as it is by then.
+  Future<void>? holdChatReads;
 
   /// While set, a note update (`POST /api/v1/notes/{id}/update`) waits for
   /// it before its session is checked; [noteUpdateHeld] completes as one
@@ -272,6 +309,12 @@ final class FakeOwuiAuthServer {
 
   /// The folders `GET /api/v1/folders/` lists.
   List<Map<String, dynamic>> folders = const <Map<String, dynamic>>[];
+
+  /// While set, a read of one of them waits for it.
+  Completer<void>? holdFolder;
+
+  /// What such a read says of it, where that is not what the list has.
+  Map<String, dynamic> Function(Map<String, dynamic> folder)? folderNow;
 
   /// `features.enable_context_compaction` in `/api/config`.
   bool contextCompaction = false;
@@ -373,6 +416,11 @@ final class FakeOwuiAuthServer {
       reached?.complete();
       await held;
     }
+    if (holdChatReads case final chatHold?
+        when request.method == 'GET' &&
+            RegExp(r'^/api/v1/chats/chat-[^/]+$').hasMatch(path)) {
+      await chatHold;
+    }
     if (holdNoteUpdates case final noteHold?
         when path.startsWith('/api/v1/notes/') && path.endsWith('/update')) {
       if (!noteUpdateHeld.isCompleted) noteUpdateHeld.complete();
@@ -393,7 +441,9 @@ final class FakeOwuiAuthServer {
         return;
       }
       response
-        ..statusCode = HttpStatus.found
+        ..statusCode = proxyRefusesAtOnce
+            ? HttpStatus.unauthorized
+            : HttpStatus.found
         ..headers.set(
           HttpHeaders.locationHeader,
           'http://127.0.0.1:${_server.port}/oauth2/start',
@@ -408,11 +458,13 @@ final class FakeOwuiAuthServer {
     if (path == '/api/v1/machines/') await holdMachines?.future;
     if (path == '/api/config') {
       await holdConfig?.future;
+      if (configBroken) return json(<String, dynamic>{}, 500);
       return json(<String, dynamic>{
         'status': true,
         'name': 'Open WebUI',
         'version': version,
         'default_locale': '',
+        if (defaultModels.isNotEmpty) 'default_models': defaultModels.join(','),
         'oauth': <String, dynamic>{'providers': <String, dynamic>{}},
         'features': <String, dynamic>{
           'auth': true,
@@ -575,6 +627,7 @@ final class FakeOwuiAuthServer {
     }
     if (models.isNotEmpty &&
         await chats._handle(request, path, _users[email]!, version)) {
+      chats._tellStored();
       return;
     }
     // Open WebUI's `update_password`: the current password is checked, the
@@ -639,6 +692,13 @@ final class FakeOwuiAuthServer {
       return json(<String, dynamic>{'status': true});
     }
     if (path == '/api/v1/folders/') return json(folders);
+    final folder = request.method == 'GET'
+        ? folders.where((it) => path == '/api/v1/folders/${it['id']}').firstOrNull
+        : null;
+    if (folder != null) {
+      await holdFolder?.future;
+      return json(folderNow?.call(folder) ?? folder);
+    }
     if (path == '/api/v1/files/' && request.method == 'POST') {
       return json(<String, dynamic>{'id': 'file-${++_filesUploaded}'});
     }
@@ -646,11 +706,12 @@ final class FakeOwuiAuthServer {
       return json(tools);
     }
     if (path == '/api/models' || path == '/api/v1/models') {
+      final broken = modelsBroken;
       if (holdModels case final hold?) {
         if (!modelsAsked.isCompleted) modelsAsked.complete();
         await hold.future;
       }
-      if (modelsBroken) return json(<String, dynamic>{}, 500);
+      if (broken) return json(<String, dynamic>{}, 500);
       return json(<String, dynamic>{
         'data': <Object>[
           for (final id in models)
@@ -663,6 +724,10 @@ final class FakeOwuiAuthServer {
                   'meta': {'capabilities': set},
                 },
               'owned_by': 'openai',
+              'filters': [
+                for (final id in modelFilters[id] ?? const <String>[])
+                  {'id': id, 'name': id},
+              ],
             },
         ],
       });

@@ -53,6 +53,7 @@ use crate::voice::peer::{self, PeerHost, PeerStats, Said};
 use crate::voice::realtime::{self, AudioCommand, AudioOut};
 
 mod start;
+mod talk;
 
 /// The events this store follows.
 pub const EVENTS: &[&str] = &[events::CALLS_CHANGED, events::CALLS_COMMAND];
@@ -497,6 +498,9 @@ impl CallStore {
                 CallNotice::TranscriptionFailed => l10n.voice_call_notice_transcription_failed(),
                 CallNotice::ReplyIncomplete => l10n.voice_call_notice_reply_incomplete(),
                 CallNotice::TranscriptNotSaved => l10n.voice_call_notice_transcript_not_saved(),
+                CallNotice::NothingHeard => l10n.voice_call_notice_nothing_heard(),
+                CallNotice::HoldTooLong => l10n.voice_call_notice_hold_too_long(),
+                CallNotice::WordsWait => l10n.voice_call_notice_words_wait(),
                 CallNotice::Unknown => String::new(),
             };
             if !text.is_empty()
@@ -600,6 +604,8 @@ impl CallStore {
                     account: (self.accounts.as_ref()).and_then(|a| a.read(cx).in_charge_id()),
                 });
                 self.failure = None;
+                let held = command.through_pauses;
+                self.ears.update(cx, |e, _| e.set_through_pauses(held));
                 self.hear_on_call_engine();
                 self.listen_again(cx);
             }
@@ -634,6 +640,12 @@ impl CallStore {
                 // A peer still starting on that path is ended too: its page
                 // is not kept when it lands.
                 self.end_peer(path.map_or(PeerOwner::Any, PeerOwner::Path));
+            }
+            CallCommandKind::ListenThrough => {
+                if (self.listen.as_ref()).is_some_and(|l| l.listen == command.listen) {
+                    let held = command.through_pauses;
+                    self.ears.update(cx, |e, _| e.set_through_pauses(held));
+                }
             }
             // A newer daemon's: nothing this window can do.
             CallCommandKind::Unknown => {}
@@ -983,9 +995,14 @@ impl CallStore {
                 play,
                 relay,
             };
-            let host = match PeerHost::open(&options, move |text| {
+            let opened = PeerHost::open(&options, move |text| {
                 let _ = page_tx.unbounded_send(text);
-            }) {
+            });
+            let ready = match opened {
+                Ok(host) => host.ready().await,
+                Err(e) => Err(e),
+            };
+            let host = match ready {
                 Ok(host) => Rc::new(host),
                 Err(e) => {
                     report(&rpc, fail(e)).await;

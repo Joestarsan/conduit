@@ -5,6 +5,8 @@ import 'package:conduit_core/features/chat/services/quick_pill_catalog.dart';
 import 'package:conduit_core/features/direct_connections/providers/direct_connection_providers.dart';
 import 'package:conduit_core/features/settings_pages/settings_pages.dart'
     show settingsChatsPageId, settingsPagesProvider;
+import 'package:conduit_core/features/settings_pages/settings_page_parts.dart'
+    show listedDefaultModelIdProvider;
 import 'package:conduit_core/features/support/support_links.dart';
 import 'package:conduit_core/features/tools/providers/tools_providers.dart';
 import 'package:conduit_core/models/toggle_filter.dart';
@@ -21,6 +23,7 @@ import 'package:conduit_core/services/connectivity_service.dart'
 import 'package:conduit_core/services/settings_service.dart';
 import 'package:conduit_core/utils/model_system_prompt.dart';
 import 'package:conduit_protocol/conduit_protocol.dart';
+import 'after_write.dart';
 import 'package:dio/dio.dart' show DioException;
 import 'package:riverpod/riverpod.dart';
 
@@ -48,10 +51,17 @@ final class CoreSettingsService {
         newChatFolderProvider,
         (_, _) => _announceIfChanged(),
       );
+      _watchDefault = _container.listen<String?>(
+        listedDefaultModelIdProvider,
+        (_, _) => _announceIfChanged(),
+      );
       // Weak: no check of the connection starts for it.
       _watchOnline = _container.listen<bool>(isOnlineProvider, (was, online) {
         if (was == false && online) _tellInterfaceChanged();
       }, weak: true);
+      _untapEvents = events.tap((event, _, _) {
+        if (event == ConduitEvents.socketHealth) _socketChanged();
+      });
     }
   }
 
@@ -59,7 +69,9 @@ final class CoreSettingsService {
   final EventBus? _events;
   ProviderSubscription<AppSettings>? _watch;
   ProviderSubscription<String?>? _watchFolder;
+  ProviderSubscription<String?>? _watchDefault;
   ProviderSubscription<bool>? _watchOnline;
+  void Function()? _untapEvents;
 
   /// Set by [dispose]: a save still waiting on storage then finishes
   /// without announcing.
@@ -71,8 +83,12 @@ final class CoreSettingsService {
     _watch = null;
     _watchFolder?.close();
     _watchFolder = null;
+    _watchDefault?.close();
+    _watchDefault = null;
     _watchOnline?.close();
     _watchOnline = null;
+    _untapEvents?.call();
+    _untapEvents = null;
   }
 
   /// What the windows were last told the settings are.
@@ -120,12 +136,14 @@ final class CoreSettingsService {
   AppSettingsDto get() => _settingsDto(
     _container.read(appSettingsProvider),
     newChatFolder: _container.read(newChatFolderProvider),
+    defaultModel: _container.read(listedDefaultModelIdProvider),
   );
 
   /// [settings] on the wire.
   static AppSettingsDto _settingsDto(
     AppSettings settings, {
     required String? newChatFolder,
+    required String? defaultModel,
   }) => AppSettingsDto(
     computerEnabled: settings.computerEnabled,
     quickPills: List<String>.of(settings.quickPills),
@@ -139,7 +157,7 @@ final class CoreSettingsService {
     citationShowTitles: settings.citationShowTitles,
     citationBackground: settings.citationBackground,
     advancedFeaturesEnabled: settings.advancedFeaturesEnabled,
-    defaultModel: settings.defaultModel,
+    defaultModel: defaultModel,
     newChatFolder: newChatFolder,
     openRouterImageGenerationModel: settings.openRouterImageGenerationModel,
     socketTransportMode: settings.socketTransportMode,
@@ -149,6 +167,7 @@ final class CoreSettingsService {
     sttLanguageCode: settings.sttLanguageCode,
     voiceSilenceDuration: settings.voiceSilenceDuration,
     voiceBargeInEnabled: settings.voiceBargeInEnabled,
+    voiceHoldToTalk: settings.voiceHoldToTalk,
     voiceAutoSendFinal: settings.voiceAutoSendFinal,
     ttsEngine: settings.ttsEngine.name,
     ttsVoice: settings.ttsVoice,
@@ -169,6 +188,7 @@ final class CoreSettingsService {
       ),
     },
     hermesShowScheduledSessions: settings.hermesShowScheduledSessions,
+    hermesGroupByProject: settings.hermesGroupByProject,
     messageActions: messageActionIds,
     defaultInlineMessageActions: defaultInlineMessageActions,
   );
@@ -285,6 +305,9 @@ final class CoreSettingsService {
     if (patch.voiceAutoSendFinal case final v?) {
       await n().setVoiceAutoSendFinal(v);
     }
+    if (patch.voiceHoldToTalk case final v?) {
+      await n().setVoiceHoldToTalk(v);
+    }
     if (patch.ttsEngine case final v?) {
       await n().setTtsEngineSelection(TtsEngine.values.byName(v));
     }
@@ -324,6 +347,9 @@ final class CoreSettingsService {
     }
     if (patch.hermesShowScheduledSessions case final v?) {
       await n().setHermesShowScheduledSessions(v);
+    }
+    if (patch.hermesGroupByProject case final v?) {
+      await n().setHermesGroupByProject(v);
     }
     _announceIfChanged();
     return get();
@@ -455,12 +481,43 @@ final class CoreSettingsService {
     final api = _container.read(apiServiceProvider);
     if (api == null) return const InterfaceSettingsDto();
     final account = api.serverConfig.id;
-    final known = _said[account]?.settings ?? lastInterfaceSettings(account);
+    final said = _said[account]?.settings;
+    final known = said ?? lastInterfaceSettings(account);
+    if (said == null) _awaitFirstWord(account);
     final read = _readInterface(api, api.captureAuthSnapshot());
     if (known == null) return interfaceDto(await read);
     // A server that is away can take its time to say so.
     read.ignore();
-    return interfaceDto(known);
+    return interfaceDto(known).copyWith(keptOnly: said == null);
+  }
+
+  /// The account whose server was asked and has said nothing in this run. One that
+  /// is back before [isOnlineProvider] found it away, or that a proxy stood in
+  /// for, is told by nothing but its live connection.
+  String? _awaited;
+  bool _isLive = false;
+
+  void _awaitFirstWord(String account) {
+    if (_awaited == account) return;
+    _awaited = account;
+    _isLive = false;
+  }
+
+  /// Reads the settings again as the live connection comes up, until they are
+  /// said ([_serverSaid] tells the windows). Its heartbeats come here, too.
+  void _socketChanged() {
+    final awaited = _awaited;
+    if (awaited == null || _disposed) return;
+    final socket = _container.read(socketServiceProvider);
+    final was = _isLive;
+    _isLive =
+        socket != null &&
+        socket.isConnected &&
+        socket.serverConfig.id == awaited;
+    if (was || !_isLive) return;
+    final api = _container.read(apiServiceProvider);
+    if (api == null || api.serverConfig.id != awaited) return;
+    _readInterface(api, api.captureAuthSnapshot()).ignore();
   }
 
   Future<InterfaceSettings> _readInterface(
@@ -480,7 +537,8 @@ final class CoreSettingsService {
   }
 
   /// Takes [settings], unless something asked for later than [asked] is here, and
-  /// tells the windows if that changes them. What holds then. Only the [whole] of
+  /// tells the windows if that changes them, or is the first word of this run
+  /// ([InterfaceSettingsDto.keptOnly]). What holds then. Only the [whole] of
   /// them, the server's defaults included, is kept for the next start.
   Future<InterfaceSettings> _serverSaid(
     ApiService api,
@@ -492,9 +550,8 @@ final class CoreSettingsService {
     final last = _said[account];
     if (last != null && last.asked > asked) return last.settings;
     _said[account] = (settings: settings, asked: asked);
-    if (settings != (last?.settings ?? lastInterfaceSettings(account))) {
-      _tellInterfaceChanged();
-    }
+    if (account == _awaited) _awaited = null;
+    if (settings != last?.settings) _tellInterfaceChanged();
     if (whole) await keepInterfaceSettings(account, settings);
     return settings;
   }
@@ -682,11 +739,25 @@ final class CoreSettingsService {
     );
   }
 
-  Future<ModelPrompt> setModelPrompt(ModelPromptEdit edit) async {
+  /// The last save of a model's prompt: each waits for the one before, so the one
+  /// asked for last is the one that stays.
+  Future<void> _promptSaves = Future<void>.value();
+
+  Future<ModelPrompt> setModelPrompt(ModelPromptEdit edit) {
     // Checked and written under one account: a switch while the record is
     // read writes nothing, to either account.
     final session = _container.read(openWebUiAuthSessionEpochProvider);
     final api = _requireApi();
+    final saved = _promptSaves.then((_) => _setModelPrompt(edit, session, api));
+    _promptSaves = saved.then<void>((_) {}, onError: (Object _) {});
+    return saved;
+  }
+
+  Future<ModelPrompt> _setModelPrompt(
+    ModelPromptEdit edit,
+    Object session,
+    ApiService api,
+  ) async {
     final current = await _modelPrompt(
       api,
       ModelPromptRef(modelId: edit.modelId),
@@ -715,7 +786,9 @@ final class CoreSettingsService {
     unawaited(
       _container.read(modelsProvider.notifier).refresh().catchError((_) {}),
     );
-    return _modelPrompt(api, ModelPromptRef(modelId: edit.modelId));
+    return afterWrite(
+      () => _modelPrompt(api, ModelPromptRef(modelId: edit.modelId)),
+    );
   }
 
   // ---- What the pages offer ----
@@ -735,10 +808,13 @@ final class CoreSettingsService {
         tools = const <Tool>[];
       }
       try {
-        final model = await readSettled(
-          _container,
-          defaultModelProvider.future,
-        ).timeout(const Duration(seconds: 5));
+        // The server can have named another since that was worked out.
+        final model =
+            knownDefaultModel(_container.read) ??
+            await readSettled(
+              _container,
+              defaultModelProvider.future,
+            ).timeout(const Duration(seconds: 5));
         filters.addAll(model?.filters ?? const []);
       } on Object {
         // No default model yet: no filters to offer.

@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::views::chat::rows::queued::https_in_use;
+use crate::views::main_window::PaneWidth;
+use crate::views::notes::columns;
 
 impl NotePane {
     pub(super) fn recording_strip(
@@ -86,6 +88,7 @@ impl NotePane {
         let source = AudioSource::Waiting {
             note_id: self.id.clone(),
             id: id.to_string(),
+            account: self.opened_under.clone(),
         };
         let key = format!("waiting:{id}");
         let account = self.active_account(cx);
@@ -433,12 +436,18 @@ impl NotePane {
         )
     }
 
-    pub(super) fn footer(&mut self, t: &ConduitTheme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn footer(
+        &mut self,
+        t: &ConduitTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let l = self.l(cx);
         let r = t.roles;
         let (words, chars) = self.editor.read(cx).doc.counts();
         let status = match (self.save, self.refused) {
             (_, Some(_)) => l.desktop_note_not_saved(),
+            (SaveState::Saved, _) if self.copy.holds_shown => l.note_shown_in_copy(),
             (SaveState::Saved, _) => l.desktop_note_saved(),
             (SaveState::Edited, _) => l.desktop_note_edited(),
             (SaveState::Saving, _) => l.desktop_saving(),
@@ -460,8 +469,32 @@ impl NotePane {
                 entity.update(cx, |p, cx| p.save_now(cx)).ok();
             })
         };
+        // Beside the list the note has no toolbar, whose button stops it elsewhere.
+        let beside_list = columns::shown(PaneWidth::of(window, cx), true) == columns::Shown::Both;
+        let stop = (beside_list && self.ai == Some(AiAction::Enhance)).then(|| {
+            let entity = cx.entity().downgrade();
+            // No taller than the line: it comes and goes, and nothing moves for it.
+            div()
+                .debug_selector(|| "note-footer-stop".into())
+                .flex_none()
+                .my(px(-6.))
+                .ml(px(-6.))
+                .child(
+                    IconButton::new(
+                        "note-footer-stop",
+                        IconName::CircleStop,
+                        l.desktop_stop_generating(),
+                    )
+                    .size(24., 14.)
+                    .shortcut(conduit_components::views::focus::hints(cx).stop.clone())
+                    .on_click(Rc::new(move |_, _, cx| {
+                        entity.update(cx, |p, cx| p.stop_enhancing(cx)).ok();
+                    })),
+                )
+        });
         div()
             .id("note-footer")
+            .debug_selector(|| "note-footer".into())
             // No status: it changes with each key.
             .role(Role::Group)
             .aria_label(SharedString::from(format!(
@@ -485,11 +518,14 @@ impl NotePane {
                 d.child(div().text_color(r.text).child(l.desktop_listening()))
             })
             .when_some(ai, |d, text| d.child(div().text_color(r.text).child(text)))
+            .children(stop)
             .child(div().flex_1())
             .when(!read_only, |d| {
                 d.child(
                     div()
                         .id("note-save-status")
+                        .debug_selector(|| "note-save-status".into())
+                        .min_w_0()
                         .aria_label(SharedString::from(status.clone()))
                         .child(status),
                 )

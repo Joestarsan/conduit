@@ -23,17 +23,21 @@ import 'package:conduit_core/features/navigation/providers/drawer_section_notifi
 import 'package:conduit_core/providers/app_providers.dart'
     show readOffersAgain;
 
+import 'package:conduit_core/features/hermes/services/hermes_desktop_api_service.dart';
 import 'package:conduit_core/features/hermes/models/hermes_bot.dart';
 import 'package:conduit_core/features/hermes/models/hermes_job.dart'
     show HermesSchedulesSummaryKind, hermesJobsOffered, hermesSchedulesSummary;
 import 'package:conduit_core/features/hermes/models/hermes_session.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_failed_lists.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_list_rows.dart';
+import 'package:conduit_core/features/hermes/providers/hermes_lists_return.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_providers.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_read_state.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_room_providers.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_room_seen.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_session_search_providers.dart';
+import 'package:conduit_core/features/hermes/services/hermes_desktop_api_service.dart'
+    show hermesSignedOut;
 import 'package:conduit_core/services/settings_service.dart';
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 
@@ -41,6 +45,7 @@ import 'hermes_bot_tile.dart';
 import 'hermes_jobs_sheet.dart';
 import 'hermes_list_load_error.dart';
 import 'hermes_list_look.dart';
+import 'hermes_project_list.dart';
 import 'hermes_rooms_section.dart';
 import 'hermes_session_tile.dart';
 
@@ -127,6 +132,12 @@ class _HermesSessionsTabState extends ConsumerState<HermesSessionsTab>
     final showJobs = hermesJobsOffered(caps);
     final sessionsAsync = ref.watch(hermesSessionsProvider);
     if (OnScreenScope.of(context)) ref.watch(hermesFailedListReadsProvider);
+    // One message is enough where nothing could be read: the chats', once it is told.
+    final tellFailure =
+        !sessionsAsync.hasError ||
+        ref
+            .watch(hermesListsReturningProvider)
+            .contains(hermesSessionsProvider);
 
     // The sidebar tab host has no Material ancestor; provide a transparent one
     // so InkWell / IconButton / CustomizationTile work inside this tab.
@@ -144,17 +155,16 @@ class _HermesSessionsTabState extends ConsumerState<HermesSessionsTab>
         if (searching)
           ..._searchSlivers(context, _query)
         else ...[
-          // One message is enough where nothing could be read: the chats'.
-          ..._botSlivers(context, tellFailure: !sessionsAsync.hasError),
+          ..._botSlivers(context, tellFailure: tellFailure),
           HermesRoomsSection(
-            tellFailure: !sessionsAsync.hasError,
+            tellFailure: tellFailure,
             menu: _menuWithoutChats(sessionsAsync),
           ),
           if (showJobs)
             const SliverToBoxAdapter(
               child: HermesJobsLook(child: _ScheduledAgentsTile()),
             ),
-          ..._sessionSlivers(context, sessionsAsync),
+          ..._sessionSlivers(context, sessionsAsync, tellFailure: tellFailure),
         ],
         SliverToBoxAdapter(
           child: SizedBox(
@@ -202,7 +212,12 @@ class _HermesSessionsTabState extends ConsumerState<HermesSessionsTab>
     final botsAsync = ref.watch(hermesBotsProvider);
     final service = ref.watch(hermesApiServiceProvider);
     final listed = hermesStillRead(service, botsAsync);
-    final failed = tellFailure && botsAsync.hasError;
+    final failed =
+        tellFailure &&
+        botsAsync.hasError &&
+        !ref
+            .watch(hermesListsReturningProvider)
+            .contains(hermesBotsProvider);
     final bots = listed ?? const <HermesBot>[];
     if (bots.isEmpty && !failed) return const [];
     final expanded = ref.watch(hermesShowBotsProvider);
@@ -223,9 +238,12 @@ class _HermesSessionsTabState extends ConsumerState<HermesSessionsTab>
           child: HermesListLoadError(
             key: const ValueKey<String>('hermes-bots-error'),
             error: botsAsync.error,
+            reading: _showsReading(hermesBotsProvider, botsAsync),
             message: AppLocalizations.of(context)!.hermesBotsLoadError,
-            onRetry: () =>
-                readFailedHermesRosterAgain(ProviderScope.containerOf(context)),
+            onRetry: () => askForFailedHermesLists(
+              ProviderScope.containerOf(context),
+              [hermesBotsProvider],
+            ),
           ),
         ),
       if (expanded)
@@ -239,7 +257,15 @@ class _HermesSessionsTabState extends ConsumerState<HermesSessionsTab>
     ];
   }
 
+  /// Whether [list], which could not be read, says that it is being read again in the
+  /// place of why ([hermesListsAskedProvider]).
+  bool _showsReading(HermesListProvider list, AsyncValue<Object?> read) =>
+      read.isLoading &&
+      (!hermesSignedOut(read.error) ||
+          ref.watch(hermesListsAskedProvider).contains(list));
+
   /// Mark All as Read, where [chats] or the rooms have read state.
+  /// And Group by Project, where the connection has projects.
   Widget? _menuOver(List<HermesSessionSummary> chats) {
     final service = ref.watch(hermesApiServiceProvider);
     final anyUnread = hermesMarkAllReadOffer(
@@ -253,7 +279,10 @@ class _HermesSessionsTabState extends ConsumerState<HermesSessionsTab>
                 const [],
       seen: ref.watch(hermesRoomSeenProvider),
     );
-    return anyUnread == null ? null : _SessionsMenu(anyUnread: anyUnread);
+    final canGroup = service is HermesDesktopApiService && chats.isNotEmpty;
+    return anyUnread == null && !canGroup
+        ? null
+        : _SessionsMenu(anyUnread: anyUnread, canGroup: canGroup);
   }
 
   /// The menu for the Rooms header, once it is read that no chat is listed whose
@@ -279,13 +308,15 @@ class _HermesSessionsTabState extends ConsumerState<HermesSessionsTab>
 
   List<Widget> _sessionSlivers(
     BuildContext context,
-    AsyncValue<List<HermesSessionSummary>> sessionsAsync,
-  ) {
+    AsyncValue<List<HermesSessionSummary>> sessionsAsync, {
+    required bool tellFailure,
+  }) {
     final theme = context.conduitTheme;
     final l10n = AppLocalizations.of(context)!;
     final showScheduled = ref.watch(
       appSettingsProvider.select((s) => s.hermesShowScheduledSessions),
     );
+    final projects = ref.watch(hermesProjectsProvider);
     final archivedAsync = ref.watch(hermesArchivedSessionsProvider);
     // A failed refresh keeps the chats it last listed for the connection in
     // use, and says it failed.
@@ -301,7 +332,11 @@ class _HermesSessionsTabState extends ConsumerState<HermesSessionsTab>
     );
     // The archived list has its own loading and failure: neither reads as
     // having no archived chats.
-    final archivedFailed = archivedAsync.hasError;
+    final returning = ref.watch(hermesListsReturningProvider);
+    final archivedFailed =
+        tellFailure &&
+        archivedAsync.hasError &&
+        !returning.contains(hermesArchivedSessionsProvider);
     final archivedLoading =
         archivedAsync.isLoading &&
         hermesStillRead(service, archivedAsync) == null;
@@ -363,7 +398,13 @@ class _HermesSessionsTabState extends ConsumerState<HermesSessionsTab>
               trailing: menu,
             ),
           ),
-          _sessionList(recent),
+          if (projects.tooOld)
+            SliverToBoxAdapter(child: _quietLine(l10n.hermesProjectsTooOld)),
+          if (ref.read(hermesProjectsProvider.notifier).arrange(recent)
+              case (:final unplaced, :final groups)?)
+            HermesProjectList(unplaced: unplaced, groups: groups)
+          else
+            _sessionList(recent),
         ],
         if (hiddenRuns > 0)
           SliverToBoxAdapter(
@@ -397,8 +438,12 @@ class _HermesSessionsTabState extends ConsumerState<HermesSessionsTab>
             child: HermesListLoadError(
               key: const ValueKey<String>('hermes-archived-sessions-error'),
               error: archivedAsync.error,
+              reading: _showsReading(
+                hermesArchivedSessionsProvider,
+                archivedAsync,
+              ),
               message: l10n.hermesArchivedLoadError,
-              onRetry: () => readFailedHermesListsAgain(
+              onRetry: () => askForFailedHermesLists(
                 ProviderScope.containerOf(context),
                 [hermesArchivedSessionsProvider],
               ),
@@ -410,7 +455,7 @@ class _HermesSessionsTabState extends ConsumerState<HermesSessionsTab>
 
     // The chats' message speaks for the bots and rooms too.
     void readAgain() =>
-        readFailedHermesListsAgain(ProviderScope.containerOf(context));
+        askForFailedHermesLists(ProviderScope.containerOf(context));
 
     // A list that fails to reload keeps the chats of the connection in use,
     // and the archived ones, which are read on their own.
@@ -418,19 +463,27 @@ class _HermesSessionsTabState extends ConsumerState<HermesSessionsTab>
     if (sessionsAsync.hasError &&
         (kept.isNotEmpty || archivedListed.isNotEmpty)) {
       return [
-        SliverToBoxAdapter(
-          child: HermesListLoadError(
-            key: const ValueKey<String>('hermes-sessions-error'),
-            error: sessionsAsync.error,
-            message: l10n.hermesConversationsLoadError,
-            onRetry: readAgain,
+        if (!returning.contains(hermesSessionsProvider))
+          SliverToBoxAdapter(
+            child: HermesListLoadError(
+              key: const ValueKey<String>('hermes-sessions-error'),
+              error: sessionsAsync.error,
+              reading: _showsReading(hermesSessionsProvider, sessionsAsync),
+              message: l10n.hermesConversationsLoadError,
+              onRetry: readAgain,
+            ),
           ),
-        ),
         ...rows(kept),
       ];
     }
+    if (sessionsAsync.hasError &&
+        _showsReading(hermesSessionsProvider, sessionsAsync)) {
+      return _loadingSlivers;
+    }
     return sessionsAsync.when(
-      data: rows,
+      // Only to go on with why it could not be read.
+      skipLoadingOnReload: sessionsAsync.hasError,
+      data: (_) => rows(kept),
       loading: () => _loadingSlivers,
       error: (error, _) => [
         SliverToBoxAdapter(
@@ -510,6 +563,19 @@ class _HermesSessionsTabState extends ConsumerState<HermesSessionsTab>
       ),
     ),
   ];
+
+  Widget _quietLine(String text) => Padding(
+    padding: const EdgeInsets.symmetric(
+      horizontal: Spacing.md,
+      vertical: Spacing.xs,
+    ),
+    child: Text(
+      text,
+      style: AppTypography.bodySmallStyle.copyWith(
+        color: context.conduitTheme.textSecondary,
+      ),
+    ),
+  );
 
   Widget _sessionList(List<HermesSessionSummary> sessions) => SliverPadding(
     // The shared conversation tile supplies the 4.0.3 Hermes 8pt row
@@ -717,12 +783,33 @@ class _HiddenScheduledRuns extends StatelessWidget {
   }
 }
 
-/// The conversations' menu, where there is read state: Mark All as Read, for
-/// every room and every session, archived ones too.
+/// The conversations' menu: Mark All as Read, where there is read state, for every
+/// room and every session, archived ones too; and Group by Project.
 class _SessionsMenu extends ConsumerWidget {
-  const _SessionsMenu({required this.anyUnread});
+  const _SessionsMenu({required this.anyUnread, required this.canGroup});
 
-  final bool anyUnread;
+  /// Null where there is no read state.
+  final bool? anyUnread;
+  final bool canGroup;
+
+  static Future<void> _group(
+    AppSettingsNotifier settings,
+    bool on,
+    BuildContext page,
+    AppLocalizations l10n,
+  ) async {
+    try {
+      await settings.setHermesGroupByProject(on);
+    } on Object {
+      if (page.mounted) {
+        UiUtils.showMessage(
+          page,
+          l10n.namedActionFailed(l10n.hermesGroupByProject),
+          isError: true,
+        );
+      }
+    }
+  }
 
   static Future<void> _markAllRead(
     HermesMarkAllRead marking,
@@ -747,18 +834,33 @@ class _SessionsMenu extends ConsumerWidget {
     // The open menu, and what it starts, can outlive this button: the list is
     // drawn anew.
     final marking = ref.read(hermesMarkAllReadProvider.notifier);
+    final settings = ref.read(appSettingsProvider.notifier);
+    final grouped = ref.watch(
+      appSettingsProvider.select((s) => s.hermesGroupByProject),
+    );
     final page = Navigator.of(context, rootNavigator: true).context;
     return AdaptivePopupMenuButton.widget<String>(
       key: const ValueKey<String>('hermes-sessions-menu'),
       semanticLabel: l10n.more,
       items: [
-        AdaptivePopupMenuItem(
-          value: 'mark-all-read',
-          label: l10n.markAllAsRead,
-          enabled: anyUnread && !ref.watch(hermesMarkAllReadProvider),
-        ),
+        if (anyUnread case final anyUnread?)
+          AdaptivePopupMenuItem(
+            value: 'mark-all-read',
+            label: l10n.markAllAsRead,
+            enabled: anyUnread && !ref.watch(hermesMarkAllReadProvider),
+          ),
+        if (canGroup)
+          AdaptivePopupMenuItem(
+            value: 'group-by-project',
+            label: l10n.hermesGroupByProject,
+            checked: grouped,
+          ),
       ],
-      onSelected: (_, _) => unawaited(_markAllRead(marking, page, l10n)),
+      onSelected: (_, item) => unawaited(
+        item.value == 'group-by-project'
+            ? _group(settings, !grouped, page, l10n)
+            : _markAllRead(marking, page, l10n),
+      ),
       // As New Folder beside the Chats list's Folders.
       child: SizedBox.square(
         dimension: TouchTarget.minimum,
@@ -823,7 +925,14 @@ class _SectionHeader extends StatelessWidget {
                   ),
                   const SizedBox(width: Spacing.xxs),
                 ],
-                Text(title, style: titleStyle),
+                Flexible(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: titleStyle,
+                  ),
+                ),
                 if (count != null) ...[
                   const SizedBox(width: Spacing.sm),
                   Text(

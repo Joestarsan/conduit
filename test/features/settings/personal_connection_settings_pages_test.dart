@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:checks/checks.dart';
 import 'package:conduit/core/services/native_sheet_bridge.dart';
 import 'package:conduit/core/utils/native_sheet_utils.dart';
+import 'package:conduit/features/integrations/views/personal_connection_messages.dart';
 import 'package:conduit/features/settings/pages/personal_connection_settings_pages.dart';
 import 'package:conduit/features/settings/settings_page_module.dart';
 import 'package:conduit/features/settings/settings_pages.dart';
@@ -58,6 +59,17 @@ Map<String, dynamic> _terminal(String url, {bool enabled = false}) =>
       'enabled': enabled,
       'config': <String, dynamic>{},
     };
+
+/// The API of the account [token] signs in, on [server].
+ApiService _apiOf(FakeUserSettingsServer server, String token) => ApiService(
+  serverConfig: const ServerConfig(
+    id: 'server-1',
+    name: 'Home server',
+    url: 'https://owui.example',
+  ),
+  workerManager: WorkerManager(),
+  authToken: token,
+)..dio.httpClientAdapter = server;
 
 /// The pages of Settings for personal connections, driven as either renderer
 /// drives them, over a fake settings server answering on real time.
@@ -123,6 +135,21 @@ final class _Rig {
   Future<void> change(String id, [Object? value = true]) =>
       settle(module.handleChange(id, value, _l10n));
 
+  /// Another account is signed in, over its own API, and its list is read.
+  Future<void> signInAnother() {
+    final api = _apiOf(server, 'token-b');
+    current = false;
+    useSession(
+      PersonalConnectionsSession(
+        api: api,
+        authSnapshot: api.captureAuthSnapshot(),
+        accountName: 'Sam',
+        isCurrent: () => true,
+      ),
+    );
+    return settle(container.read(personalConnectionsProvider.future));
+  }
+
   Future<void> leave(String id) async {
     module.pageLeft(id);
     await settle(Future<void>.value());
@@ -133,7 +160,8 @@ final class _Rig {
   /// without timers, so draining the event queue is enough.
   Future<void> settle(Future<Object?> work) async {
     await work;
-    await pumpEventQueue();
+    // A switch lets go of the page before its server has answered.
+    await pumpEventQueue(times: 60);
   }
 }
 
@@ -152,16 +180,7 @@ void main() {
         'system': 'Be brief',
       },
     });
-    api = ApiService(
-      serverConfig: const ServerConfig(
-        id: 'server-1',
-        name: 'Home server',
-        url: 'https://owui.example',
-      ),
-      workerManager: WorkerManager(),
-      authToken: 'token-a',
-    );
-    api.dio.httpClientAdapter = server;
+    api = _apiOf(server, 'token-a');
   });
 
   Future<_Rig> pump({
@@ -647,6 +666,60 @@ void main() {
       expect(rig.row(_alpha, '$_alpha-test-result'), isNull);
     });
 
+    test('a switch on its way for one account is not shown to the next', () async {
+      final rig = await pump();
+      await rig.open(_list);
+      bool? waits() => rig.row(_list, _alpha)?.pending;
+      rig.server.gateFirstPost();
+      final saving = rig.module.handleChange(
+        '${_row('enabled')}:off',
+        true,
+        _l10n,
+      );
+      await rig.server.postEntered.future;
+      await rig.settle(saving);
+      expect(waits(), isTrue);
+
+      await rig.signInAnother();
+      expect(waits(), isNull);
+      rig.server.releasePost.complete();
+      await rig.settle(Future<void>.value());
+      expect(waits(), isNull);
+    });
+
+    test("a switch's failure is said to the account it was pressed for", () async {
+      final rig = await pump();
+      await rig.open(_list);
+      String? notice() => rig.row(_list, '$_list-notice')?.title;
+      rig.server.refusePosts = 1;
+      await rig.change('${_row('enabled')}:off');
+      expect(notice(), isNotNull);
+      await rig.signInAnother();
+      expect(notice(), isNull);
+    });
+
+    for (final ownFailure in [false, true]) {
+      test('a failure that comes once another account is signed in is not said '
+          'to it${ownFailure ? ", and leaves that account's own" : ''}', () async {
+        final rig = await pump();
+        await rig.open(_list);
+        String? notice() => rig.row(_list, '$_list-notice')?.title;
+        rig.server
+          ..refusePosts = 2
+          ..gateFirstPost();
+        await rig.change('${_row('enabled')}:off');
+        await rig.server.postEntered.future;
+
+        await rig.signInAnother();
+        if (ownFailure) await rig.change('${_row('enabled')}:off');
+        expect(notice(), ownFailure ? isNotNull : isNull);
+
+        rig.server.releasePost.complete();
+        await rig.settle(Future<void>.value());
+        expect(notice(), ownFailure ? isNotNull : isNull);
+      });
+    }
+
     test('an entry the form cannot edit shows its values read-only, '
         'and its switch saves at once', () async {
       server.settings['ui'] = <String, dynamic>{
@@ -755,6 +828,68 @@ void main() {
       expect(rig.closed, isEmpty);
     });
 
+    test('once another account is signed in, Delete deletes nothing and says why', () async {
+      final rig = await pump();
+      await rig.open(_alpha);
+      final writes = rig.writes.length;
+
+      rig.current = false;
+      await rig.change(_row('delete'));
+
+      expect(rig.writes, hasLength(writes));
+      expect(rig.closed, isEmpty);
+      expect(
+        rig.titles(_alpha),
+        contains(
+          personalConnectionSaveError(
+            _l10n,
+            const PersonalConnectionsOwnerChanged(),
+          ),
+        ),
+      );
+    });
+
+    test('one without a key stays gone while it is deleted, though another '
+        'before it has gone', () async {
+      final rig = await pump();
+      Map<String, dynamic> keyless(String name) =>
+          _tool('', name, url: 'https://$name.example')..remove('id');
+      final both = [keyless('reef'), keyless('kelp')];
+      List<String> listed(List<Map<String, dynamic>> list) =>
+          buildPersonalConnectionsPage(
+            _l10n,
+            PersonalConnectionsListState(
+              advanced: true,
+              snapshot: PersonalConnectionsSnapshot(
+                session: rig.container.read(personalConnectionsSessionProvider)!,
+                serverId: 'server-1',
+                accountName: 'Alex',
+                toolServers: [
+                  for (var i = 0; i < list.length; i++)
+                    PersonalConnectionEntry(
+                      kind: _tools,
+                      index: i,
+                      identity: personalConnectionIdentity(_tools, list, i),
+                      raw: list[i],
+                      list: list,
+                    ),
+                ],
+                terminals: const [],
+              ),
+              leaving: {
+                (
+                  kind: _tools,
+                  identity: personalConnectionIdentity(_tools, both, 1),
+                ),
+              },
+            ),
+          ).sections.expand((s) => s.items).map((row) => row.title).toList();
+      for (final list in [both, [both[1]]]) {
+        expect(listed(list), isNot(contains('kelp')));
+      }
+      expect(listed(both), contains('reef'));
+    });
+
     test('a form opened before any account loaded acts only for the '
         'one that filled it', () async {
       final rig = await pump(signedOut: true);
@@ -813,6 +948,25 @@ void main() {
       ]);
       expect(rig.storedTools, isEmpty);
       expect(rig.closed, [_alpha]);
+    });
+
+    test('a deleted one and its page are gone at once, and it is listed again '
+        'where that is refused', () async {
+      final rig = await pump();
+      await rig.open(_list);
+      await rig.open(_alpha);
+      rig.server
+        ..refusePosts = 1
+        ..gateFirstPost();
+      await rig.change(_row('delete'));
+      await rig.server.postEntered.future;
+      expect(rig.closed, [_alpha]);
+      expect(rig.row(_list, _alpha), isNull);
+
+      rig.server.releasePost.complete();
+      await rig.settle(Future<void>.value());
+      expect(rig.row(_list, _alpha), isNotNull);
+      expect(rig.storedTools, hasLength(1));
     });
 
     test('an editor left keeps nothing that was typed, the key '

@@ -13,7 +13,15 @@ use super::send_refusal::queue_refusal_text;
 use crate::l10n::ActiveL10n as _;
 use crate::stores::chat::EarlierMessages;
 use crate::stores::chat::queue_calls::QueueRemoved;
+use crate::stores::hermes_admin::Opened;
 use crate::views::chat::queue::{HermesQueueEditing, QueueEditing};
+
+/// A name of its own for an edit of Hermes's queue.
+fn new_edit_id() -> String {
+    use std::hash::{BuildHasher as _, Hasher as _, RandomState};
+    let half = || RandomState::new().build_hasher().finish();
+    format!("{:016x}{:016x}", half(), half())
+}
 
 impl ChatPane {
     // ── The queue ───────────────────────────────────────────────────────
@@ -107,16 +115,20 @@ impl ChatPane {
             return;
         };
         let task = chat.store.update(cx, |s, cx| s.queue_remove(draft_id, cx));
-        Self::say_removed(task, cx);
+        self.say_removed(task, cx);
     }
 
     /// Says that a message is out of the queue, once it is.
-    fn say_removed(task: Task<Option<QueueRemoved>>, cx: &mut Context<Self>) {
+    fn say_removed(&self, task: Task<Option<QueueRemoved>>, cx: &mut Context<Self>) {
+        let asked = self.asked_under(cx);
         cx.spawn(async move |this, cx| {
             let Some(removed) = task.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
+                if this.is_anothers(&asked, cx) {
+                    return;
+                }
                 let text = cx.l10n().queued_draft_removed();
                 if removed.undo {
                     // The card says it, beside Undo.
@@ -140,7 +152,7 @@ impl ChatPane {
     pub fn remove_queued_file(&mut self, draft_id: &str, key: &str, cx: &mut Context<Self>) {
         if let Some(chat) = &self.chat {
             let task = (chat.store).update(cx, |s, cx| s.queue_remove_file(draft_id, key, cx));
-            Self::say_removed(task, cx);
+            self.say_removed(task, cx);
         }
     }
 
@@ -261,16 +273,18 @@ impl ChatPane {
                 turn_id: turn_id.to_string(),
                 input,
                 connection,
+                opened: self.opened(cx),
                 edit_id: None,
                 edit_text: None,
-                saving: false,
+                saving: None,
             },
         );
         cx.notify();
     }
 
-    /// Sends the shown chat's edit to the gateway. The editor stays, and
-    /// cannot be saved again, until the gateway answers.
+    /// Sends the shown chat's edit to the gateway. The queue has it at once where the
+    /// gateway is in reach, in the editor's place; else the editor stays, and cannot be
+    /// saved again, until the gateway answers.
     pub fn save_hermes_queue_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((chat_id, hermes)) = self.hermes_shown(cx) else {
             return;
@@ -280,7 +294,7 @@ impl ChatPane {
             cx.notify();
             return;
         };
-        if edit.saving {
+        if edit.saving.is_some() {
             return;
         }
         let text = edit.input.read(cx).value().trim().to_string();
@@ -290,21 +304,26 @@ impl ChatPane {
             cx.notify();
             return;
         }
-        edit.saving = true;
+        edit.saving = Some(text.clone());
         // An earlier try's id goes only with the words sent under it: the
         // gateway answers that id with the edit it made of those words.
         let edit_id = edit
             .edit_id
             .clone()
-            .filter(|_| edit.edit_text.as_deref() == Some(text.as_str()));
+            .filter(|_| edit.edit_text.as_deref() == Some(text.as_str()))
+            .unwrap_or_else(new_edit_id);
+        // Kept from here on: where no answer comes at all, none names it.
+        edit.edit_id = Some(edit_id.clone());
+        edit.edit_text = Some(text.clone());
         let call = hermes.read(cx).edit_queued(
             &chat_id,
             &edit.turn_id,
             &text,
-            edit_id,
+            Some(edit_id),
             edit.connection.clone(),
         );
         let input = edit.input.entity_id();
+        self.focus_composer(window, cx);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = call.await;
@@ -343,7 +362,9 @@ impl ChatPane {
         else {
             return;
         };
-        edit.saving = false;
+        edit.saving = None;
+        let id = edit.edit_id.take();
+        let opened = &edit.opened.clone();
         let typed = edit.input.read(cx).value().trim().to_string();
         let l10n = cx.l10n().clone();
         let words_back =
@@ -352,7 +373,7 @@ impl ChatPane {
                 this.composer
                     .update(cx, |c, cx| c.restore(&typed, window, cx));
                 this.focus_composer(window, cx);
-                this.toast(NoticeLevel::Warning, message, cx);
+                this.toast_of_hermes(opened, NoticeLevel::Warning, message, cx);
             };
         match result {
             Ok(answer) => match answer.outcome {
@@ -367,18 +388,17 @@ impl ChatPane {
                     self.hermes_queue_edits.remove(chat_id);
                     // Shown (an answer for a chat not on screen moves nothing
                     // the user is doing in the one that is).
-                    if shown {
-                        if typed != saved {
-                            self.composer
-                                .update(cx, |c, cx| c.restore(&typed, window, cx));
-                        }
+                    if shown && typed != saved {
+                        self.composer
+                            .update(cx, |c, cx| c.restore(&typed, window, cx));
                         self.focus_composer(window, cx);
                     }
                 }
                 Outcome::Unknown => {
                     edit.edit_id = answer.edit_id;
                     edit.edit_text = Some(saved.to_string());
-                    self.toast(NoticeLevel::Warning, l10n.hermes_queue_edit_unknown(), cx);
+                    let text = l10n.hermes_queue_edit_unknown();
+                    self.toast_of_hermes(opened, NoticeLevel::Warning, text, cx);
                 }
                 outcome if shown => {
                     let message = match outcome {
@@ -400,7 +420,13 @@ impl ChatPane {
             }
             Err(e) => {
                 log::warn!("hermes.work.editQueued: {e}");
-                self.toast(NoticeLevel::Warning, l10n.desktop_action_failed(), cx);
+                let text = if crate::stores::rpc::outcome_unknown(&e) {
+                    edit.edit_id = id;
+                    l10n.hermes_queue_edit_unknown()
+                } else {
+                    l10n.desktop_channel_edit_failed()
+                };
+                self.toast_of_hermes(opened, NoticeLevel::Warning, text, cx);
             }
         }
         cx.notify();
@@ -414,6 +440,29 @@ impl ChatPane {
         cx.notify();
     }
 
+    /// Puts side task `id` away.
+    pub(super) fn dismiss_side_task(
+        &mut self,
+        hermes: &Entity<crate::stores::hermes_work::HermesWorkStore>,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let done = hermes.update(cx, |h, cx| h.dismiss(id, cx));
+        let opened = self.opened(cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = done.await {
+                log::warn!("hermes.work.dismiss: {e}");
+                let _ = this.update(cx, |this: &mut Self, cx| {
+                    let message = cx
+                        .l10n()
+                        .named_action_failed(&cx.l10n().desktop_release_dismiss());
+                    this.toast_of_hermes(&opened, NoticeLevel::Warning, message, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Takes a queued turn out at the gateway, as an Open WebUI chat's
     /// queue does: the notice says what the gateway did.
     pub fn remove_hermes_queued(&mut self, turn_id: &str, cx: &mut Context<Self>) {
@@ -422,9 +471,12 @@ impl ChatPane {
         };
         let connection = hermes.read(cx).queue_connection();
         let call = hermes.read(cx).remove_queued(&chat_id, turn_id, connection);
+        let opened = self.opened(cx);
         cx.spawn(async move |this, cx| {
             let result = call.await;
-            let _ = this.update(cx, |this, cx| this.hermes_removal_answered(result, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.hermes_removal_answered(result, &opened, cx)
+            });
         })
         .detach();
     }
@@ -432,21 +484,23 @@ impl ChatPane {
     fn hermes_removal_answered(
         &mut self,
         result: Result<conduit_protocol::HermesQueueResult, conduit_daemon::RpcError>,
+        opened: &Opened,
         cx: &mut Context<Self>,
     ) {
         use conduit_protocol::HermesQueueOutcome as Outcome;
         let l10n = cx.l10n().clone();
+        let failed = || l10n.named_action_failed(&l10n.desktop_remove_from_queue());
         let (level, message) = match result.map(|answer| answer.outcome) {
             Ok(Outcome::Done) => (NoticeLevel::Info, l10n.queued_draft_removed()),
             Ok(Outcome::Started) => (NoticeLevel::Warning, l10n.hermes_queue_remove_started()),
             Ok(Outcome::Gone) => (NoticeLevel::Info, l10n.hermes_queue_remove_gone()),
             Ok(Outcome::Unknown) => (NoticeLevel::Warning, l10n.hermes_queue_remove_unknown()),
-            Ok(Outcome::Unsupported) => (NoticeLevel::Warning, l10n.desktop_action_failed()),
+            Ok(Outcome::Unsupported) => (NoticeLevel::Warning, failed()),
             Err(e) => {
                 log::warn!("hermes.work.removeQueued: {e}");
-                (NoticeLevel::Warning, l10n.desktop_action_failed())
+                (NoticeLevel::Warning, failed())
             }
         };
-        self.toast(level, message, cx);
+        self.toast_of_hermes(opened, level, message, cx);
     }
 }

@@ -7,13 +7,13 @@ part of 'app_providers.dart';
 @Riverpod(keepAlive: true)
 class PendingFolderId extends _$PendingFolderId {
   bool _chosen = false;
-  String? _account;
+  ({String? account, int holder})? _account;
 
   @override
   String? build() {
-    final account = ref.watch(settledActiveAccountIdProvider);
+    final account = ref.watch(activePersonProvider);
     final folder = ref.watch(newChatFolderProvider);
-    if (_account != null && account != _account) _chosen = false;
+    if (_account?.account != null && account != _account) _chosen = false;
     _account = account;
     return _chosen ? stateOrNull : folder;
   }
@@ -65,12 +65,12 @@ class PendingFolderId extends _$PendingFolderId {
 /// is written in a message box belongs to that place, wherever the chat goes
 /// ([PendingFolderId]).
 class NewChatDraftFolder extends Notifier<String?> {
-  String? _account;
+  ({String? account, int holder})? _account;
 
   @override
   String? build() {
-    final account = ref.watch(settledActiveAccountIdProvider);
-    final same = _account == null || _account == account;
+    final account = ref.watch(activePersonProvider);
+    final same = _account?.account == null || _account == account;
     _account = account;
     return same ? stateOrNull : null;
   }
@@ -197,6 +197,22 @@ enum PickedFor {
   usual,
 }
 
+final Expando<String> _pickedOnHermes = Expando<String>();
+
+/// Notes that [model] was just picked: a Hermes agent on the connection in use,
+/// for the agents of every connection have the same id.
+void notePickedOnHermes(
+  T Function<T>(ProviderListenable<T>) read,
+  Model model,
+) {
+  if (isHermesModel(model)) {
+    _pickedOnHermes[model] = read(hermesConfigProvider).connectionId;
+  }
+}
+
+/// The Hermes connection that [pick] was made on, or null.
+String? pickedOnHermes(Model pick) => _pickedOnHermes[pick];
+
 // Track if the current model selection is manual (user-selected) or automatic (default)
 @Riverpod(keepAlive: true)
 class IsManualModelSelection extends _$IsManualModelSelection {
@@ -214,6 +230,11 @@ class IsManualModelSelection extends _$IsManualModelSelection {
     _model = null;
     _pickedFor = PickedFor.words;
     return false;
+  }
+
+  void _take(Model? model) {
+    _model = model;
+    if (model != null) notePickedOnHermes(ref.read, model);
   }
 
   void set(bool value, {PickedFor pickedFor = PickedFor.words}) {
@@ -443,7 +464,7 @@ final class TerminalChoice {
   /// terminal per turn.
   bool _kept = false;
 
-  // The terminal as last set there. A change since is the user's choice,
+  // The terminal as last seen there. A change since is the user's choice,
   // none included, which switches of model keep, as on Open WebUI 0.12.5;
   // otherwise each model's default applies, none included.
   String? _lastApplied;
@@ -456,7 +477,32 @@ final class TerminalChoice {
   /// Whether [selected], the terminal now, was picked in this chat by hand.
   bool isByHand(String? selected) =>
       _kept && (_chosen && !_ofAgent || selected != _lastApplied);
+
+  /// Counts [selected] as the user's, unless it is as it was left there.
+  void _note(String? selected) {
+    if (selected == _lastApplied) return;
+    _chosen = true;
+    _choice = selected;
+    _ofAgent = false;
+    _lastApplied = selected;
+  }
+
+  /// Whose the terminal now is, for a pick that is refused to go [back] to.
+  TerminalStanding get standing =>
+      (chosen: _chosen, choice: _choice, ofAgent: _ofAgent);
+
+  void back(TerminalStanding standing) {
+    _chosen = standing.chosen;
+    _choice = standing.choice;
+    _ofAgent = standing.ofAgent;
+    _again?.call();
+  }
+
+  /// Applies what the chat, its folder or its model has now, where nobody picked.
+  void Function()? _again;
 }
+
+typedef TerminalStanding = ({bool chosen, String? choice, bool ofAgent});
 
 final terminalChoiceProvider = Provider<TerminalChoice>(
   (_) => TerminalChoice(),
@@ -495,14 +541,14 @@ final modelTerminalAutoSelectionProvider = Provider<void>((ref) {
 
   void applyTerminalSelection(Model? model) {
     final folder = ref.read(chatFolderMachineProvider);
-    // A folder's own machine stands in for the model's default.
-    final terminalId = folder?.selectionId ?? extractModelTerminalId(model);
+    // What the chat itself was left on, else the one its folder suggests, stands in
+    // for the model's default.
+    final own = ref.read(chatOwnTerminalProvider);
+    final terminalId = own != null
+        ? own.id
+        : folder?.selectionId ?? extractModelTerminalId(model);
     final current = ref.read(selectedTerminalIdProvider);
-    if (current != kept._lastApplied) {
-      kept._chosen = true;
-      kept._choice = current;
-      kept._ofAgent = false;
-    }
+    kept._note(current);
     // A coding agent runs only on its own terminal, which counts as the
     // user's pick: a later switch of model keeps it, as on Open WebUI.
     final agentTerminal = terminalAgentTerminalId(model);
@@ -562,8 +608,18 @@ final modelTerminalAutoSelectionProvider = Provider<void>((ref) {
     applyTerminalSelection(model);
   }
 
+  // What came while a pick was out was left for it.
+  kept._again = () => Future.microtask(applyInOpenChat);
+  ref.onDispose(() => kept._again = null);
+
   Future.microtask(
     () => applyTerminalSelection(ref.read(selectedModelProvider)),
+  );
+
+  // As it changes: one picked may be the same again by the time this looks.
+  ref.listen<String?>(
+    selectedTerminalIdProvider,
+    (previous, next) => kept._note(next),
   );
 
   ref.listen<Model?>(selectedModelProvider, (previous, next) {
@@ -580,11 +636,18 @@ final modelTerminalAutoSelectionProvider = Provider<void>((ref) {
   // Another chat or account starts from the model's default terminal, even
   // when its model is the one already selected, which emits nothing.
   ref.listen<Object>(chatPicksSessionProvider, (previous, next) {
+    // Read first: the last account's goes with it, which nobody picked.
+    kept._lastApplied = ref.read(selectedTerminalIdProvider);
     kept._chosen = false;
     kept._choice = null;
-    kept._lastApplied = ref.read(selectedTerminalIdProvider);
     Future.microtask(applyInOpenChat);
   });
+
+  // The chat's own is known once the terminals have been read.
+  ref.listen<({String? id})?>(
+    chatOwnTerminalProvider,
+    (previous, next) => Future.microtask(applyInOpenChat),
+  );
 
   // The folder's machine is known once its settings have been read.
   ref.listen<FolderMachine?>(chatFolderMachineProvider, (previous, next) {
@@ -671,6 +734,8 @@ final defaultModelSettingSelectionProvider = Provider<void>((ref) {
 
     // Reset manual selection flag when default model setting changes
     ref.read(isManualModelSelectionProvider.notifier).set(false);
+    // This one was chosen just now: the chat there takes it, words or not.
+    ref.read(_givenModelProvider)._id = null;
 
     final desired = next.defaultModel;
 

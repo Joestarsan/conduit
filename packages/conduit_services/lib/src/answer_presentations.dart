@@ -1,3 +1,5 @@
+import 'package:conduit_core/features/chat/attachments/other_model_files.dart'
+    show answerGoesAgain;
 import 'package:conduit_core/features/chat/providers/chat_providers.dart'
     show isUnconfirmedLibreChatMessage;
 import 'package:conduit_core/features/chat/utils/message_action_layout.dart';
@@ -10,6 +12,8 @@ import 'package:conduit_core/features/direct_connections/services/direct_chat_br
     show directModelAdvertisedContextLength;
 import 'package:conduit_core/features/hermes/models/hermes_model.dart'
     show kHermesDefaultModelId;
+import 'package:conduit_core/features/hermes/services/hermes_answer_choices.dart'
+    show hermesQuestionToAnswer;
 import 'package:conduit_core/features/hermes/services/hermes_bot_chat.dart'
     show chatHermesBotPresentation;
 import 'package:conduit_core/features/terminal/models/terminal_agent_model.dart';
@@ -27,9 +31,8 @@ import 'package:riverpod/riverpod.dart' show ProviderContainer;
 /// The parts each answer's action row acts on, by the part owning the row,
 /// as the core groups a transcript's rows ([transcriptRowLayouts]) for the
 /// phone: several messages of one answer (a Hermes turn, an Open WebUI reply
-/// split by a row its server wrote) have one row, on the last. [within] is
-/// the whole open window when [messages] is a page of it, so an answer that
-/// runs on past the page's edge keeps its row where the window shows it.
+/// split by a row its server wrote) have one row, on the last. A page of a window is placed in
+/// the whole window, where its answers can run on.
 ///
 /// With them, where each answer written again starts (`regenerateFrom`), for
 /// those that don't start at themselves.
@@ -38,15 +41,13 @@ typedef AnswerPlaces = ({
   Map<String, String> from,
 });
 
-/// The [AnswerPlaces] of [messages].
+/// The [AnswerPlaces] of [rows].
 AnswerPlaces answerPlacesOf(
-  List<ChatMessage> messages, {
+  List<ChatMessage> rows, {
   required List<Model> models,
   required Map<String, Model>? lookup,
   required String? botTitle,
-  List<ChatMessage>? within,
 }) {
-  final rows = within ?? messages;
   final layouts = transcriptRowLayouts(
     rows,
     displayModelNames: [
@@ -59,30 +60,43 @@ AnswerPlaces answerPlacesOf(
         ).displayName,
     ],
   );
-  final asked = {for (final m in messages) m.id};
   return (
     parts: {
       for (var i = 0; i < rows.length; i++)
-        if (layouts[i].showActionBar && asked.contains(rows[i].id))
+        if (layouts[i].showActionBar)
           rows[i].id: [for (final at in layouts[i].groupIndices) rows[at].id],
     },
     from: {
       for (var i = 0; i < rows.length; i++)
-        if (layouts[i].writtenAgainFrom case final from?
-            when from != i && asked.contains(rows[i].id))
+        if (layouts[i].writtenAgainFrom case final from? when from != i)
           rows[i].id: rows[from].id,
     },
   );
 }
 
+/// [rows], by id, each part of an answer as its row shows it
+/// ([answerPartsAsShown]): a Hermes answer has its tools and thoughts where they
+/// stood while it was written.
+Map<String, ChatMessage> answersAsShown(
+  Map<String, ChatMessage> rows,
+  AnswerPlaces places,
+) => {
+  ...rows,
+  for (final ids in places.parts.values)
+    if (ids.length > 1)
+      for (final part in answerPartsAsShown([for (final id in ids) ?rows[id]]))
+        part.id: part,
+};
+
 /// The messages of a window an older [page] joined that are not in it, though
 /// their [places] name a part of the page: their answers run on past the
-/// page's edge, so they go again with it.
+/// page's edge, so they go again with it, every part: what one shows can have
+/// gone to a part of the page ([answersAsShown]).
 Set<String> answersAcross(List<ChatMessage> page, AnswerPlaces places) {
   final paged = {for (final m in page) m.id};
   return {
-    for (final MapEntry(key: owner, value: ids) in places.parts.entries)
-      if (!paged.contains(owner) && ids.any(paged.contains)) owner,
+    for (final ids in places.parts.values)
+      if (ids.any(paged.contains)) ...ids.where((id) => !paged.contains(id)),
     for (final MapEntry(key: answer, value: from) in places.from.entries)
       if (!paged.contains(answer) && paged.contains(from)) answer,
   };
@@ -96,21 +110,30 @@ Map<String, String> writtenAnswerNames(
   Conversation? chat,
   Map<String, ChatMessage> answers,
 ) {
+  final nameOf = answerNameReader(container, chat);
+  return {
+    for (final MapEntry(key: id, value: answer) in answers.entries)
+      id: ?nameOf(answer),
+  };
+}
+
+/// What reads the name an answer of [chat] shows, by the models as they are now.
+String? Function(ChatMessage answer) answerNameReader(
+  ProviderContainer container,
+  Conversation? chat,
+) {
   final models = container.read(modelsProvider).value;
   final lookup = chatModelLookup(
     models,
     directModelRegistry: container.read(directModelRegistryProvider),
   );
   final botTitle = chatHermesBotPresentation(chat)?.title;
-  return {
-    for (final MapEntry(key: id, value: answer) in answers.entries)
-      id: ?transcriptRowModelPresentation(
-        answer,
-        models: models,
-        modelLookup: lookup,
-        botTitle: botTitle,
-      ).displayName,
-  };
+  return (answer) => transcriptRowModelPresentation(
+    answer,
+    models: models,
+    modelLookup: lookup,
+    botTitle: botTitle,
+  ).displayName;
 }
 
 /// The words of the answer whose row acts on [parts] (`answerParts`, in drawn
@@ -142,6 +165,8 @@ final class AnswerPresentations {
     required this.botTitle,
     this.answeredBy,
     required this.mergeTarget,
+    this.chatId,
+    this.latestWritten,
     required String? chatModel,
     required bool answering,
     required bool includesLatest,
@@ -170,6 +195,10 @@ final class AnswerPresentations {
   /// The connection of a Hermes chat that is not on the one in use.
   final String? answeredBy;
   final String? mergeTarget;
+
+  /// The chat, and the last message's text as its backend wrote it.
+  final String? chatId;
+  final String? latestWritten;
   final bool _terminal;
   final bool _busy;
   final int _firstQuestion;
@@ -266,8 +295,9 @@ final class AnswerPresentations {
             terminalAgentChat: terminalAgentChat || _terminal,
             answerModel: message.model,
             error: message.error,
+            goesAgain: answerGoesAgain(messages, index),
           ),
-      regenerateAvailable: writable && !voice && !temporary,
+      regenerateAvailable: writable && !voice,
       copyAvailable: identified && !held,
       deleteAvailable: idle && abilities.deleteMessages,
       hasError: message.error != null,
@@ -295,7 +325,23 @@ final class AnswerPresentations {
     final layout = messageActionLayout([
       for (final a in actions) a.action.id,
     ], inlineMessageActions);
+    final question = hermesQuestionToAnswer(
+      latestWritten ?? '',
+      chatId: chatId,
+      model: message.model,
+      isLast: index == _last,
+      finished: !_busy && chatTurnPhaseShowsCompletedFooter(phase),
+      readOnly: readOnly,
+      waiting: () => queued || held,
+    );
     return AnswerPresentationDto(
+      question: question == null
+          ? null
+          : AnswerQuestionDto(
+              options: question.options,
+              danger: question.danger,
+              several: question.several,
+            ),
       inlineActionIds: layout.inline,
       moreActionIds: layout.more,
       displayName: botTitle ?? _connectionOf(message) ?? model.displayName,
@@ -371,5 +417,4 @@ bool _messageHasRunningAnswer(ChatMessage message) {
       unfinished.any((id) => id is String && id.isNotEmpty);
 }
 
-String? answerModelNameOf(ChatMessage message) =>
-    messageModelNameFallback(message);
+String? answerModelNameOf(ChatMessage message) => messageModelName(message);

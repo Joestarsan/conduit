@@ -3,13 +3,15 @@
 //! what is refused: every unsent message takes the one way there is
 //! ([`ChatPane::goes_home`]).
 
+use conduit_daemon::RpcError;
 use conduit_protocol::{ChatFileDto, NoticeLevel, methods};
 use gpui_kit::{App, AsyncApp, Context, WeakEntity, Window};
 
 use super::ChatPane;
 use crate::l10n::ActiveL10n as _;
+use crate::stores::areas::is_hermes_chat;
 use crate::stores::chat::TurnOptions;
-use crate::stores::composer::{Along, DraftKey, OneShot};
+use crate::stores::composer::{Along, DraftKey, DraftWords, OneShot};
 use crate::stores::toasts::Retry;
 use crate::views::chat::rows::queued::{https_helps, use_https_address};
 
@@ -30,12 +32,27 @@ pub(super) struct Home {
     pub temporary: bool,
 }
 
+/// Words that left the message box with a call other than a send.
+pub(super) struct WentOut {
+    home: Home,
+    text: String,
+    pub used: OneShot,
+}
+
+impl WentOut {
+    /// As they stood in the box.
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+}
+
 enum Step {
     ToGo(Box<TurnOptions>),
     /// Its `queue.add` is out.
     Out,
-    /// Goes back with the others of its chat, once those are answered too.
-    Refused,
+    /// Goes back with the others of its chat, once those are answered too: the
+    /// file it was refused for says why then.
+    Refused(Option<RpcError>),
 }
 
 /// A message for `chat_id`'s queue.
@@ -107,14 +124,13 @@ impl ChatPane {
             let rpc = self.stores.connection.read(cx).rpc();
             let call = rpc.call::<methods::QueueAdd>(&add);
             cx.spawn(async move |_, _| {
-                call.await
+                (call.await.map(|queue| queue.kept))
                     .inspect_err(|e| log::warn!("queue.add (chat not shown): {e}"))
-                    .is_ok()
             })
         };
         cx.spawn_in(window, async move |this, cx| {
             let queued = queued.await;
-            if !queued {
+            if queued.is_err() {
                 Self::accounts_settled(&this, cx).await;
             }
             let _ = this.update_in(cx, |this, window, cx| {
@@ -124,11 +140,12 @@ impl ChatPane {
         .detach();
     }
 
-    /// Whether the queue took message `number`.
+    /// Whether the queue took message `number`. What it refused is said at once,
+    /// but for a file.
     fn queue_answered(
         &mut self,
         number: u64,
-        queued: bool,
+        queued: Result<bool, RpcError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -137,20 +154,30 @@ impl ChatPane {
         };
         let chat_id = self.queueing[at].chat_id.clone();
         let ours = self.queueing[at].account == self.account;
-        if queued || !ours {
-            let message = self.queueing.remove(at);
-            if !queued {
+        match queued {
+            Err(e) if ours => {
+                let of_file = e.args.contains_key("fileId");
+                if !of_file {
+                    self.say_queue_refused(&chat_id, &e, cx);
+                }
+                self.queueing[at].step = Step::Refused(of_file.then_some(e));
+            }
+            Err(_) => {
+                let message = self.queueing.remove(at);
                 return self.not_sent(vec![message.used], cx);
             }
-            self.composer
-                .update(cx, |c, cx| c.message_taken(&message.used, cx));
-            // The queue lives only while Conduit is open: said once.
-            if ours && !std::mem::replace(&mut self.queue_noted, true) {
-                let note = cx.l10n().queued_drafts_session_note();
-                self.toast(NoticeLevel::Info, note, cx);
+            Ok(kept) => {
+                let message = self.queueing.remove(at);
+                self.composer
+                    .update(cx, |c, cx| c.message_taken(&message.used, cx));
+                if ours && self.queue_noted.insert(kept) {
+                    let note = match kept {
+                        true => cx.l10n().queued_drafts_kept_note(),
+                        false => cx.l10n().queued_drafts_session_note(),
+                    };
+                    self.toast(NoticeLevel::Info, note, cx);
+                }
             }
-        } else {
-            self.queueing[at].step = Step::Refused;
         }
         if ours {
             self.queue_next(&chat_id, window, cx);
@@ -161,6 +188,11 @@ impl ChatPane {
     /// with it.
     pub(super) fn tell_failure(&mut self, text: String, https: bool, cx: &mut Context<Self>) {
         if !self.stores.accounts.read(cx).changing() {
+            let of_hermes =
+                (self.chat.as_ref()).is_some_and(|c| is_hermes_chat(c.store.read(cx).chat_id()));
+            if of_hermes && self.stores.hermes_admin.read(cx).switching() {
+                return self.tell_once_switched(text, cx);
+            }
             return self.tell_refusal(text, https, cx);
         }
         let account = self.account.clone();
@@ -173,6 +205,24 @@ impl ChatPane {
             });
         })
         .detach();
+    }
+
+    /// Says `text` of the open Hermes chat once the switch on its way has ended, if the
+    /// chat is still open. It goes with its connection as a rule. One that stays can be
+    /// asked for more, and may have switched to its connection itself to do it.
+    fn tell_once_switched(&mut self, text: String, cx: &mut Context<Self>) {
+        let Some(asked) = self.chat.as_ref().map(|c| c.store.entity_id()) else {
+            return;
+        };
+        let pane = cx.entity().downgrade();
+        let say = move |cx: &mut App| {
+            let _ = pane.update(cx, |this, cx| {
+                if this.chat.as_ref().map(|c| c.store.entity_id()) == Some(asked) {
+                    this.toast(NoticeLevel::Warning, text, cx);
+                }
+            });
+        };
+        (self.stores.hermes_admin).update(cx, |a, _| a.once_switched(Box::new(say)));
     }
 
     /// Says why something was refused. With Use https where that was for the
@@ -213,10 +263,28 @@ impl ChatPane {
         }
     }
 
+    fn say_queue_refused(&self, chat_id: &str, e: &RpcError, cx: &mut Context<Self>) {
+        if self.shows(chat_id, cx)
+            && let Some(chat) = &self.chat
+        {
+            chat.store.update(cx, |s, cx| s.queue_refused(e, cx));
+        }
+    }
+
     fn refused_go_back(&mut self, chat_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let refused: Vec<_> = (self.queueing)
+        let mut refused: Vec<_> = (self.queueing)
             .extract_if(.., |m| m.chat_id == chat_id)
             .collect();
+        let mut files = vec![];
+        for message in &mut refused {
+            let Step::Refused(Some(e)) = &message.step else {
+                continue;
+            };
+            match message.used.refused_with(e) {
+                Some(file) => files.push(file),
+                None => self.say_queue_refused(&chat_id, e, cx),
+            }
+        }
         let home = Home {
             temporary: refused.iter().any(|m| m.temporary),
             chat_id: Some(chat_id),
@@ -227,6 +295,9 @@ impl ChatPane {
             let (text, used) = self.one_unsent(first, refused, cx);
             self.goes_home(home, &text, used, window, cx);
         }
+        for file in files {
+            (self.composer_store).update(cx, |c, cx| c.file_refused(file, cx));
+        }
     }
 
     fn shows(&self, chat_id: &str, cx: &App) -> bool {
@@ -235,9 +306,59 @@ impl ChatPane {
             .is_some_and(|chat| router.resolve(chat.store.read(cx).chat_id()) == chat_id)
     }
 
+    /// The home of what is in the message box now.
+    pub(super) fn home_here(&self, cx: &App) -> Home {
+        match &self.chat {
+            Some(chat) => {
+                let store = chat.store.read(cx);
+                Home {
+                    chat_id: Some(store.chat_id().to_string()),
+                    folder: None,
+                    temporary: store.is_temporary(),
+                }
+            }
+            None => Home {
+                chat_id: None,
+                folder: (self.stores.navigation.read(cx).new_chat_folder()).map(str::to_string),
+                temporary: self.composer_store.read(cx).is_temporary(),
+            },
+        }
+    }
+
+    /// `text`, with what it `used`, leaves the message box with a call.
+    pub(super) fn went_out(&self, text: String, used: OneShot, cx: &App) -> WentOut {
+        WentOut {
+            home: self.home_here(cx),
+            text,
+            used,
+        }
+    }
+
+    /// Their call failed with `e`: [`Self::goes_home`].
+    pub(super) fn refused_come_home(
+        &mut self,
+        mut words: WentOut,
+        e: &RpcError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        words.used = words.used.refused_by(e);
+        self.come_home(words, window, cx)
+    }
+
+    /// Nothing came of their call: [`Self::goes_home`].
+    pub(super) fn come_home(
+        &mut self,
+        words: WentOut,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.goes_home(words.home, &words.text, words.used, window, cx)
+    }
+
     /// `text`, with what it `used`, was not sent. It goes back into the message
     /// box where its home is shown, before what was typed since, and else into
-    /// the home's draft. What has no home left is said to be lost.
+    /// the home's draft. What has no home left is said to be lost: false then.
     pub(super) fn goes_home(
         &mut self,
         home: Home,
@@ -245,22 +366,115 @@ impl ChatPane {
         mut used: OneShot,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let shown = (home.chat_id.as_ref()).is_some_and(|chat_id| self.shows(chat_id, cx));
-        let key = DraftKey {
+    ) -> bool {
+        let chat = DraftKey {
             chat_id: home.chat_id,
             folder_id: home.folder,
         };
+        if (self.composer_store.read(cx)).is_of_gone_hermes(Some(&chat), &used) {
+            self.leave_to_the_daemon(&used, cx);
+            return false;
+        }
+        let Some(key) = self.composer_store.read(cx).home_of(&chat, &used.along) else {
+            self.not_sent(vec![used], cx);
+            return false;
+        };
+        // One saved meanwhile is a stored chat: it has no `local:` id any more.
+        let still = (key.chat_id.as_ref()).is_none_or(|id| id.starts_with("local:"));
+        let temporary = home.temporary && still;
+        let shown = (key.chat_id.as_ref()).is_some_and(|chat_id| self.shows(chat_id, cx));
         let store = self.composer_store.read(cx);
-        if store.finds_back(&key, shown, home.temporary, &mut used) {
-            return (self.composer).update(cx, |c, cx| c.give_back(text, used, window, cx));
+        // Words of a temporary chat are stored nowhere: they go to no box that is.
+        let unstored = !temporary || key == chat || store.is_temporary();
+        let in_box = unstored && store.finds_back(&key, shown, temporary, &mut used);
+        if !in_box && (temporary || !store.takes_back(&used)) {
+            self.not_sent(vec![used], cx);
+            return false;
         }
-        if home.temporary || !self.composer_store.read(cx).takes_back(&used) {
-            return self.not_sent(vec![used], cx);
+        // Others let go of it only once it is stored there.
+        let way = (!temporary).then(|| store.way_home(&key, text, &mut used.along));
+        if in_box {
+            (self.composer).update(cx, |c, cx| c.give_home(text, used, way, window, cx));
+            return true;
         }
+        // First: it knows by the draft's send which words are there.
+        self.composer_store.update(cx, |c, cx| {
+            if let Some(way) = way {
+                c.let_go_once_stored(way, cx);
+            }
+            c.keep_unsent(key, text, used.clone(), cx)
+        });
         self.composer.update(cx, |c, cx| c.message_kept(&used, cx));
-        self.composer_store
-            .update(cx, |c, cx| c.keep_unsent(key, text, used, cx));
+        true
+    }
+
+    /// What `used` went with was cut as Hermes's connection changed. Its words are the
+    /// daemon's, and nothing is said of them under the next connection.
+    fn leave_to_the_daemon(&mut self, used: &OneShot, cx: &mut Context<Self>) {
+        self.composer.update(cx, |c, cx| c.message_kept(used, cx));
+        self.composer_store.update(cx, |c, cx| c.let_go(used, cx));
+    }
+
+    /// `text` was refused with `e`: [`Self::goes_home`], with a file it was refused
+    /// for marked. True where that says why, or nothing is to be said.
+    pub(super) fn refused_goes_home(
+        &mut self,
+        home: Home,
+        text: &str,
+        used: OneShot,
+        e: &RpcError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut used = used.unresolved(e).refused_by(e);
+        let chat = DraftKey {
+            chat_id: home.chat_id.clone(),
+            folder_id: home.folder.clone(),
+        };
+        if (self.composer_store.read(cx)).is_of_gone_hermes(Some(&chat), &used) {
+            self.leave_to_the_daemon(&used, cx);
+            return true;
+        }
+        let refused = used.refused_with(e);
+        self.goes_home(home, text, used, window, cx);
+        let Some(file) = refused else {
+            return false;
+        };
+        (self.composer_store).update(cx, |c, cx| c.file_refused(file, cx));
+        true
+    }
+
+    /// `text`, sent to `chat_id` from Quick Ask with what it `used` there, was refused
+    /// with `e` after that had gone on to a new chat: [`Self::refused_goes_home`]. False,
+    /// with nothing taken, where that chat has no message box any more.
+    pub fn take_unsent(
+        &mut self,
+        chat_id: &str,
+        text: &str,
+        used: OneShot,
+        e: &RpcError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let chat = DraftKey {
+            chat_id: Some(self.stores.router.read(cx).resolve(chat_id)),
+            folder_id: None,
+        };
+        let home = self
+            .composer_store
+            .read(cx)
+            .home_of(&chat, &Along::default());
+        if home.is_none() || self.stores.accounts.read(cx).is_another(&self.account) {
+            return false;
+        }
+        let used = self.composer_store.update(cx, |c, _| c.take_over(used));
+        let home = Home {
+            chat_id: chat.chat_id,
+            folder: None,
+            temporary: false,
+        };
+        self.refused_goes_home(home, text, used, e, window, cx);
+        true
     }
 
     /// Unsent messages with no place to go back to, by what they `used`.
@@ -279,7 +493,7 @@ impl ChatPane {
         let text = cx.l10n().desktop_channel_send_failed();
         // One notice, whatever comes to it of one switch.
         self.stores.toasts.update(cx, |t, cx| {
-            t.show_about(NoticeLevel::Warning, "not-sent", text, cx)
+            t.outlasting(|t| t.show_about(NoticeLevel::Warning, "not-sent", text, cx))
         });
     }
 
@@ -307,14 +521,15 @@ impl ChatPane {
         for (next, mut kept) in later {
             let along = std::mem::take(&mut used.along);
             let draft = along.draft.or(kept.along.draft.take());
+            let sending = [along.sending, std::mem::take(&mut kept.along.sending)].concat();
             // Each message's recordings stay by themselves.
             self.composer.update(cx, |c, cx| c.message_kept(&kept, cx));
             kept.along = Along::default();
             (text, used) = OneShot::merge(&text, used, &next, kept);
             used.along = Along {
                 recordings: along.recordings,
-                draft: draft.map(|(key, _)| (key, text.clone())),
-                sending: along.sending,
+                draft: draft.map(|(key, _)| (key, DraftWords::new(&*text, &used.mentions))),
+                sending,
             };
         }
         (text, used)

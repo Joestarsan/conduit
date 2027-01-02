@@ -41,6 +41,9 @@ class UtilityPageScaffold extends StatefulWidget {
     this.bottomActionPadding,
     this.onTitleLongPress,
     this.trailing,
+    this.notice,
+    this.onNoticeTooTall,
+    this.noticeTakesPress = false,
     this.largeTitle = false,
     this.largeTitleHeader,
     this.systemListMargins = false,
@@ -94,6 +97,9 @@ class UtilityPageScaffold extends StatefulWidget {
     required List<Widget> children,
     Color? backgroundColor,
     Widget? trailing,
+    Widget? notice,
+    VoidCallback? onNoticeTooTall,
+    bool noticeTakesPress = false,
     EdgeInsetsGeometry? contentPadding,
   }) => UtilityPageScaffold._(
     key: key,
@@ -103,6 +109,9 @@ class UtilityPageScaffold extends StatefulWidget {
     interactiveScrollbar: false,
     backgroundColor: backgroundColor,
     trailing: trailing,
+    notice: notice,
+    onNoticeTooTall: onNoticeTooTall,
+    noticeTakesPress: noticeTakesPress,
     contentPadding: contentPadding,
   );
 
@@ -118,6 +127,18 @@ class UtilityPageScaffold extends StatefulWidget {
   final EdgeInsets? bottomActionPadding;
   final VoidCallback? onTitleLongPress;
   final Widget? trailing;
+
+  /// Something to be read that comes while the page is used, over its lower
+  /// edge: no row moves for it, and one under it still takes the press meant for
+  /// it. The page's end can be brought clear of it.
+  final Widget? notice;
+
+  /// Called when [notice] takes more than half of the page: nothing there would
+  /// scroll it, so it belongs in the content.
+  final VoidCallback? onNoticeTooTall;
+
+  /// Whether [notice] is something to press, and takes the press itself.
+  final bool noticeTakesPress;
 
   /// On iOS, shows [title] as a large title at the top of the content, and
   /// in the bar, semibold, only once the large title has scrolled under it.
@@ -145,6 +166,36 @@ class _UtilityPageScaffoldState extends State<UtilityPageScaffold> {
   /// Content inset above the large title, from the last build.
   double _largeTitleTop = 0;
   bool _inlineTitleShown = false;
+
+  /// The room below the content for [UtilityPageScaffold.notice]. It stays once
+  /// that is gone, or a page at its end would move.
+  double _noticeRoom = 0;
+  final GlobalKey _noticeKey = GlobalKey();
+
+  /// How tall the page was as the notice last fitted.
+  double _noticePage = 0;
+
+  void _placeNotice(double page) {
+    final height = _noticeKey.currentContext?.size?.height;
+    if (!mounted || height == null) return;
+    if (widget.onNoticeTooTall case final tell? when height > page / 2) {
+      tell();
+      // The keyboard came: what is typed in stays above it.
+      if (page < _noticePage) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final field = FocusManager.instance.primaryFocus?.context;
+          if (field == null || !field.mounted) return;
+          Scrollable.ensureVisible(
+            field,
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+          );
+        });
+      }
+      return;
+    }
+    _noticePage = page;
+    if (height > _noticeRoom) setState(() => _noticeRoom = height);
+  }
 
   /// Whether content continues below the bottom edge. A page with nothing
   /// pinned under its list fades its rows out above the home indicator
@@ -284,6 +335,7 @@ class _UtilityPageScaffoldState extends State<UtilityPageScaffold> {
     final content = [
       if (largeTitleActive) _buildLargeTitle(context),
       ...widget.content,
+      if (_noticeRoom > 0) SizedBox(height: _noticeRoom),
     ];
     final list = ListView(
       controller: _controller,
@@ -378,7 +430,12 @@ class _UtilityPageScaffoldState extends State<UtilityPageScaffold> {
             cupertinoNavigationBar: ConduitAdaptiveCupertinoNavigationBar(
               textScaler: MediaQuery.textScalerOf(context),
               leading: leading ?? const SizedBox.shrink(),
-              middle: title,
+              // Titles of iOS's bars stop growing early, too. The large one
+              // under the bar doesn't.
+              middle: MediaQuery.withClampedTextScaling(
+                maxScaleFactor: 1.3,
+                child: title,
+              ),
               trailing: widget.trailing,
               blurWhenScrolledUnder: true,
               systemOverlayStyle: Theme.of(context)
@@ -397,6 +454,10 @@ class _UtilityPageScaffoldState extends State<UtilityPageScaffold> {
               leading: leading,
               title: title,
               actions: widget.trailing == null ? null : [widget.trailing!],
+              // As far from its edge as Back is from the other.
+              actionsPadding: const EdgeInsetsDirectional.only(
+                end: (kToolbarHeight - TouchTarget.minimum) / 2,
+              ),
             ),
           );
 
@@ -429,6 +490,51 @@ class _UtilityPageScaffoldState extends State<UtilityPageScaffold> {
               ),
             ),
           ),
+          if (widget.notice case final notice?)
+            Positioned.fill(
+              child: LayoutBuilder(
+                builder: (context, page) {
+                  // Also as the keyboard takes from the page.
+                  WidgetsBinding.instance.addPostFrameCallback(
+                    (_) => _placeNotice(page.maxHeight),
+                  );
+                  return OverflowBox(
+                    alignment: Alignment.bottomCenter,
+                    minWidth: 0,
+                    minHeight: 0,
+                    maxHeight: double.infinity,
+                    child: KeyedSubtree(
+                      key: _noticeKey,
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          contentPadding.left,
+                          0,
+                          contentPadding.right,
+                          Spacing.md + mediaQuery.viewPadding.bottom,
+                        ),
+                        child: IgnorePointer(
+                          ignoring: !widget.noticeTakesPress,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: widget.maxWidth,
+                            ),
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(
+                                  AppBorderRadius.card,
+                                ),
+                                boxShadow: ConduitShadows.high(context),
+                              ),
+                              child: notice,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
           if (fadesBottomEdge)
             Positioned(
               left: 0,

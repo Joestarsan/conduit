@@ -11,6 +11,8 @@ import 'package:conduit_core/features/chat/services/comparison_features.dart';
 import 'package:conduit_core/models/chat_comparison.dart';
 import 'package:conduit_core/models/model.dart';
 import 'package:conduit_core/providers/app_providers.dart';
+import 'package:conduit_markdown/conduit_markdown.dart'
+    show spokenAroundPluginDrawings;
 import 'package:conduit/l10n/app_localizations.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -375,6 +377,7 @@ Future<List<ChatComparisonAnswer>?> showMergeSourcesSheet(
 }) {
   return ThemedSheets.showCustom<List<ChatComparisonAnswer>>(
     context: context,
+    routeSettings: const ClosesForChat(),
     isScrollControlled: true,
     builder: (_) => ChatMergeSourcesSheet(group: group, candidates: candidates),
   );
@@ -401,7 +404,9 @@ class _ChatMergeSourcesSheetState extends State<ChatMergeSourcesSheet> {
 
   /// A short, single-paragraph preview of a response for its row.
   static String _preview(String text) {
-    final flat = text.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final flat = spokenAroundPluginDrawings(text)
+        .trim()
+        .replaceAll(RegExp(r'\s+'), ' ');
     const limit = 200;
     final characters = flat.characters;
     // Counted in characters, so an emoji at the cut is never split.
@@ -501,17 +506,7 @@ class _ComparisonSheetHeader extends StatelessWidget {
     final theme = context.conduitTheme;
     return Row(
       children: [
-        Expanded(
-          child: Semantics(
-            header: true,
-            child: Text(
-              title,
-              style: theme.headingSmall,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ),
+        Expanded(child: SheetTitle(title, style: theme.headingSmall, lines: 2)),
         const SizedBox(width: Spacing.sm),
         SheetCloseButton(
           tooltip: l10n.close,
@@ -552,6 +547,7 @@ Future<List<Model>?> showComparisonSetupSheet(
   final images = ref.read(imageGenerationEnabledProvider);
   return ThemedSheets.showCustom<List<Model>>(
     context: context,
+    routeSettings: const ClosesForChat(),
     isScrollControlled: true,
     builder: (_) => ComparisonSetupSheet(
       models: candidates,

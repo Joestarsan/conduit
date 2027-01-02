@@ -4,6 +4,8 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:conduit_core/features/chat/providers/chat_providers.dart'
+    show isChatStreamingProvider;
 import 'package:conduit_core/database/database_provider.dart'
     show openWebUiCertifiedDatabaseServerProvider;
 import 'package:conduit_core/models/chat_comparison.dart';
@@ -18,6 +20,7 @@ import 'package:test/test.dart';
 import 'support/core.dart';
 import 'support/fake_owui_auth_server.dart';
 import 'support/step_clock.dart';
+import 'support/until.dart';
 import 'support/window.dart';
 
 /// A message Open WebUI holds until a reply running in its chat ends never
@@ -102,19 +105,8 @@ void main() {
 
   /// Completes once [ok] holds: checked now, and after each event the
   /// daemon sends, with the clock moving meanwhile.
-  Future<void> until(bool Function() ok) {
-    if (ok()) return Future<void>.value();
-    final done = Completer<void>();
-    late final void Function() untap;
-    untap = events.tap((_, _, _) {
-      if (done.isCompleted || !ok()) return;
-      // The check can publish an event itself, whose tap completed [done].
-      if (done.isCompleted) return;
-      done.complete();
-      scheduleMicrotask(untap);
-    });
-    return clock.during(done.future);
-  }
+  Future<void> until(bool Function() ok) =>
+      clock.during(untilPublished(events, ok));
 
   /// What [window] heard of answers [ids] starting and ending.
   List<(String, String, bool)> endsOf(
@@ -249,6 +241,9 @@ void main() {
           );
     }
 
+    // An app's container has one service: this one would tell the chat's
+    // answers as another device's.
+    await turns.dispose();
     await openInApp();
     final app = TurnsService(
       runtime.container,
@@ -291,6 +286,9 @@ void main() {
     });
     addTearDown(untap);
 
+    // The phone's page doesn't know of that answer. Else it follows it, and
+    // nothing is sent meanwhile: the test below.
+    owui.chats.taskListsFail = true;
     final (sent, late, elsewhere) = await held(
       chatId,
       app,
@@ -306,6 +304,64 @@ void main() {
     await until(() => app.openMessages(chatId)!.last.isHeldByServer);
     expect(shown, contains(true));
     elsewhere.complete();
+  });
+
+  test('a message for the app\'s open chat is refused while the page follows an '
+      'answer of another device, and goes once it has ended', () async {
+    const chatId = 'chat-tea-caddy';
+    owui.chats.seed(chatId, userId: 'user-ada');
+    final app = TurnsService(
+      runtime.container,
+      events,
+      now: clock.now,
+      pause: clock.pause,
+      queued: queued,
+      followsAppChat: true,
+    );
+    addTearDown(app.dispose);
+    final elsewhere = owui.chats.runElsewhere(chatId);
+    await runtime.container
+        .read(syncEngineProvider.notifier)
+        .pullChatNow(chatId);
+    Future<void> streams(bool wanted) {
+      final done = Completer<void>();
+      final watch = runtime.container.listen(isChatStreamingProvider, (_, now) {
+        if (now == wanted && !done.isCompleted) done.complete();
+      }, fireImmediately: true);
+      addTearDown(watch.close);
+      return clock.during(done.future);
+    }
+
+    runtime.container
+        .read(activeConversationProvider.notifier)
+        .set(
+          await readSettled(
+            runtime.container,
+            loadConversationProvider(chatId).future,
+          ),
+        );
+    await streams(true);
+    const message = SendTurn(
+      chatId: chatId,
+      text: 'And the pantry?',
+      openChat: true,
+    );
+    await expectLater(
+      clock.during(app.send(message)),
+      throwsA(
+        isA<RpcError>()
+            .having((e) => e.code, 'code', ConduitErrorCodes.conflict)
+            .having((e) => e.args['reason'], 'reason', 'generating'),
+      ),
+    );
+    expect(owui.chats.completions, isEmpty);
+    expect(owui.chats.heldCompletions, isEmpty);
+
+    elsewhere.complete();
+    await streams(false);
+    await clock.during(app.send(message));
+    expect(owui.chats.completions, hasLength(1));
+    expect(owui.chats.heldCompletions, isEmpty);
   });
 
   test('a comparison the server holds before it starts ends each of its '

@@ -79,7 +79,11 @@ impl ChatPane {
         };
         let first = FirstMessage {
             ticket: self.composer_store.read(cx).ticket(),
-            transcript: cx.new(|cx| Transcript::new(store.clone(), host, cx)),
+            transcript: cx.new(|cx| {
+                let mut transcript = Transcript::new(store.clone(), host, cx);
+                transcript.pin_sent(true, cx);
+                transcript
+            }),
             store,
             next: Next::default(),
         };
@@ -198,10 +202,12 @@ impl ChatPane {
     }
 
     /// `message` waits for the first one's chat, and shows as queued.
-    pub(super) fn first_queues(&mut self, message: NextMessage, cx: &mut Context<Self>) {
+    pub(super) fn first_queues(&mut self, mut message: NextMessage, cx: &mut Context<Self>) {
         let Some(first) = self.first_shown(cx).cloned() else {
             return;
         };
+        // Written in New Chat: the draft of the chat it goes to is another.
+        message.options.from_draft = false;
         first.next.borrow_mut().push(message);
         self.show_next(&first, cx);
     }
@@ -289,12 +295,13 @@ impl ChatPane {
                 chat_id: chat_id.clone(),
                 message_id: None,
             });
+            let asked = self.asked_under(cx);
             cx.spawn(async move |this, cx| {
                 if let Err(e) = call.await {
                     log::warn!("turns.stop (new chat): {e}");
                     let _ = this.update(cx, |this: &mut Self, cx| {
-                        let text = cx.l10n().desktop_action_failed();
-                        this.toast(conduit_protocol::NoticeLevel::Warning, text, cx);
+                        let text = cx.l10n().chat_stop_response_failed();
+                        this.toast_of(&asked, conduit_protocol::NoticeLevel::Warning, text, cx);
                     });
                 }
             })

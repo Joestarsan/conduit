@@ -9,10 +9,12 @@ import 'package:conduit/features/settings/settings_page_module.dart';
 import 'package:conduit/features/settings/settings_pages.dart';
 import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit/platform/flutter_key_value_store.dart';
+import 'package:conduit_core/features/hermes/models/hermes_bot.dart';
 import 'package:conduit_core/features/hermes/models/hermes_config.dart';
 import 'package:conduit_core/features/hermes/models/hermes_connection_profile.dart';
 import 'package:conduit_core/features/hermes/models/hermes_toolset.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_providers.dart';
+import 'package:conduit_core/features/hermes/providers/hermes_switches.dart';
 import 'package:conduit_core/features/hermes/services/hermes_desktop_api_service.dart';
 import 'package:conduit_core/features/hermes/services/hermes_desktop_transport.dart';
 import 'package:conduit_core/persistence/preferences_store.dart';
@@ -63,20 +65,22 @@ final class _Hermes implements HttpClientAdapter {
       );
       rpcs.add((method, params));
       if (failOnce.remove(method)) {
-        scheduleMicrotask(
-          () => incoming.add(
-            jsonEncode({
-              'jsonrpc': '2.0',
-              'id': id,
-              'error': {'code': -32000, 'message': 'Refused'},
-            }),
+        unawaited(
+          Future.sync(() => gates.remove(method)?.future).then(
+            (_) => incoming.add(
+              jsonEncode({
+                'jsonrpc': '2.0',
+                'id': id,
+                'error': {'code': -32000, 'message': 'Refused'},
+              }),
+            ),
           ),
         );
         return;
       }
       if (method == 'mcp.servers.list' &&
           failListOnceAdded &&
-          servers.isNotEmpty) {
+          (servers.isNotEmpty || calls('mcp.servers.remove').isNotEmpty)) {
         scheduleMicrotask(
           () => incoming.add(
             jsonEncode({
@@ -92,6 +96,13 @@ final class _Hermes implements HttpClientAdapter {
         'mcp.servers.list' => {'servers': servers},
         'mcp.catalog' => {'servers': gatewayCatalog},
         'mcp.servers.add' => _added(params['name'] as String),
+        'mcp.servers.remove' => _removed(params['name'] as String),
+        'session.resume' => {
+          'session_id': 'runtime-bot',
+          'stored_session_id': 'stored-bot',
+          'info': const {'running': false},
+          'running': false,
+        },
         _ => <String, Object?>{},
       };
       final answer = jsonEncode({'jsonrpc': '2.0', 'id': id, 'result': result});
@@ -145,6 +156,22 @@ final class _Hermes implements HttpClientAdapter {
   /// Whether the server list cannot be read once a server is added.
   var failListOnceAdded = false;
 
+  /// What each switch of a server was sent, and what holds or refuses the next one.
+  final switched = <(String, bool)>[];
+  Completer<void>? switchGate;
+  bool refuseSwitch = false;
+
+  Future<(int, Map<String, Object?>)> _switch(String name, bool on) async {
+    switched.add((name, on));
+    final (gate, refused) = (switchGate, refuseSwitch);
+    switchGate = null;
+    refuseSwitch = false;
+    await gate?.future;
+    if (refused) return (500, {'detail': 'Refused'});
+    servers.singleWhere((it) => it['name'] == name)['enabled'] = on;
+    return (200, {'ok': true, 'name': name, 'enabled': on});
+  }
+
   Map<String, Object?> _added(String name) {
     servers.add({
       'name': name,
@@ -154,6 +181,11 @@ final class _Hermes implements HttpClientAdapter {
       'enabled': true,
     });
     return {'ok': true, 'name': name};
+  }
+
+  Map<String, Object?> _removed(String name) {
+    servers.removeWhere((server) => server['name'] == name);
+    return {'ok': true};
   }
 
   List<Map<String, dynamic>> calls(String method) => [
@@ -201,6 +233,10 @@ final class _Hermes implements HttpClientAdapter {
       await catalogGate.future;
     }
     final (status, body) = switch ('${options.method} ${options.uri.path}') {
+      final it when it.startsWith('PUT /api/mcp/servers/') => await _switch(
+        options.uri.pathSegments[3],
+        (options.data as Map)['enabled'] as bool,
+      ),
       'GET /api/status' => (
         200,
         {'auth_required': false, 'gateway_running': true},
@@ -270,6 +306,13 @@ final class _Rig {
 
   Future<void> change(String id, [Object? value = true]) =>
       settle(module.handleChange(id, value, _l10n));
+
+  /// Lets what a change left running come to its end.
+  Future<void> frames() async {
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+  }
 
   Future<void> settle(Future<Object?> work) async {
     var done = false;
@@ -737,13 +780,7 @@ void main() {
 
   testWidgets('a server removed whose list then cannot be read is still '
       'gone', (tester) async {
-    final hermes = _Hermes();
-    hermes.servers.add({
-      'name': 'tide-notes',
-      'transport': 'http',
-      'url': 'https://tides.example/mcp',
-      'enabled': true,
-    });
+    final hermes = _Hermes().._added('tide-notes');
     final container = ProviderContainer(
       retry: (_, _) => null,
       overrides: [hermesApiServiceProvider.overrideWithValue(hermes.service)],
@@ -755,11 +792,45 @@ void main() {
 
     hermes.failListOnceAdded = true;
     await rig.change(hermesMcpRowId('remove', 'tide-notes'));
+    await rig.frames();
 
     check(hermes.calls('mcp.servers.remove')).length.equals(1);
     check(rig.titles(hermesMcpPageId))
       ..not((it) => it.contains('tide-notes'))
       ..contains(_l10n.hermesMcpLoadFailed);
+    await hermes.dispose();
+  });
+
+  testWidgets('a server removed is gone at once, and back with its name said '
+      'when that is refused', (tester) async {
+    final hermes = _Hermes().._added('tide-notes');
+    final container = ProviderContainer(
+      retry: (_, _) => null,
+      overrides: [hermesApiServiceProvider.overrideWithValue(hermes.service)],
+    );
+    addTearDown(container.dispose);
+    final rig = _Rig(tester, container);
+    await rig.open(hermesMcpPageId);
+
+    final gate = hermes.gates['mcp.servers.remove'] = Completer<void>();
+    hermes.failOnce.add('mcp.servers.remove');
+    var done = false;
+    unawaited(
+      rig.module
+          .handleChange(hermesMcpRowId('remove', 'tide-notes'), true, _l10n)
+          .whenComplete(() => done = true),
+    );
+    await tester.pump(const Duration(milliseconds: 10));
+    // Settings hands over no other press before that.
+    check(done).isTrue();
+    check(rig.titles(hermesMcpPageId)).not((it) => it.contains('tide-notes'));
+    gate.complete();
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    check(rig.titles(hermesMcpPageId))
+      ..contains('tide-notes')
+      ..contains(_l10n.deleteRefused('tide-notes'));
     await hermes.dispose();
   });
 
@@ -934,13 +1005,7 @@ void main() {
 
   testWidgets('a list read again that fails keeps the list, with word that '
       'it could not be read', (tester) async {
-    final hermes = _Hermes();
-    hermes.servers.add({
-      'name': 'tide-notes',
-      'transport': 'http',
-      'url': 'https://tides.example/mcp',
-      'enabled': true,
-    });
+    final hermes = _Hermes().._added('tide-notes');
     final container = ProviderContainer(
       retry: (_, _) => null,
       overrides: [hermesApiServiceProvider.overrideWithValue(hermes.service)],
@@ -1010,13 +1075,7 @@ void main() {
 
   testWidgets('a test answered after another connection took over says '
       'nothing there', (tester) async {
-    final hermes = _Hermes();
-    hermes.servers.add({
-      'name': 'tide-notes',
-      'transport': 'http',
-      'url': 'https://tides.example/mcp',
-      'enabled': true,
-    });
+    final hermes = _Hermes().._added('tide-notes');
     final (rig, active) = await onConnection(tester, hermes);
     final server = hermesMcpServerPageId('tide-notes');
     await rig.open(server);
@@ -1054,13 +1113,7 @@ void main() {
 
   testWidgets("another connection's page shows none of the last one's "
       'servers', (tester) async {
-    final hermes = _Hermes();
-    hermes.servers.add({
-      'name': 'tide-notes',
-      'transport': 'http',
-      'url': 'https://tides.example/mcp',
-      'enabled': true,
-    });
+    final hermes = _Hermes().._added('tide-notes');
     final active = NotifierProvider<_Active, String?>(_Active.new);
     final container = ProviderContainer(
       retry: (_, _) => null,
@@ -1120,6 +1173,110 @@ void main() {
     await hermes.dispose();
   });
 
+  testWidgets(
+    'a server turned off shows so at once, and as Hermes has it where '
+    'it refuses',
+    (tester) async {
+      final hermes = _Hermes()
+        .._added('tides')
+        .._added('seeds');
+      final container = _container(hermes);
+      addTearDown(container.dispose);
+      final rig = _Rig(tester, container);
+      await rig.open(hermesMcpPageId);
+      final page = hermesMcpServerPageId('tides');
+      await rig.open(page);
+      final id = hermesMcpRowId('enabled', 'tides');
+      (Object?, String?, bool) row() {
+        final row = rig.rows(page).singleWhere((row) => row.id == id);
+        return (row.value, row.subtitle, row.disabled);
+      }
+
+      String? notice() => rig.page(page).announcement;
+      final (on, off) = (
+        (true, _l10n.enabledLabel, false),
+        (false, _l10n.disabledLabel, false),
+      );
+      check(row()).equals(on);
+
+      final held = hermes.switchGate = Completer<void>();
+      // Settings hands over one change after the other.
+      for (final (name, on) in [
+        ('tides', false),
+        ('tides', true),
+        ('tides', false),
+        ('seeds', false),
+      ]) {
+        await rig.change(hermesMcpRowId('enabled', name), on);
+      }
+      check(row()).equals(off);
+      // The other one does not wait for it.
+      check(hermes.switched).deepEquals([('tides', false), ('seeds', false)]);
+      held.complete();
+      await rig.frames();
+      check(row()).equals(off);
+      check(hermes.switched).length.equals(2);
+      check(notice()).isNull();
+
+      hermes.refuseSwitch = true;
+      await rig.change(id, true);
+      await rig.frames();
+      check(row()).equals(off);
+      check(notice()).equals(_l10n.hermesMcpActionFailed);
+      await hermes.dispose();
+    },
+  );
+
+  testWidgets('a server turned off that open chats could not be told of stays '
+      'off, and the page says so', (tester) async {
+    final hermes = _Hermes().._added('tides');
+    final container = _container(hermes);
+    addTearDown(container.dispose);
+    final rig = _Rig(tester, container);
+    await rig.open(hermesMcpPageId);
+    final page = hermesMcpServerPageId('tides');
+    await rig.open(page);
+    await rig.settle(
+      hermes.service.openBotChat(
+        const HermesBot(
+          name: 'researcher',
+          title: 'Research',
+          chatSessionId: 'stored-bot',
+        ),
+      ),
+    );
+    hermes.failOnce.add('reload.mcp');
+    final id = hermesMcpRowId('enabled', 'tides');
+    await rig.change(id, false);
+    await rig.frames();
+
+    check(hermes.calls('reload.mcp')).length.equals(1);
+    check(rig.rows(page).singleWhere((row) => row.id == id).value)
+        .equals(false);
+    check(rig.page(page).announcement).equals(_l10n.hermesMcpNotReloaded);
+
+    await rig.change(id, true);
+    await rig.frames();
+    check(rig.page(page).announcement).isNull();
+
+    // Hermes removed it, though the open chats could not be told.
+    hermes.failOnce.add('reload.mcp');
+    final gate = hermes.gates['mcp.servers.remove'] = Completer<void>();
+    await rig.change(hermesMcpRowId('remove', 'tides'), true);
+    // Pressed once more meanwhile, it is the same removal.
+    final again = container
+        .read(hermesSwitchesProvider)
+        .removeMcpServer(hermes.service, 'tides', shows: () {});
+    gate.complete();
+    await rig.frames();
+    check(hermes.calls('mcp.servers.remove')).length.equals(1);
+    check(rig.titles(hermesMcpPageId))
+      ..not((it) => it.contains('tides'))
+      ..contains(_l10n.hermesMcpNotReloaded);
+    check(await again).isFalse();
+    await hermes.dispose();
+  });
+
   testWidgets('a toolset switched whose list then cannot be read shows the '
       'switch made, with no failure', (tester) async {
     final hermes = _Hermes();
@@ -1170,7 +1327,15 @@ void main() {
         rig.rows(server).where((item) => item.id == toolset).firstOrNull;
     check(row()?.value).equals(false);
 
-    await rig.settle(settings.handleChange(toolset, true, _l10n));
+    // It shows at once, and a press more is not lost.
+    final held = hermes.gates['tools.configure'] = Completer<void>();
+    for (final on in [true, false, true]) {
+      await rig.settle(settings.handleChange(toolset, on, _l10n));
+    }
+    check(row()?.value).equals(true);
+    check(row()?.disabled).equals(false);
+    held.complete();
+    await rig.frames();
 
     check(hermes.calls('tools.configure')).length.equals(1);
     check(row()?.value).equals(true);
@@ -1178,6 +1343,13 @@ void main() {
         .not((it) => it.equals(_l10n.hermesToolsetUpdateFailed));
     check(rig.titles(server))
         .not((it) => it.contains(_l10n.hermesToolsetUpdateFailed));
+
+    hermes.failOnce.add('tools.configure');
+    await rig.settle(settings.handleChange(toolset, false, _l10n));
+    await rig.frames();
+    check(row()?.value).equals(true);
+    check(rig.page(server).announcement)
+        .equals(_l10n.hermesToolsetUpdateFailed);
     await hermes.dispose();
   });
 

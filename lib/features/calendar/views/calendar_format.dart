@@ -1,4 +1,6 @@
+import 'package:conduit/shared/utils/not_reached_message.dart';
 import 'package:conduit/shared/utils/server_said_text.dart';
+import 'package:conduit_core/models/rights_unread.dart';
 import 'package:conduit_core/services/server_said.dart';
 import 'package:dio/dio.dart';
 import 'package:intl/intl.dart';
@@ -153,6 +155,19 @@ String draftIssueText(AppLocalizations l10n, CalendarDraftIssue issue) =>
       CalendarDraftIssue.endBeforeStart => l10n.calendarEndBeforeStart,
     };
 
+/// What was refused with [error], once nothing of [event] is on screen any more:
+/// [sentence] with its name, and the server's own words, if it gave any.
+String calendarRefusedText(
+  AppLocalizations l10n,
+  String Function(String name) sentence,
+  CalendarEventModel event,
+  Object error,
+) => withServerSaid(
+  l10n,
+  sentence(event.title.isEmpty ? l10n.calendarUntitledEvent : event.title),
+  serverSaid(error),
+);
+
 /// Why an operation failed, in words for the user: the server's own
 /// explanation when it gave one, otherwise [fallback].
 String calendarErrorText(
@@ -174,6 +189,7 @@ String calendarErrorText(
       CalendarDenial.notLoaded => fallback,
     };
   }
+  if (error is RightsUnread) return failedOrNotReached(l10n, error, fallback);
   if (error is DioException) {
     switch (error.response?.statusCode) {
       case 403:

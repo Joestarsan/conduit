@@ -8,6 +8,7 @@ import 'package:conduit_core/features/chat/attachments/attachment_routing.dart'
 import 'package:conduit_core/features/chat/composer/composer_availability.dart';
 import 'package:conduit_core/features/chat/composer/composer_commands.dart';
 import 'package:conduit_core/features/chat/composer/composer_placeholder.dart';
+import 'package:conduit_core/features/chat/composer/composer_skills.dart';
 import 'package:conduit_core/features/chat/composer/dictation_auto_send.dart'
     show accountAutoSendCounts;
 import 'package:conduit_core/utils/model_display_name.dart'
@@ -22,6 +23,8 @@ import 'package:conduit_core/features/chat/services/url_context.dart';
 import 'package:conduit_core/features/chat/voice_call/voice_call_eligibility.dart'
     show voiceCallEligibilityFor;
 import 'package:conduit_core/features/direct_connections/providers/direct_mcp_providers.dart';
+import 'package:conduit_core/features/direct_connections/providers/direct_mcp_rest.dart'
+    show directMcpRestsBeside;
 import 'package:conduit_core/features/direct_connections/services/direct_model_registry.dart';
 import 'package:conduit_core/features/hermes/services/hermes_bot_chat.dart'
     show chatHermesBotPresentation;
@@ -39,11 +42,31 @@ import 'package:conduit_core/features/hermes/providers/hermes_providers.dart'
         hermesConfigProvider,
         hermesSecretsLoadingProvider;
 import 'package:conduit_core/features/terminal/models/terminal_agent_model.dart'
-    show isTerminalAgentModel, isTerminalAgentModelId;
+    show
+        isTerminalAgentModel,
+        isTerminalAgentModelId,
+        parseTerminalAgentModelId;
 import 'package:conduit_core/features/terminal/models/terminal_models.dart'
-    show TerminalServerInfo;
+    show
+        HalfReadTerminalServers,
+        TerminalServerInfo,
+        isSavedTerminalChatScopeId,
+        terminalPageScopeId;
+import 'package:conduit_core/features/terminal/providers/chat_terminals.dart';
 import 'package:conduit_core/features/terminal/providers/terminal_providers.dart'
-    show folderMachineFor, terminalAvailableServersProvider;
+    show
+        ChatMachine,
+        FolderMachine,
+        chatMachineFor,
+        chatTerminalPicksProvider,
+        chatsHaveTheirOwnTerminalProvider,
+        folderMachineFor,
+        pickedTerminalServer,
+        terminalAsListed,
+        terminalAvailableServersProvider,
+        terminalPicksProvider,
+        terminalSaidBy,
+        terminalServiceProvider;
 import 'package:conduit_core/models/conversation.dart';
 import 'package:conduit_core/models/folder.dart';
 import 'package:conduit_core/models/model.dart';
@@ -94,14 +117,27 @@ final class ComposerService {
   ComposerService(
     this._container, {
     Future<Conversation> Function(String chatId)? readChat,
-  }) : _readChat = readChat;
+    Future<String> Function(String chatId)? modelNow,
+    void Function(String chatId)? terminalKnown,
+  }) : _readChat = readChat,
+       _modelNow = modelNow,
+       _terminalKnown = terminalKnown;
 
   final ProviderContainer _container;
+
+  /// Called once the terminals are here that the options of a chat couldn't wait for:
+  /// they said that it has none. Once for all who asked, and by the chat: told without
+  /// one, windows on two chats of a slow server would have each other ask for ever.
+  final void Function(String chatId)? _terminalKnown;
 
   /// The chat a send in it reads (`TurnsService.readChat`): an open
   /// temporary or native Hermes chat included. The core's stored chat when
   /// no host gives one.
   final Future<Conversation> Function(String chatId)? _readChat;
+
+  /// The id of the model that a turn in a saved chat runs with when it names none
+  /// (`ModelsService.modelFor`); throws where such a turn is refused.
+  final Future<String> Function(String chatId)? _modelNow;
 
   static ToolSummary _toolSummary(Tool tool) => ToolSummary(
     id: tool.id,
@@ -232,16 +268,7 @@ final class ComposerService {
     if (chatId != null) account.require('the chat is read');
     final chatRead = chatId == null ? null : await _conversation(chatId);
     final conversation = chatRead?.chat;
-    // A window that names no model shows none, in a new chat too: its message
-    // would be refused, and the account's selection may be of another service.
-    // The app's open chat uses the selection, and a Hermes session's chat is
-    // always its gateway's.
-    final open = _container.read(activeConversationProvider);
-    final showsNone =
-        query.modelId == null && (open == null || query.chatId != open.id);
-    final model = showsNone && !isNativeHermesConversation(conversation)
-        ? null
-        : await _shownModel(query.modelId);
+    final model = await _modelIn(query, conversation);
     final read = _container.read;
     final kinds = model == null
         ? composerAttachmentKindsBeforeModel(read, conversation)
@@ -260,9 +287,6 @@ final class ComposerService {
     // A window that shows no model is answered for the app's selection, which
     // a call without a model starts with.
     final answersFor = model ?? _container.read(selectedModelProvider);
-    // The interpreter as the + menu offers it with nothing chosen yet; why it
-    // would not run, for a choice the window holds.
-    final block = codeInterpreterBlockFor(read, answersFor);
     final webSearch = webSearchAvailableFor(read, answersFor);
     final imageGeneration = imageGenerationAvailableFor(read, answersFor);
     // Quick pills are an Open WebUI composer's, as on mobile: chosen in
@@ -291,9 +315,27 @@ final class ComposerService {
             ));
     // A chat a coding agent answers takes only new messages at its end.
     final agentChat = conversationUsesTerminalAgent(model, conversation);
-    final folderTerminal = await _folderTerminal(
+    final held = await _chatMachine(
+      model,
       chatId == null ? query.folderId : conversation?.folderId,
       account,
+      chatId: chatId,
+    );
+    final chatTerminal = held == null && chatId != null
+        ? await _terminalOfChat(chatId, conversation)
+        : null;
+    final ticked =
+        chatTerminal?.id ??
+        (chatTerminal != null && _saidBy(conversation) == null
+            ? await _switchedOn()
+            : null);
+    // The interpreter as the + menu offers it with nothing chosen yet; why it
+    // would not run, for a choice the window holds.
+    final block = codeInterpreterBlockFor(
+      read,
+      answersFor,
+      folderTerminal: held == null ? null : (id: held.selectionId),
+      chatTerminal: chatTerminal,
     );
     // Where this message's files go is the core's to say; the composer draws
     // it and holds no rule of its own. Not known -- the chat named but not
@@ -340,9 +382,19 @@ final class ComposerService {
           ? null
           : composerPlaceholderName(
               chatHermesBotPresentation(conversation)?.title ??
+                  hermesNameElsewhere(read, conversation, model) ??
                   displayNameForModel(model),
             ),
-      folderTerminal: folderTerminal,
+      folderTerminal: held == null
+          ? null
+          : FolderTerminal(
+              id: held.selectionId,
+              name: held.name,
+              ofAgent: held.ofAgent,
+            ),
+      chatTerminal: chatTerminal == null
+          ? null
+          : ChatTerminal(id: ticked),
       agentChat: agentChat,
       ownEffortControl:
           isTerminalAgentModel(model) || modelHasReasoningEffortControl(model),
@@ -360,6 +412,9 @@ final class ComposerService {
       imageGeneration: imageGeneration,
       tools: tools,
       mcpTools: mcpTools,
+      mcpRestsBeside: [
+        for (final it in directMcpRestsBeside(read, answersFor)) it.name,
+      ],
       filters: <ToolSummary>[
         for (final filter in model?.filters ?? const [])
           ToolSummary(
@@ -389,8 +444,8 @@ final class ComposerService {
       // Users and channels are Open WebUI's, and a turn that never reaches
       // the server would carry their tokens as plain text.
       mentions: openWebUi && !directModel,
-      steer: isHermesDesktopComposer(read, model),
-      redirect: composerRedirectAvailable(read, model),
+      steer: hermesTakesBusyMessages(read, model, conversation),
+      redirect: composerRedirectAvailable(read, model, conversation),
       hermesPaths: isHermesDesktopComposer(read, model),
       hermesFiles: hermesFiles,
       attachmentRoute: route == null
@@ -475,6 +530,21 @@ final class ComposerService {
     );
   }
 
+  /// The model [query]'s composer shows, for its [chat].
+  ///
+  /// A window that names no model shows none, in a new chat too: its message
+  /// would be refused, and the account's selection may be of another service.
+  /// The app's open chat uses the selection, and a Hermes session's chat is
+  /// always its gateway's.
+  Future<Model?> _modelIn(ComposerOptionsQuery query, Conversation? chat) {
+    final open = _container.read(activeConversationProvider);
+    final showsNone =
+        query.modelId == null && (open == null || query.chatId != open.id);
+    return showsNone && !isNativeHermesConversation(chat)
+        ? Future.value()
+        : _shownModel(query.modelId);
+  }
+
   /// The model the composer shows ([id], which the next turn goes to), so
   /// the options are that model's: the account's selection when [id] is
   /// null or names it, else the listed model of that id, else the model of
@@ -519,16 +589,50 @@ final class ComposerService {
     }
   }
 
+  /// The machine a chat on [model] is held to ([chatMachineFor]), in the folder
+  /// [folderId]: the saved chat [chatId], or a new one.
+  Future<ChatMachine?> _chatMachine(
+    Model? model,
+    String? folderId,
+    AccountScope account, {
+    String? chatId,
+  }) async {
+    final saved = chatId != null && isSavedTerminalChatScopeId(chatId);
+    final folder = await _folderMachine(folderId, account, chatId: chatId);
+    // A new chat's agent alone holds it to nothing, whatever there is.
+    final asks = isTerminalAgentModel(model) && saved;
+    final servers = folder.servers ?? (asks ? await _serversIn(chatId) : null);
+    return chatMachineFor(
+      model: model,
+      saved: saved,
+      folder: folder.machine,
+      servers: servers,
+    );
+  }
+
   /// The machine [folderId]'s folder holds its chats to (Open WebUI 0.13.5),
   /// as the chat's turns use it ([chatFolderMachineProvider]). The server's
   /// folder list carries no folder settings, so the folder is read again
-  /// first; its cached settings stand when that fails or is slow.
-  Future<FolderTerminal?> _folderTerminal(
+  /// first; its cached settings stand when that fails or is slow. It is one of
+  /// [servers], those the chat may use, where the caller has them. Else they are
+  /// read: for the saved chat [chatId] its own, as it may use some that a new one
+  /// may not.
+  ///
+  /// With [settles] a folder whose settings nobody could read, now or before, is
+  /// `unread`: it may hold its chats to a machine. One that is gone holds them to
+  /// none.
+  Future<
+    ({FolderMachine? machine, List<TerminalServerInfo>? servers, bool unread})
+  >
+  _folderMachine(
     String? folderId,
-    AccountScope account,
-  ) async {
+    AccountScope account, {
+    String? chatId,
+    List<TerminalServerInfo>? servers,
+    bool settles = false,
+  }) async {
     if (folderId == null || folderId.isEmpty || !account.isCurrent) {
-      return null;
+      return (machine: null, servers: servers, unread: false);
     }
     // The asking account's client and credentials, for its own server only.
     final api = _container.read(apiServiceProvider);
@@ -549,43 +653,251 @@ final class ComposerService {
         );
       }
     }
-    if (folder == null && api != null && account.isCurrent) {
-      // Not stored here yet (the folder list still syncing): the server's.
+    // Whether anybody said what it is set to.
+    var said = folder?.data != null;
+    if ((folder == null || settles && !said) &&
+        api != null &&
+        account.isCurrent) {
+      // Not stored here yet (the folder list still syncing), or without what it
+      // is set to: the server's.
       try {
         final raw = await api
             .getFolderById(folderId, authSnapshot: auth)
             .timeout(_folderReadWait);
-        if (raw != null) folder = Folder.fromJson(raw);
+        if (raw != null) {
+          folder = Folder.fromJson(raw);
+          said = true;
+        }
+      } on DioException catch (error) {
+        said = error.response?.statusCode == 404;
       } on Object {
-        // Offline or refused: the cached settings below, if any.
+        // Offline, or too slow: the cached settings below, if any.
       }
     }
+    if (folder == null) {
+      try {
+        folder = (await readSettled(
+          _container,
+          foldersProvider.future,
+        )).where((f) => f.id == folderId).firstOrNull;
+        said = said || folder?.data != null;
+      } on Object {
+        // Nobody said.
+      }
+    }
+    if (folderMachineFor(folder, null) == null) {
+      return (machine: null, servers: servers, unread: settles && !said);
+    }
+    servers ??= await _serversIn(chatId);
+    final machine = folderMachineFor(folder, servers);
+    return (
+      machine: machine != null && machine.fixed ? machine : null,
+      servers: servers,
+      unread: false,
+    );
+  }
+
+  /// The account's terminals, as the saved chat [chatId] may use them or a new one;
+  /// null while they can't be read. [late] gets them where they come after all.
+  Future<List<TerminalServerInfo>?> _serversIn(
+    String? chatId, {
+    void Function(List<TerminalServerInfo> servers)? late,
+  }) async {
     try {
-      folder ??= (await readSettled(
+      if (chatId != null && isSavedTerminalChatScopeId(chatId)) {
+        final service = _container.read(terminalServiceProvider);
+        List<TerminalServerInfo> forChat(List<TerminalServerInfo> servers) => [
+          for (final server in servers)
+            if (server.isAvailableForChatScope(chatId)) server,
+        ];
+        final reading = service?.getAvailableServers();
+        final listed = await reading?.timeout(
+          _folderReadWait,
+          onTimeout: () {
+            reading.then((servers) {
+              if (servers is! HalfReadTerminalServers) {
+                late?.call(forChat(servers));
+              }
+            }).ignore();
+            throw TimeoutException('the terminals are late');
+          },
+        );
+        // Half a list doesn't say that a machine is gone.
+        return listed == null || listed is HalfReadTerminalServers
+            ? null
+            : forChat(listed);
+      }
+      // A list that failed is tried again meanwhile: nothing to wait for.
+      if (_container.read(terminalAvailableServersProvider).retrying) {
+        return null;
+      }
+      return await readFirstAnswer(
         _container,
-        foldersProvider.future,
-      )).where((f) => f.id == folderId).firstOrNull;
+        terminalAvailableServersProvider,
+      ).timeout(_folderReadWait);
     } on Object {
       return null;
     }
-    List<TerminalServerInfo>? servers;
-    try {
-      // A list that failed is tried again meanwhile: nothing to wait for.
-      if (!_container.read(terminalAvailableServersProvider).retrying) {
-        servers = await readFirstAnswer(
-          _container,
-          terminalAvailableServersProvider,
-        );
-      }
-    } on Object {
-      // Unknown: the folder's machine is taken as usable.
-    }
-    final machine = folderMachineFor(folder, servers);
-    if (machine == null || !machine.fixed) return null;
-    return FolderTerminal(id: machine.selectionId, name: machine.name);
   }
 
   static const _folderReadWait = Duration(seconds: 3);
+
+  /// The terminals that came too late for the options of a chat, for the question that
+  /// [_terminalKnown] makes the windows ask: a server that is slow every time would be
+  /// late for that one, too, and the windows told again, without an end.
+  final _lateServers =
+      <
+        String,
+        ({
+          AccountScope account,
+          List<TerminalServerInfo> servers,
+          bool taken,
+          Timer ends,
+        })
+      >{};
+
+  /// The questions answered without a chat's terminals, in order, and by chat the last
+  /// one before the windows were told: all of them ask again then, so a list that comes
+  /// for an earlier one is no news.
+  int _gaveUp = 0;
+  final _lateTold = <String, int>{};
+
+  void _keepLate(
+    String chatId,
+    AccountScope account,
+    List<TerminalServerInfo> servers, {
+    bool taken = false,
+  }) {
+    _lateServers[chatId]?.ends.cancel();
+    _lateServers[chatId] = (
+      account: account,
+      servers: servers,
+      taken: taken,
+      ends: Timer(
+        taken ? _folderReadWait : const Duration(minutes: 1),
+        () => _lateServers.remove(chatId),
+      ),
+    );
+  }
+
+  /// Those kept for [chatId], once; but every window that shows it asks then, so the
+  /// others have a moment to.
+  List<TerminalServerInfo>? _takeLate(String chatId) {
+    final kept = _lateServers[chatId];
+    if (kept == null || !kept.account.isCurrent) return null;
+    if (!kept.taken) _keepLate(chatId, kept.account, kept.servers, taken: true);
+    return kept.servers;
+  }
+
+  /// The machine that the saved chat [chatId] is held to: a coding agent's own,
+  /// wherever the chat is, as its turns run there ([terminalIdForModelRequest]), or
+  /// else its folder's. Null where neither is, and where the account can't use the
+  /// folder's: the terminal chosen for chats counts then. A chat that can't be read
+  /// is `unread`, and so is one whose folder can't be: it may be held to a machine,
+  /// so no other may be taken for it.
+  ///
+  /// `own` where the chat itself says which it is on ([terminalSaidBy]), with no `id`
+  /// for none.
+  Future<({String? id, bool unread, bool own})> fixedMachineOf(
+    String chatId,
+  ) async {
+    if (!isSavedTerminalChatScopeId(chatId)) {
+      return (id: null, unread: false, own: false);
+    }
+    final account = AccountScope.capture(_container);
+    final read = await _conversation(chatId);
+    if (read.unread) return (id: null, unread: true, own: false);
+    final folder = await _folderMachine(
+      read.chat?.folderId,
+      account,
+      chatId: chatId,
+      settles: true,
+    );
+    // An agent has its conversation to itself: no other chat can be one's.
+    final saved = read.chat?.model;
+    final agents =
+        folder.machine != null ||
+            folder.unread ||
+            isTerminalAgentModelId(saved)
+        ? await _agentTerminalIn(chatId, saved: saved)
+        : null;
+    final held = agents ?? folder.machine?.selectionId;
+    final own = held == null && folder.machine == null && !folder.unread
+        ? _saidBy(read.chat)
+        : null;
+    return (
+      id: account.isCurrent ? held ?? own?.id : null,
+      unread: agents == null && folder.unread,
+      own: account.isCurrent && own != null,
+    );
+  }
+
+  ({String? id})? _saidBy(Conversation? chat) =>
+      terminalSaidBy(_container.read(chatTerminalPicksProvider), chat);
+
+  /// The terminal the saved [chat] is on where each has its own: what it says itself,
+  /// if it may use that, else the one chosen for chats. Null where that is everyone's.
+  Future<({String? id})?> _terminalOfChat(
+    String chatId,
+    Conversation? chat,
+  ) async {
+    if (chat == null ||
+        !isSavedTerminalChatScopeId(chatId) ||
+        !_container.read(chatsHaveTheirOwnTerminalProvider)) {
+      return null;
+    }
+    final own = _saidBy(chat);
+    if (own == null) return (id: selectedTerminalIdForChat(_container.read));
+    if (own.id == null) return own;
+    final account = AccountScope.capture(_container);
+    // Its window hears no news before it is answered: it has to have what came for
+    // another question meanwhile.
+    List<TerminalServerInfo>? servers;
+    int? gaveUp;
+    servers =
+        _takeLate(chatId) ??
+        await _serversIn(
+          chatId,
+          late: (listed) {
+            final told = _lateTold[chatId] ?? 0;
+            if (!account.isCurrent ||
+                servers != null ||
+                gaveUp != null && gaveUp <= told) {
+              return;
+            }
+            _lateTold[chatId] = _gaveUp;
+            _keepLate(chatId, account, listed);
+            _terminalKnown?.call(chatId);
+          },
+        ) ??
+        _takeLate(chatId);
+    if (servers == null) gaveUp = ++_gaveUp;
+    return terminalAsListed(
+      own.id!,
+      servers,
+      picked: _container.read(chatTerminalPicksProvider).containsKey(chat.id),
+    );
+  }
+
+  /// The one of their own that the account's settings switch on, for a saved chat
+  /// with none chosen: it goes with every message ([pickedTerminalServer]).
+  Future<String?> _switchedOn() async => pickedTerminalServer(
+    [...terminalsForChat(_container.read, await _serversIn(null) ?? const [])],
+    null,
+    letGo: _container.read(terminalPicksProvider),
+  )?.selectionId;
+
+  /// The terminal of the coding agent that a turn in [chatId] runs with, if any:
+  /// while that can't be said, of the one the chat was [saved] with.
+  Future<String?> _agentTerminalIn(String chatId, {String? saved}) async {
+    String? model;
+    try {
+      model = await _modelNow?.call(chatId);
+    } on Object {
+      model = saved;
+    }
+    return parseTerminalAgentModelId(model)?.terminalId;
+  }
 
   /// Whether a voice call may start with [model]: the core's admission, as
   /// the phone's launcher reads it. Hermes' secrets load at start; a Hermes
@@ -744,12 +1056,22 @@ final class ComposerService {
 
   static const int _mentionsPerKind = 4;
 
-  /// Open WebUI skills matching [query], for `$`.
-  Future<SkillList> skills(String query) async {
+  /// Open WebUI skills matching [query], for `$`: the server's, or with
+  /// [onTerminalOf] those on that chat's terminal.
+  Future<SkillList> skills(
+    String query, {
+    ComposerOptionsQuery? onTerminalOf,
+  }) async {
     final account = AccountScope.capture(_container);
     final api = _container.read(apiServiceProvider);
     if (api == null) return const SkillList();
-    final skills = await searchComposerSkills(api, query: query.trim());
+    final skills = onTerminalOf == null
+        ? await searchComposerSkills(api, query: query.trim())
+        : await searchTerminalSkills(
+            _container.read,
+            query: query,
+            machine: () => _terminalOf(onTerminalOf, account),
+          );
     account.require('the skills are answered');
     return SkillList(
       items: <SkillSummary>[
@@ -758,9 +1080,64 @@ final class ComposerService {
             id: skill.id,
             name: skill.name,
             description: _text(skill.description),
+            onTerminal: isTerminalSkill(skill),
           ),
       ],
     );
+  }
+
+  /// The machine the next turn of [chat] runs on, by the turns' own rule
+  /// ([terminalIdForModelRequest]), with the one that the chat's folder fixes in
+  /// place of the account's selection. Null for none, for one the chat can't
+  /// use, and where the chat or its model isn't known.
+  Future<SkillsMachine?> _terminalOf(
+    ComposerOptionsQuery chat,
+    AccountScope account,
+  ) async {
+    final service = _container.read(terminalServiceProvider);
+    if (service == null) return null;
+    final chatId = chat.chatId;
+    final scope = chatId ?? terminalPageScopeId;
+    final saved = chatId == null ? null : await _conversation(chatId);
+    if (saved?.unread ?? false) return null;
+    var model = await _modelIn(chat, saved?.chat);
+    var named = chat.modelId;
+    if (model == null && named == null && chatId != null) {
+      // The chat shows none, but a turn in it still runs.
+      named = await _modelNow?.call(chatId);
+      if (named != null) model = await _shownModel(named);
+    }
+    // Not found, [_shownModel] answers with another.
+    if (named != null && model?.id != named) return null;
+    // Sent as plain text, the skill would do nothing.
+    if (!mentionsGoAsMarkup(model)) return null;
+    final servers = [
+      for (final server in await service.getAvailableServers())
+        if (server.isAvailableForChatScope(scope)) server.forModel(model?.id),
+    ];
+    final folder = isTerminalAgentModel(model)
+        ? null
+        : await _folderMachine(
+            saved == null ? chat.folderId : saved.chat?.folderId,
+            account,
+            servers: servers,
+            settles: true,
+          );
+    if (folder?.unread ?? false) return null;
+    final fixed = folder?.machine;
+    final own = fixed == null ? _saidBy(saved?.chat) : null;
+    final id = terminalIdForModelRequest(
+      model,
+      selectedTerminalId: fixed != null
+          ? fixed.selectionId
+          : own != null
+          ? own.id
+          : selectedTerminalIdForChat(_container.read),
+    );
+    if (id == null || !account.isCurrent) return null;
+    final server = servers.where((server) => server.isNamed(id)).firstOrNull;
+    if (server == null || server.needsModel) return null;
+    return (server: server, scope: scope);
   }
 
   /// Notes, knowledge bases and knowledge files matching [query], for `#`:

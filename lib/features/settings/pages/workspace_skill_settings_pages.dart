@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:conduit/features/settings/pages/workspace_editor_switch.dart';
 import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit_core/features/workspace/models/workspace_capabilities.dart';
 import 'package:conduit_core/features/workspace/models/workspace_common.dart';
@@ -26,6 +28,7 @@ import '../settings_controller.dart';
 import '../settings_page_module.dart';
 import '../settings_pages.dart';
 import 'workspace_access_settings_pages.dart';
+import 'workspace_item_delete.dart';
 import 'workspace_page_ids.dart';
 import 'workspace_settings_pages.dart' show workspaceSectionCapabilities;
 
@@ -57,6 +60,7 @@ final class WorkspaceSkillEditor {
 
   bool dirty = false;
   bool busy = false;
+  final active = WorkspaceEditorSwitch();
   String? notice;
   bool noticeIsError = true;
   bool shownEdited = false;
@@ -159,14 +163,15 @@ NativeSheetDetailConfig buildWorkspaceSkillPage(
     placeholder: placeholder ?? title,
     disabled: editor.busy,
   );
+  final turning = editor.active.isTurning;
   return NativeSheetDetailConfig(
     id: pageId,
     title: title,
-    confirmActionId: readOnly ? null : _skillRow('save', key),
+    confirmActionId: readOnly || turning ? null : _skillRow('save', key),
     confirmActionLabel: editor.isCreate ? l10n.workspaceCreate : l10n.save,
     discardPrompt: readOnly ? null : nativeDiscardPrompt(l10n),
     edited: editor.dirty,
-    busy: editor.busy,
+    busy: editor.busy && !turning,
     announcement: editor.notice,
     sections: [
       if (editor.notice != null)
@@ -221,6 +226,7 @@ NativeSheetDetailConfig buildWorkspaceSkillPage(
         items: [
           NativeSheetItemConfig(
             id: '$workspaceSkillContentPagePrefix$key',
+            disabled: editor.busy,
             title: l10n.workspaceSkillContent,
             sfSymbol: 'doc.text',
           ),
@@ -238,6 +244,7 @@ NativeSheetDetailConfig buildWorkspaceSkillPage(
         items: [
           NativeSheetItemConfig(
             id: workspaceAccessPageId(WorkspaceSection.skills, key),
+            disabled: editor.busy,
             title: l10n.workspaceSkillManageAccess,
             subtitle: workspaceAccessSummary(l10n, editor.grants),
             sfSymbol: 'person.2',
@@ -254,14 +261,12 @@ NativeSheetDetailConfig buildWorkspaceSkillPage(
               showsDisclosure: false,
               disabled: editor.busy,
             ),
-            NativeSheetItemConfig(
-              id: _skillRow('active', key),
-              title: summary.isActive
-                  ? l10n.workspaceSkillDeactivate
-                  : l10n.workspaceSkillActivate,
-              sfSymbol: summary.isActive ? 'pause.circle' : 'play.circle',
-              showsDisclosure: false,
-              disabled: editor.busy,
+            editor.active.row(
+              _skillRow('active', key),
+              said: summary.isActive,
+              activate: l10n.workspaceSkillActivate,
+              deactivate: l10n.workspaceSkillDeactivate,
+              busy: editor.busy,
             ),
             NativeSheetItemConfig(
               id: _skillRow('delete', key),
@@ -508,37 +513,31 @@ class WorkspaceSkillSettingsPages extends SettingsPageModule {
       return true;
     }
     if (!editor.ready) return true;
+    // Each text is drawn: several handed over at once wait their turn, and the
+    // page drawn for one still says of the others what it said before.
     switch (field) {
       case 'name' when value is String && !editor.readOnly && !editor.busy:
-        final wasDirty = editor.dirty;
         editor
           ..name = value
           ..dirty = true;
         // A new skill's id follows its name until it is typed.
         if (editor.isCreate && !editor.idTyped) {
           editor.id = WorkspaceSkillContent.slugify(value);
-          await _applyEditor(l10n, editor, withPages: false);
-        } else if (!wasDirty) {
-          await _applyEditor(l10n, editor, withPages: false);
         }
+        await _applyEditor(l10n, editor, withPages: false);
       case 'id' when value is String && editor.isCreate && !editor.busy:
-        final wasError = editor.idError;
-        final wasDirty = editor.dirty;
         editor
           ..id = value
           ..idTyped = true
           ..idError = false
           ..dirty = true;
-        if (wasError || !wasDirty) {
-          await _applyEditor(l10n, editor, withPages: false);
-        }
+        await _applyEditor(l10n, editor, withPages: false);
       case 'description'
           when value is String && !editor.readOnly && !editor.busy:
-        final wasDirty = editor.dirty;
         editor
           ..description = value
           ..dirty = true;
-        if (!wasDirty) await _applyEditor(l10n, editor, withPages: false);
+        await _applyEditor(l10n, editor, withPages: false);
       case 'content' when value is String && !editor.readOnly && !editor.busy:
         if (value == editor.content) return true;
         editor
@@ -553,7 +552,8 @@ class WorkspaceSkillSettingsPages extends SettingsPageModule {
       case 'clone':
         await _clone(l10n, editor);
       case 'active':
-        await _toggleActive(l10n, editor);
+        // Not awaited: Settings hands over the next press once this is done.
+        unawaited(_toggleActive(l10n, editor));
       case 'delete':
         await _delete(l10n, editor);
     }
@@ -835,6 +835,10 @@ class WorkspaceSkillSettingsPages extends SettingsPageModule {
   ) async {
     final summary = editor.summary;
     if (summary == null || editor.readOnly) return;
+    Future<void> draw() => _applyEditor(l10n, editor, withPages: false);
+    final mine = _current(editor);
+    final again = editor.active.pressedAgain(_notifier, summary.id, mine, draw);
+    if (again || editor.busy) return;
     // Switched at once, it would stay switched if the changes were then
     // discarded: they are saved or discarded first.
     if (editor.dirty) {
@@ -842,33 +846,19 @@ class WorkspaceSkillSettingsPages extends SettingsPageModule {
       await _applyEditor(l10n, editor, withPages: false);
       return;
     }
-    WorkspaceSkillSummary? toggled;
+    editor.active.begin(!summary.isActive);
     final ok = await _operate(
       l10n,
       editor,
-      () async => toggled = await _notifier.toggle(summary.id),
+      () => editor.active.ask(
+        _notifier,
+        summary.id,
+        // The toggle answers less than the whole skill (no write access):
+        // only whether it is on is taken from it, and what was typed stays.
+        (toggled) => editor.summary = summary.turned(toggled.isActive),
+      ),
     );
     if (!ok) return;
-    final next = toggled;
-    if (next != null) {
-      // The toggle answers less than the whole skill (no write access):
-      // only whether it is on is taken from it, and what was typed stays.
-      editor.summary = WorkspaceSkillSummary(
-        id: summary.id,
-        name: summary.name,
-        userId: summary.userId,
-        description: summary.description,
-        content: summary.content,
-        files: summary.files,
-        meta: summary.meta,
-        isActive: next.isActive,
-        accessGrants: summary.accessGrants,
-        writeAccess: summary.writeAccess,
-        owner: summary.owner,
-        createdAt: summary.createdAt,
-        updatedAt: summary.updatedAt,
-      );
-    }
     _say(editor, l10n.workspaceSkillSaved, error: false);
     await _applyEditor(l10n, editor, withPages: false);
   }
@@ -879,11 +869,23 @@ class WorkspaceSkillSettingsPages extends SettingsPageModule {
   ) async {
     final summary = editor.summary;
     if (summary == null || editor.readOnly) return;
-    final ok = await _operate(l10n, editor, () => _notifier.delete(summary.id));
-    if (!ok) return;
+    if (editor.busy) return;
+    if (!_current(editor)) {
+      return _sessionEnded(l10n, editor, notSaved: true);
+    }
+    final session = editor.session!;
+    final deletion = _notifier.delete(summary.id);
     _editors.remove(editor.key);
     _access.forget(editor.key);
-    await _surface.closeDetail('$workspaceSkillPagePrefix${editor.key}');
+    await closeDeletedItem(
+      _surface,
+      l10n,
+      pageId: '$workspaceSkillPagePrefix${editor.key}',
+      name: summary.name,
+      id: summary.id,
+      deletion: deletion,
+      stillIn: () => session.isCurrent(_ref),
+    );
   }
 
   /// Fills a new skill from a Markdown file picked over Settings.

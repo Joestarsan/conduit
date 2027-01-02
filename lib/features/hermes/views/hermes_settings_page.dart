@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import 'package:conduit_core/providers/backend_mode_providers.dart';
+import 'package:conduit_core/providers/demo_mode.dart';
 import 'package:conduit_core/utils/debug_logger.dart';
 
 import '../../../shared/services/navigation_service.dart';
@@ -199,6 +200,7 @@ class _HermesSettingsPageState extends ConsumerState<HermesSettingsPage> {
         tailscaleAlwaysNotConnected: l10n.tailscaleAlwaysNotConnected,
         tailscaleAlwaysNotInBuild: l10n.tailscaleAlwaysNotInBuild,
         tailscaleAlwaysNoRoute: l10n.tailscaleAlwaysNoRoute,
+        tailscaleNotAllowed: l10n.tailscaleNotAllowed,
         savedServersUnread: l10n.savedServersUnread,
         persistenceFailed: l10n.directConnectionSaveFailed,
         activationFailed: l10n.hermesOnboardingFailed,
@@ -319,9 +321,13 @@ class _HermesSettingsPageState extends ConsumerState<HermesSettingsPage> {
     final id = _controller.connectionId;
     if (id == null || _switching) return false;
     setState(() => _switching = true);
-    await Future.wait(_tokenWork.toList());
-    if (!mounted) return false;
-    final switched = await switchHermesConnection(context, ref, id);
+    final switched = await ref
+        .read(hermesConnectionPressedProvider.notifier)
+        .during(id, (press) async {
+          await Future.wait(_tokenWork.toList());
+          if (!mounted) return false;
+          return switchHermesConnectionFor(context, ref.read, press);
+        });
     if (mounted) {
       setState(() {
         _switching = false;
@@ -401,6 +407,12 @@ class _HermesSettingsPageState extends ConsumerState<HermesSettingsPage> {
       await container
           .read(primaryAccountSwitcherProvider)
           .chooseBackend(PreferredBackend.hermes, from: PreferredBackend.unset);
+      // It answered the test, so a sign-in it needs is there.
+      await endDemoForHermes(
+        container,
+        joins: true,
+        hasSession: (_) => true,
+      );
     } catch (error) {
       DebugLogger.warning(
         'connection-enable-failed',

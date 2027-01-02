@@ -4,7 +4,7 @@
 library;
 
 import 'package:conduit_markdown/conduit_markdown.dart'
-    show AnswerPartKind, ConduitMarkdownPreprocessor;
+    show AnswerPartKind, ConduitMarkdownPreprocessor, withoutPluginDrawings;
 
 import '../../../models/chat_comparison.dart';
 import '../../../models/chat_message.dart';
@@ -29,12 +29,15 @@ bool chatMessagesEditable({required bool terminalAgentChat}) =>
 
 /// Whether an answer by [answerModel] can be regenerated: not in a coding
 /// agent's chat, nor an answer a coding agent wrote, nor one whose [error]
-/// leaves open whether its turn did the work.
+/// leaves open whether its turn did the work, nor one to a question that can't
+/// be sent again ([answerGoesAgain]).
 bool assistantAllowsRegenerate({
   required bool terminalAgentChat,
   required String? answerModel,
   required ChatMessageError? error,
+  required bool goesAgain,
 }) =>
+    goesAgain &&
     !terminalAgentChat &&
     !isTerminalAgentModelId(answerModel) &&
     !(error?.turnMayHaveRun ?? false);
@@ -53,11 +56,12 @@ String joinGroupedResponseText(Iterable<String?> rowTexts) {
 /// What Copy and Share give for a message drawn as [rowTexts]: one row's
 /// text as it is, or a grouped response's rows joined as
 /// [joinGroupedResponseText] joins them, then cleaned for the clipboard (no
-/// reasoning or tool calls, entities decoded). A [question] is stored as
-/// typed, never escaped for display, so it is not cleaned.
+/// reasoning, tool calls or source of a plugin's drawing, entities decoded). A
+/// [question] is stored as typed, never escaped for display, so it is not
+/// cleaned.
 String messageCopyText(List<String?> rowTexts, {bool question = false}) {
   final text = _joinedRows(rowTexts);
-  return question ? text : _copied(text);
+  return question ? text : _copied(withoutPluginDrawings(text));
 }
 
 /// Words lose the escapes they are stored with. Code is stored as it was

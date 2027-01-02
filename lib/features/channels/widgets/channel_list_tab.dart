@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:conduit/core/services/haptic_service.dart';
@@ -11,6 +13,7 @@ import 'package:conduit_core/providers/app_providers.dart';
 import 'package:conduit_core/utils/debug_logger.dart';
 import 'package:conduit_core/utils/read_settled.dart';
 
+import '../utils/channel_parting.dart';
 import '../utils/channel_presentation.dart';
 import '../../../shared/theme/theme_extensions.dart';
 import '../../../shared/utils/conversation_context_menu.dart';
@@ -34,6 +37,7 @@ import 'package:conduit_core/features/channels/providers/channel_providers.dart'
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 
 import '../utils/channel_request_owner.dart';
+import '../utils/refused_channel_edit.dart';
 import 'channel_form_dialog.dart';
 
 /// Sidebar tab that lists all channels with search and create support.
@@ -118,6 +122,7 @@ class _ChannelListTabState extends ConsumerState<ChannelListTab>
             ? Icons.notifications_none_rounded
             : Icons.check_rounded,
         label: l10n.channelNotifyAllMessages,
+        checked: !muted,
         onSelected: () async => _setChannelMuted(channel, false),
       ),
       ConduitContextMenuAction(
@@ -129,6 +134,7 @@ class _ChannelListTabState extends ConsumerState<ChannelListTab>
             ? Icons.check_rounded
             : Icons.notifications_off_outlined,
         label: l10n.channelNotifyMentionsOnly,
+        checked: muted,
         onSelected: () async => _setChannelMuted(channel, true),
       ),
     ];
@@ -197,7 +203,13 @@ class _ChannelListTabState extends ConsumerState<ChannelListTab>
           )) {
         return;
       }
-      _showChannelActionError(l10n.errorMessage);
+      _showChannelActionError(
+        l10n.namedActionFailed(
+          muted
+              ? l10n.channelNotifyMentionsOnly
+              : l10n.channelNotifyAllMessages,
+        ),
+      );
     }
   }
 
@@ -220,42 +232,17 @@ class _ChannelListTabState extends ConsumerState<ChannelListTab>
         )) {
       return;
     }
-    try {
-      await api.updateMemberActiveStatus(channel.id, isActive: false);
-      if (!mounted ||
-          !isChannelRequestOwnerCurrent(
-            ref: ref,
-            api: api,
-            authSessionEpoch: authSessionEpoch,
-          )) {
-        return;
-      }
-      ref.read(channelsListProvider.notifier).removeChannel(channel.id);
-      if (_activeChannelId == channel.id) {
-        ref.read(activeChannelProvider.notifier).clear();
-        NavigationService.router.go(Routes.chat);
-      }
-    } catch (error, stackTrace) {
-      DebugLogger.error(
-        'leave-channel-failed',
-        scope: 'channels/list-tab',
-        error: error,
-        stackTrace: stackTrace,
-      );
-      if (!mounted ||
-          !isChannelRequestOwnerCurrent(
-            ref: ref,
-            api: api,
-            authSessionEpoch: authSessionEpoch,
-          )) {
-        return;
-      }
-      _showChannelActionError(l10n.errorMessage);
-    }
+    final open = _activeChannelId == channel.id;
+    await partWithChannel(
+      context,
+      channel,
+      close: () {
+        if (open) NavigationService.router.go(Routes.chat);
+      },
+    );
   }
 
   Future<void> _editChannel(Channel channel) async {
-    final l10n = AppLocalizations.of(context)!;
     final api = ref.read(apiServiceProvider);
     if (api == null) return;
     final authSessionEpoch = ref.read(openWebUiAuthSessionEpochProvider);
@@ -270,24 +257,14 @@ class _ChannelListTabState extends ConsumerState<ChannelListTab>
       return;
     }
     try {
-      final json = await editChannel(
-        api,
-        channel.id,
-        shown: channel,
-        name: result.name,
-        description: result.description,
-        isPrivate: result.isPrivate,
-      );
-      final updated = Channel.fromJson(json);
-      if (!mounted ||
-          !isChannelRequestOwnerCurrent(
-            ref: ref,
-            api: api,
-            authSessionEpoch: authSessionEpoch,
-          )) {
-        return;
-      }
-      ref.read(channelsListProvider.notifier).applyEditResponse(updated);
+      await ref
+          .read(channelsListProvider.notifier)
+          .edit(
+            channel,
+            name: result.name,
+            description: result.description,
+            isPrivate: result.isPrivate,
+          );
     } catch (error, stackTrace) {
       DebugLogger.error(
         'edit-channel-failed',
@@ -303,18 +280,29 @@ class _ChannelListTabState extends ConsumerState<ChannelListTab>
           )) {
         return;
       }
-      _showChannelActionError(l10n.errorMessage);
+      if (!_isSeen) return;
+      RefusedChannelEdit(
+        context,
+        channel,
+        includePrivacyToggle: true,
+      ).say(context, error);
     }
   }
 
-  /// Says [message] while the list is on screen: another page, sidebar tab
-  /// or a closed sidebar keeps it mounted out of sight.
+  /// Whether the list is on screen: another page, sidebar tab or a closed sidebar
+  /// keeps it mounted out of sight.
+  bool get _isSeen =>
+      mounted &&
+      NavigationService.isShowing(context) &&
+      DrawerChromeCompositionScope.isOpenAround(context);
+
   void _showChannelActionError(String message) {
-    if (!NavigationService.isShowing(context) ||
-        !DrawerChromeCompositionScope.isOpenAround(context)) {
-      return;
-    }
-    AdaptiveSnackBar.show(context, message: message);
+    if (!_isSeen) return;
+    AdaptiveSnackBar.show(
+      context,
+      message: message,
+      type: AdaptiveSnackBarType.error,
+    );
   }
 
   Future<void> _retry() async {

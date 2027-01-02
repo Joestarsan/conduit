@@ -1,16 +1,19 @@
 import 'dart:async';
 
+import 'package:checks/checks.dart';
 import 'package:conduit_core/features/terminal/controllers/computer_viewer.dart';
 import 'package:conduit_core/features/terminal/controllers/terminal_controller_gateways.dart';
 import 'package:conduit_core/features/terminal/models/computer_models.dart';
 import 'package:conduit_core/features/terminal/services/computer_service.dart';
 import 'package:conduit_core/features/terminal/models/terminal_models.dart';
+import 'package:conduit_core/features/terminal/providers/chat_terminals.dart';
 import 'package:conduit_core/features/terminal/providers/computer_providers.dart';
 import 'package:conduit_core/features/terminal/providers/terminal_providers.dart';
 import 'package:conduit_core/features/terminal/services/terminal_service.dart';
 import 'package:conduit_core/features/tools/providers/tools_providers.dart';
 import 'package:conduit_core/models/model.dart';
 import 'package:conduit_core/providers/app_providers.dart';
+import 'package:dio/dio.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:riverpod/riverpod.dart';
 import 'package:test/test.dart';
@@ -26,7 +29,17 @@ final class _Model extends SelectedModel {
   void choose(String id) => state = Model(id: id, name: id);
 }
 
+TerminalServerInfo _server({String? key, String name = ''}) => TerminalServerInfo(
+  kind: TerminalServerKind.direct,
+  selectionId: 'terminal',
+  baseUrl: Uri.parse('https://terminal.example'),
+  apiKey: key,
+  name: name,
+);
+
 void main() {
+  setUpAll(() => registerFallbackValue(_server()));
+
   test(
     'the chat header entry disappears while its connection scope refreshes',
     () async {
@@ -57,6 +70,124 @@ void main() {
     },
   );
 
+  for (final (found, offers, chat, :shown, :stays) in [
+    (_server(), true, 'saved-chat', shown: [true], stays: true),
+    (_server(), false, 'saved-chat', shown: [true, false], stays: true),
+    (_server(name: 'Workbench'), true, 'saved-chat', shown: [true], stays: true),
+    (_server(key: 'new-key'), true, 'saved-chat', shown: [true, false, true], stays: false),
+    (_server(), true, 'another-chat', shown: [true, false, true], stays: false),
+    (null, true, 'saved-chat', shown: [true, false], stays: false),
+  ]) {
+    test(
+      'the connection comes back: '
+      '${found == null
+          ? 'the machine is gone'
+          : !stays
+          ? 'its key is another'
+          : found.name.isEmpty
+          ? 'the same machine'
+          : 'the same machine, renamed'}'
+      ', ${offers ? 'with' : 'without'} a screen, in $chat',
+      () async {
+        final terminal = _Terminal();
+        var list = Future.value([_server()]);
+        var screen = true;
+        var scope = 'saved-chat';
+        when(terminal.getAvailableServers).thenAnswer((_) => list);
+        when(
+          () => terminal.requestComputer(any(), 'api/config', sessionScopeId: any(named: 'sessionScopeId')),
+        ).thenAnswer(
+          (_) async => Response(
+            requestOptions: RequestOptions(),
+            data: {
+              'features': {'desktop': screen},
+            },
+          ),
+        );
+        final container = ProviderContainer.test(
+          overrides: [
+            computerEnabledProvider.overrideWithValue(true),
+            terminalSessionScopeIdProvider.overrideWith((_) => scope),
+            terminalServiceProvider.overrideWithValue(terminal),
+          ],
+        );
+        container.read(selectedTerminalIdProvider.notifier).set('terminal');
+        final button = <bool>[];
+        container.listen(computerAvailableProvider, (_, next) => button.add(next));
+        await pumpEventQueue();
+        check(button).deepEquals([true]);
+        final service = container.read(computerServiceProvider).value;
+
+        final again = Completer<List<TerminalServerInfo>>();
+        list = again.future;
+        screen = offers;
+        scope = chat;
+        container.invalidate(terminalSessionScopeIdProvider);
+        container.read(terminalsChangedProvider.notifier).changed();
+        await pumpEventQueue();
+        again.complete([?found]);
+        await pumpEventQueue();
+        check(button).deepEquals(shown);
+        check(identical(container.read(computerServiceProvider).value, service))
+            .equals(stays);
+      },
+    );
+  }
+
+  for (final looksAway in [false, true]) {
+    test('the Computer is back once the terminals, which could not be read, '
+        'name the same machine again'
+        '${looksAway ? ', also where nobody looked meanwhile' : ''}', () async {
+      final terminal = _Terminal();
+      var list = Future.value([_server()]);
+      when(terminal.getAvailableServers).thenAnswer((_) => list);
+      when(
+        () => terminal.requestComputer(
+          any(),
+          'api/config',
+          sessionScopeId: any(named: 'sessionScopeId'),
+        ),
+      ).thenAnswer(
+        (_) async => Response(
+          requestOptions: RequestOptions(),
+          data: {
+            'features': {'desktop': true},
+          },
+        ),
+      );
+      final container = ProviderContainer.test(
+        retry: (_, _) => null,
+        overrides: [
+          computerEnabledProvider.overrideWithValue(true),
+          terminalSessionScopeIdProvider.overrideWithValue('saved-chat'),
+          terminalServiceProvider.overrideWithValue(terminal),
+        ],
+      );
+      container.read(selectedTerminalIdProvider.notifier).set('terminal');
+      container.listen(terminalSelectedServerProvider, (_, _) {});
+      final button = container.listen(computerAvailableProvider, (_, _) {});
+      Future<void> read(Future<List<TerminalServerInfo>> answer) async {
+        list = answer..ignore();
+        container.read(terminalsChangedProvider.notifier).changed();
+        await pumpEventQueue();
+      }
+
+      await pumpEventQueue();
+      check(button.read()).isTrue();
+      if (looksAway) button.pause();
+      for (var times = 0; times < 2; times++) {
+        await read(Future.error(StateError('unreachable')));
+        check(container.read(terminalSelectedServerProvider).hasError).isTrue();
+        if (!looksAway) check(button.read()).isFalse();
+      }
+      await read(Future.value([_server()]));
+      if (looksAway) button.resume();
+      await pumpEventQueue();
+      check(button.read()).isTrue();
+      check(container.read(computerServiceProvider).value).isNotNull();
+    });
+  }
+
   test('disabled Computer never discovers a terminal', () async {
     var probes = 0;
     final container = ProviderContainer.test(
@@ -73,9 +204,13 @@ void main() {
   });
 
   for (final scenario in [
-    (scope: 'sidebar-terminal', selected: 'terminal', probes: 0),
-    (scope: 'saved-chat', selected: null, probes: 0),
-    (scope: 'saved-chat', selected: 'terminal', probes: 1),
+    (scope: 'sidebar-terminal', selected: 'terminal', moved: false, probes: 0),
+    (scope: 'saved-chat', selected: null, moved: false, probes: 0),
+    (scope: 'saved-chat', selected: 'terminal', moved: false, probes: 1),
+    (scope: 'saved-chat', selected: 'terminal', moved: true, probes: 1),
+    // The account's own, where the server takes none of those.
+    (scope: 'saved-chat', selected: 'http://a.test', moved: false, probes: 1),
+    (scope: 'saved-chat', selected: 'http://a.test', moved: true, probes: 0),
   ]) {
     test(
       'Computer discovery requires a saved chat and selected terminal: $scenario',
@@ -85,6 +220,7 @@ void main() {
           overrides: [
             computerEnabledProvider.overrideWithValue(true),
             terminalSessionScopeIdProvider.overrideWithValue(scenario.scope),
+            ownConnectionsRemovedProvider.overrideWithValue(scenario.moved),
             terminalServiceProvider.overrideWithValue(_Terminal()),
             terminalSelectedServerProvider.overrideWith((ref) async {
               probes++;

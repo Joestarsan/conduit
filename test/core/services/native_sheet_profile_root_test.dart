@@ -153,6 +153,26 @@ void main() {
       expect(sections[5].footer, _l10n.supportConduitFooter);
     });
 
+    test('the demo has Accounts and a Sign out of its own, whatever account '
+        'there is beside it', () {
+      for (final account in [null, _account]) {
+        final sections = _root(
+          account: account,
+          visibility: const NativeProfileRootVisibility(inDemo: true),
+          otherAccountCount: 2,
+          messagesWait: true,
+        );
+        final leave = sections.last.items.single;
+        expect(leave.actionId, nativeDemoLeaveActionId);
+        expect(leave.title, _l10n.signOut);
+        expect(leave.dismissOnSelect, isTrue);
+        final ids = _ids(sections).expand((ids) => ids);
+        expect(ids, contains(nativeAccountsDetailId));
+        expect(ids, isNot(contains(nativeSignOutActionId)));
+        expect(ids, isNot(contains(nativeAccountSignOutActionId)));
+      }
+    });
+
     test('every row symbol is an outline', () {
       final sections = _root(visibility: _everything);
 
@@ -830,7 +850,7 @@ void main() {
           version: '2.0.0',
           title: 'New',
           intro: 'Hello.',
-          bullets: const ['Faster', 'Hermes'],
+          bullets: const ['Faster', 'Hermes: an answer goes on.'],
           bulletIcons: const ['direct', 'hermes'],
         ),
       ],
@@ -843,6 +863,9 @@ void main() {
     expect(release.items.first.kind, NativeSheetItemKind.readOnlyText);
     expect(release.items.first.value, 'Hello.');
     expect(release.items[1].title, 'Faster');
+    expect(release.items[1].subtitle, isNull);
+    expect(release.items[2].title, 'Hermes');
+    expect(release.items[2].subtitle, 'An answer goes on.');
     expect(release.items[1].sfSymbol, 'bolt');
     expect(release.items[2].iconAsset, 'assets/icons/hermes_agent.png');
     expect(page.sections.last.items.map((item) => item.url), [

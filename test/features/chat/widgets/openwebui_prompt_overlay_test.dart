@@ -15,6 +15,7 @@ import 'package:conduit/l10n/conduit_localizations.dart';
 import 'package:conduit/shared/theme/app_theme.dart';
 import 'package:conduit/shared/theme/tweakcn_themes.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -225,6 +226,30 @@ void main() {
       expect(sent, isEmpty);
     });
 
+    testWidgets('a low card at the largest text scrolls to each of its buttons', (
+      tester,
+    ) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 3.1;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await _pump(
+        tester,
+        Align(
+          alignment: Alignment.bottomCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 120),
+            child: OpenWebUiPromptOverlay(prompt: _berthForm, onElicit: (_) {}),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final button in ['Cancel', 'Decline', 'Submit']) {
+        await tester.ensureVisible(find.text(button));
+        await tester.pump();
+        expect(find.text(button).hitTestable(), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('a form it can\'t show offers only Decline and Cancel', (
       tester,
     ) async {
@@ -361,24 +386,58 @@ void main() {
     );
   });
 
-  testWidgets('announces the current question and fraction', (tester) async {
+  testWidgets('a decision folds at once, and where nobody knows whether it '
+      'arrived only the same goes out again', (tester) async {
+    final decided = <bool>[];
+    var answer = Completer<void>();
     await _pump(
       tester,
       OpenWebUiPromptOverlay(
-        prompt: _askPrompt,
-        onAnswer: (_) {},
-        onDecision: (_) {},
+        prompt: const OpenWebUiComposerPrompt(
+          identity: 'tool:1',
+          kind: OpenWebUiComposerPromptKind.toolApproval,
+          title: 'filesystem',
+          message: 'rm -r shed/old',
+        ),
+        onDecision: (approved) {
+          decided.add(approved);
+          return answer.future;
+        },
       ),
     );
+    await tester.tap(find.text('Approve'));
+    await tester.pump();
+    expect(find.text('Sending your answer…'), findsOneWidget);
+    expect(find.text('Deny'), findsNothing);
 
-    final overlay = tester.getSemantics(
-      find.byKey(const ValueKey('openwebui-prompt-overlay')),
+    answer.completeError(
+      DioException(
+        requestOptions: RequestOptions(path: '/resolve'),
+        type: DioExceptionType.receiveTimeout,
+      ),
     );
-    expect(overlay.label, contains('Scope'));
-    expect(overlay.label, isNot(contains('Approval required')));
-    final progressLabel = tester.getSemantics(find.text('1/2')).label;
-    expect(progressLabel, contains('1/2'));
-    expect(progressLabel, isNot(contains('1 of 2')));
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('may or may not'), findsOneWidget);
+    expect(find.text('Deny'), findsNothing);
+    answer = Completer<void>();
+    await tester.tap(find.text('Send Again'));
+    await tester.pump();
+    expect(find.text('Sending your answer…'), findsOneWidget);
+    expect(decided, [true, true]);
+
+    // It never went out: nothing more is known of the first.
+    answer.completeError(
+      DioException(
+        requestOptions: RequestOptions(path: '/resolve'),
+        type: DioExceptionType.connectionTimeout,
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('may or may not'), findsOneWidget);
+    expect(find.text("Couldn't send your answer. Try again."), findsOneWidget);
+    expect(find.text('Deny'), findsNothing);
   });
 
   testWidgets('attached overlay renders above the composer shell', (

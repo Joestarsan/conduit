@@ -2,10 +2,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/services/native_sheet_bridge.dart';
+import '../../core/services/native_sheet_page.dart';
 import '../../core/utils/native_sheet_utils.dart';
 import '../../l10n/app_localizations.dart';
 import '../../shared/services/navigation_service.dart';
 import '../../shared/utils/headers_not_sent.dart';
+import '../../shared/utils/ui_utils.dart';
 import '../../shared/widgets/platform_ui/platform_ui.dart'
     show AdaptiveAlertDialog, AlertAction, AlertActionStyle;
 
@@ -186,6 +188,17 @@ class SettingsSurface {
           detailSheets: detailSheets,
           whole: whole,
         );
+    final sheet = NativeSheetBridge.instance.settingsSheet;
+    final handed = [
+      ...detailSheets,
+      ..._notHanded(sheet, [
+        for (final item in [
+          ...items,
+          for (final section in sections) ...section.items,
+        ]) ...[item.id, for (final action in item.rowActions) ?action.detailId],
+        ?whole?.trailingActionDetailId,
+      ], besides: detailSheets),
+    ];
     final native = await NativeSheetBridge.instance.applyDetailPatch(
       detailId: detailId,
       items: items,
@@ -193,10 +206,39 @@ class SettingsSurface {
       title: title,
       subtitle: subtitle,
       clearSubtitle: clearSubtitle,
-      detailSheets: detailSheets,
+      detailSheets: handed,
       whole: whole,
     );
+    if (native && identical(sheet, _sheet)) {
+      _handed.addAll(handed.map((page) => page.id));
+    }
     return native || flutter;
+  }
+
+  /// The sheet that is up, and the pages it has taken from here.
+  Object? _sheet;
+  final _handed = <String>{};
+
+  /// The pages among [leadsTo] that [sheet] has to be handed [besides] others: those
+  /// known from before it opened, as the app's own Settings drew them. A module takes
+  /// a known page as drawn and hands no stand-in for it, and a row that leads to a
+  /// page the sheet was never handed does nothing.
+  List<NativeSheetDetailConfig> _notHanded(
+    Object? sheet,
+    List<String> leadsTo, {
+    required List<NativeSheetDetailConfig> besides,
+  }) {
+    if (sheet == null) return const [];
+    if (!identical(sheet, _sheet)) {
+      _sheet = sheet;
+      _handed.clear();
+    }
+    final known = _ref.read(settingsPagesProvider);
+    final given = {..._handed, for (final page in besides) page.id};
+    return [
+      for (final id in leadsTo)
+        if (given.add(id)) ?known[id],
+    ];
   }
 
   /// Closes page [detailId] wherever it is open, back to the page that
@@ -205,6 +247,10 @@ class SettingsSurface {
     _ref.read(settingsPagesProvider.notifier).requestClose(detailId);
     await NativeSheetBridge.instance.closeDetail(detailId);
   }
+
+  /// Opens page [detailId], drawn before, over the page the sheet shows, as a row
+  /// that leads there would. Returns whether the sheet was open to do it.
+  Future<bool> openDetail(String detailId) => openNativeSheetPage(detailId);
 
   /// Asks before a connection's credentials go unencrypted to its server.
   Future<bool> confirmPlainHttp(AppLocalizations l10n) async =>
@@ -287,6 +333,39 @@ class SettingsSurface {
       ],
     );
     return chosen;
+  }
+
+  /// Says [message] where Settings is: over the native sheet while it is up,
+  /// where a notice of the app's own would lie behind it, else as that notice.
+  /// With [foreignWords], a server's, which can be any length, follow its first
+  /// line.
+  /// [whileMeant] marks one not to be missed, as with [AdaptiveSnackBar.show]; where it
+  /// says no by now, nothing is said.
+  Future<void> say(
+    AppLocalizations l10n,
+    String message, {
+    bool isError = false,
+    bool foreignWords = false,
+    bool Function()? whileMeant,
+  }) async {
+    // Whoever says it may have waited since it asked.
+    if (!(whileMeant?.call() ?? true)) return;
+    if (NativeSheetBridge.instance.settingsSheetOpen) {
+      await ask(
+        title: message,
+        actions: [NativeSheetAlertAction('ok', l10n.ok)],
+      );
+      return;
+    }
+    final context = NavigationService.context;
+    if (context == null || !context.mounted) return;
+    UiUtils.showMessage(
+      context,
+      message,
+      isError: isError,
+      foreignWords: foreignWords,
+      whileMeant: whileMeant,
+    );
   }
 
   /// Sends page [detail] as a whole -- its bar actions and discard question

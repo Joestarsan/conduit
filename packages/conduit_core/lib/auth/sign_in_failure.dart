@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:conduit_core/network/network_address.dart';
 import 'package:dio/dio.dart';
 
 import 'package:conduit_core/auth/openwebui_web_sign_in.dart'
@@ -12,6 +13,7 @@ import 'package:conduit_core/services/chat_completion_transport.dart'
         kSavedServersUnreadMessage,
         kTailscaleNotConnectedMessage,
         kTailscaleNoRouteMessage,
+        kTailscaleNotAllowedMessage,
         kTailscaleNotInBuildMessage,
         tailscaleAlwaysRefusalMessage;
 import 'package:conduit_core/services/connectivity_service.dart'
@@ -85,6 +87,10 @@ enum SignInFailure {
   /// to its address.
   tailscaleAlwaysNoRoute,
 
+  /// The server's device turned this one away on the tailnet: nothing of it
+  /// reached the server.
+  tailscaleNotAllowed,
+
   /// Not sent: a list of saved servers could not be read, so this may be a
   /// server set to Always use Tailscale (#1864).
   savedServersUnread,
@@ -111,6 +117,9 @@ const String signInTimedOutMessage = 'Sign-in request timed out';
 
 /// The message the manager gives an Open WebUI session the server ended.
 const String openWebUiSessionEndedMessage = 'openWebUiSessionEnded';
+
+/// The message the manager gives a session that can't go on.
+const String sessionExpiredMessage = 'Session expired - please sign in again';
 
 /// The message the manager gives a sign-in Open WebUI refused because it
 /// lets no app keep a session.
@@ -161,7 +170,8 @@ SignInFailure classifySignInFailure(String error) {
   if (error.contains('browserSignInSessionExpired')) {
     return SignInFailure.browserSignInSessionExpired;
   }
-  if (error.contains(openWebUiSessionEndedMessage)) {
+  if (error.contains(openWebUiSessionEndedMessage) ||
+      error.contains(sessionExpiredMessage)) {
     return SignInFailure.openWebUiSessionEnded;
   }
   if (error.contains(openWebUiAppSessionsDisabledMessage)) {
@@ -200,6 +210,9 @@ SignInFailure classifySignInFailure(String error) {
   if (error.contains(kTailscaleNoRouteMessage)) {
     return SignInFailure.tailscaleAlwaysNoRoute;
   }
+  if (error.contains(kTailscaleNotAllowedMessage)) {
+    return SignInFailure.tailscaleNotAllowed;
+  }
   if (error.contains(kSavedServersUnreadMessage)) {
     return SignInFailure.savedServersUnread;
   }
@@ -213,6 +226,7 @@ SignInFailure classifySignInFailure(String error) {
     return SignInFailure.timedOut;
   }
   if (lower.contains('socketexception') ||
+      lower.contains('[connection error]') ||
       error.contains(signInUnreachableMessage)) {
     return SignInFailure.unreachable;
   }
@@ -433,7 +447,8 @@ bool sentToProxySignIn(Object error) {
   if (!const {302, 303, 307}.contains(response.statusCode)) return false;
   final to = options.uri.resolve(response.headers.value('location')!);
   return (to.isScheme('https') || server.isScheme('http')) &&
-      (to.host == server.host || _namesInItsRest(to, server.host));
+      (sameNetworkHost(to.host, server.host) ||
+          _namesInItsRest(to, networkHost(server.host)));
 }
 
 /// Whether [host] stands in [address] past its own host, however often it was

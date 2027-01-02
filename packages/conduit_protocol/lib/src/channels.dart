@@ -113,7 +113,8 @@ abstract class ChannelMessageDto with _$ChannelMessageDto {
     int? editedAtMs,
     @Default(<ChannelReaction>[]) List<ChannelReaction> reactions,
 
-    /// Whether the signed-in user wrote it, and so may edit or delete it.
+    /// Whether the signed-in user wrote it. Whether they may edit or delete it is
+    /// [ChannelDetails.changesOwn].
     @Default(false) bool mine,
 
     /// Who is speaking, for grouping a run of messages under one name: a
@@ -169,10 +170,47 @@ abstract class ChannelMessages with _$ChannelMessages {
     /// A thread's newest page: the message it hangs off, which can be older
     /// than the channel's page. Null when it could not be read.
     ChannelMessageDto? parent,
+
+    /// With the newest page: what was written here and wasn't sent, in the
+    /// order written. Nothing of it goes out by itself. `channels.post` with the
+    /// same words, files and place sends one once more, and asks the server for
+    /// it first; `channels.dropUnsent` lets go of it. One the server turns out to
+    /// have is told as removed.
+    @Default(<ChannelUnsentDto>[]) List<ChannelUnsentDto> unsent,
   }) = _ChannelMessages;
 
   factory ChannelMessages.fromJson(Map<String, dynamic> json) =>
       _$ChannelMessagesFromJson(json);
+}
+
+/// A message that wasn't sent, kept on the device until it is or is let go of.
+@freezed
+abstract class ChannelUnsentDto with _$ChannelUnsentDto {
+  const factory ChannelUnsentDto({
+    /// As it is shown. Its id is this device's.
+    required ChannelMessageDto message,
+
+    /// The server's time of the newest message there was as it was written: it
+    /// stands behind that. 0 where there was none, and null where none was known.
+    int? afterMs,
+  }) = _ChannelUnsentDto;
+
+  factory ChannelUnsentDto.fromJson(Map<String, dynamic> json) =>
+      _$ChannelUnsentDtoFromJson(json);
+}
+
+/// Reply to `channels.restoreUnsent`.
+@freezed
+abstract class ChannelUnsentRestored with _$ChannelUnsentRestored {
+  const factory ChannelUnsentRestored({
+    /// The message, there again as it was. None when there was nothing to undo any more:
+    /// another was let go of since, its channel was left, the account changed, or the
+    /// server has it after all.
+    ChannelUnsentDto? unsent,
+  }) = _ChannelUnsentRestored;
+
+  factory ChannelUnsentRestored.fromJson(Map<String, dynamic> json) =>
+      _$ChannelUnsentRestoredFromJson(json);
 }
 
 /// Params for `channels.post`.
@@ -516,6 +554,9 @@ abstract class ChannelDetails with _$ChannelDetails {
 
     /// An admin: may delete anyone's message, not only their own.
     @Default(false) bool moderator,
+
+    /// May edit and delete their own messages (the core's `channelMessageActions`).
+    @Default(true) bool changesOwn,
   }) = _ChannelDetails;
 
   factory ChannelDetails.fromJson(Map<String, dynamic> json) =>
@@ -530,6 +571,33 @@ abstract class ChannelFocus with _$ChannelFocus {
 
   factory ChannelFocus.fromJson(Map<String, dynamic> json) =>
       _$ChannelFocusFromJson(json);
+}
+
+/// Params for `channels.answering`: the message that this window's next one in the
+/// channel answers, or none.
+@freezed
+abstract class ChannelAnswering with _$ChannelAnswering {
+  const factory ChannelAnswering({
+    required String channelId,
+    String? messageId,
+  }) = _ChannelAnswering;
+
+  factory ChannelAnswering.fromJson(Map<String, dynamic> json) =>
+      _$ChannelAnsweringFromJson(json);
+}
+
+/// Payload of `channels.answerGone`: whether message [messageId], which the next
+/// one in the channel was to answer, or one on its way, is [gone].
+@freezed
+abstract class ChannelAnswerChanged with _$ChannelAnswerChanged {
+  const factory ChannelAnswerChanged({
+    required String channelId,
+    required String messageId,
+    required bool gone,
+  }) = _ChannelAnswerChanged;
+
+  factory ChannelAnswerChanged.fromJson(Map<String, dynamic> json) =>
+      _$ChannelAnswerChangedFromJson(json);
 }
 
 /// Params for `channels.resolveLink`: a link as the message holds it.

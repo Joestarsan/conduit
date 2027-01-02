@@ -3,6 +3,7 @@
   "imageGeneration": false,
   "tools": [],
   "mcpTools": [],
+  "mcpRestsBeside": [],
   "filters": [],
   "filterDefaults": [],
   "codeInterpreter": false,
@@ -32,6 +33,7 @@
   "ownEffortControl": false,
   "chatInFolder": false,
   "folderTerminal": {
-    "name": "Kiln box"
+    "name": "Kiln box",
+    "ofAgent": false
   }
 }

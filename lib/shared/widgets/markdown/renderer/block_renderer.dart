@@ -1,4 +1,6 @@
 import 'package:conduit/l10n/app_localizations.dart';
+import 'package:conduit_markdown/conduit_markdown.dart'
+    show ConduitMarkdownPreprocessor;
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -63,7 +65,6 @@ class BlockRenderer {
     this.stateScopeId,
     this.nodePathPrefix,
     this.heavyBlockPolicy = MarkdownHeavyBlockPolicy.eager,
-    this.streamingFade,
     this.listDepth = 0,
   ]);
 
@@ -94,12 +95,6 @@ class BlockRenderer {
   /// Controls how expensive block previews should behave.
   final MarkdownHeavyBlockPolicy heavyBlockPolicy;
 
-  /// Optional streaming suffix fade source. When non-null, paragraph/text/flow
-  /// inline runs that can fall in the streaming tail are rendered via
-  /// [FadableRichText] so the trailing block fades per frame without rebuilding
-  /// the span tree or its recognizers.
-  final MarkdownStreamingFade? streamingFade;
-
   /// How many lists enclose the blocks this renderer draws. Nested lists use
   /// it to pick their bullet glyph.
   final int listDepth;
@@ -117,30 +112,15 @@ class BlockRenderer {
     stateScopeId,
     nodePath,
     heavyBlockPolicy,
-    streamingFade,
     listDepth ?? this.listDepth,
   );
 
   /// Builds a rich-text widget for an inline [nodes] run.
-  ///
-  /// When a [streamingFade] source is present the run is rendered through
-  /// [FadableRichText] (recording per-leaf ranges so the suffix can re-fade per
-  /// frame); otherwise it falls back to a plain [Text.rich] of the base tree.
   Widget _buildInlineRichText(
     List<CompiledMarkdownNode> nodes, {
     TextStyle? parentStyle,
   }) {
-    final fade = streamingFade;
-    if (fade == null) {
-      return MarkdownText(
-        inlineRenderer.render(nodes, parentStyle: parentStyle),
-      );
-    }
-    final rendered = inlineRenderer.renderWithRanges(
-      nodes,
-      parentStyle: parentStyle,
-    );
-    return FadableRichText(rendered: rendered, style: style, fade: fade);
+    return MarkdownText(inlineRenderer.render(nodes, parentStyle: parentStyle));
   }
 
   /// Renders a list of block [nodes] as a [Column].
@@ -697,11 +677,6 @@ class BlockRenderer {
     final codeElement = _extractCodeChild(element);
     final language = element.language;
     final rawCode = (codeElement ?? element).textContent;
-    // The code body is rendered outside the inline renderer, but it is still
-    // part of the document-wide textContent that the streaming-fade offset is
-    // measured against. Advance the offset so a streaming tail after this code
-    // block fades the correct character range.
-    inlineRenderer.advanceVisibleTextOffset(rawCode.length);
     // A fenced block's text ends with the newline before the closing fence;
     // drawing it would add an empty last line below the code.
     final code = rawCode.endsWith('\n')
@@ -1279,9 +1254,6 @@ class BlockRenderer {
     final remainingRows = rows
         .skip(_ExpandableMarkdownTable.previewRowCount)
         .toList(growable: false);
-    for (final row in remainingRows) {
-      inlineRenderer.advanceVisibleTextOffset(row.textContent.length);
-    }
 
     return Padding(
       padding: EdgeInsets.only(bottom: style.tableSpacing),
@@ -1475,7 +1447,10 @@ class BlockRenderer {
     final children = element.children;
     if (children.isEmpty) return null;
     final inner = _nested(nodePath);
-    return inner.renderBlocks(children);
+    return Padding(
+      padding: EdgeInsets.only(bottom: style.paragraphSpacing),
+      child: inner.renderBlocks(children),
+    );
   }
 
   // -- Details --
@@ -1492,9 +1467,8 @@ class BlockRenderer {
       return StreamingMarkdownWidget(
         content: data.bodyMarkdown,
         isStreaming: true,
-        // Nested pending details inherit the parent renderer's decision rather
-        // than silently re-enabling a per-update fade.
-        enableStreamingTextFade: streamingFade != null,
+        // The answer around it lets its words fade in.
+        enableStreamingTextFade: false,
         stateScopeId: nestedStateScopeId,
         onTapLink: onLinkTap,
         sources: inlineRenderer.sources,
@@ -1510,7 +1484,10 @@ class BlockRenderer {
       return const SizedBox.shrink();
     }
 
-    final document = compilePreparedMarkdownSync(preparedBody);
+    // Its entities are decoded, those in the tags of the sections in it, too.
+    final document = compilePreparedMarkdownSync(
+      ConduitMarkdownPreprocessor.withWholeOpeners(preparedBody),
+    );
     if (document.isEmpty) {
       return const SizedBox.shrink();
     }

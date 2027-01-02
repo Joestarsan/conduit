@@ -64,8 +64,15 @@ void main() {
     addTearDown(accounts.dispose);
     auth = AuthService(runtime.container);
     addTearDown(auth.dispose);
-    chats = ChatsService(runtime.container, events: events, pause: (_) async {})
-      ..turns = turns;
+    // The checks' short waits pass at once. The deadline of a sending never comes:
+    // what waits for that is not answered while the server holds it.
+    chats = ChatsService(
+      runtime.container,
+      events: events,
+      pause: (wait) async {
+        if (wait >= const Duration(seconds: 1)) await Completer<void>().future;
+      },
+    )..turns = turns;
     addTearDown(chats.dispose);
   });
 
@@ -246,6 +253,7 @@ void main() {
       'glaze-q',
       'parts-root',
     ]);
+    await chats.sent();
     expect(serverCurrentId(), 'reply');
   });
 
@@ -436,6 +444,103 @@ void main() {
     },
   );
 
+  test('a saved answer, a copy, a pair and another version are answered '
+      'before the server has them', () async {
+    await signIn();
+    await answeredChat();
+    String? copyId;
+    Future<ChatDetail?> edit(String text, {bool asCopy = false}) =>
+        chats.editAnswer(
+          EditAnswer(
+            chatId: chatId,
+            messageId: 'glaze-a',
+            text: text,
+            asCopy: asCopy,
+          ),
+        );
+    for (final (ask, said) in <(Future<ChatDetail?> Function(), String)>[
+      (() => edit('Two days.'), 'Two days.'),
+      (() => edit('Overnight.', asCopy: true), 'Overnight.'),
+      (
+        () => chats.setCurrent(
+          ChatCurrent(
+            chatId: chatId,
+            messageId: 'glaze-a',
+            alternativeTo: copyId,
+          ),
+        ),
+        'Two days.',
+      ),
+      (
+        () async => (await chats.addPair(
+          const AddMessagePair(
+            chatId: chatId,
+            text: 'And a thick coat?',
+            model: 'kiln-model',
+          ),
+        )).chat,
+        '',
+      ),
+    ]) {
+      final before = serverCurrentId();
+      final held = owui.chats.holdChatSaves = Completer<void>();
+      addTearDown(() {
+        if (!held.isCompleted) held.complete();
+      });
+
+      final shown = (await ask())!.messages.last;
+
+      expect(shown.content, said);
+      expect(serverCurrentId(), before);
+      if (said == 'Overnight.') copyId = shown.id;
+      held.complete();
+      await owui.chats.storedAs(
+        () =>
+            serverCurrentId() == shown.id &&
+            (serverMessages()[shown.id] as Map)['content'] == said,
+      );
+      await chats.sent();
+    }
+  });
+
+  test('a copy saved while the version chosen before is still checked stays '
+      'the one shown', () async {
+    await signIn();
+    await answeredChat();
+    Future<ChatMessageDto> copy(String text) async =>
+        (await chats.editAnswer(
+          EditAnswer(
+            chatId: chatId,
+            messageId: 'glaze-a',
+            text: text,
+            asCopy: true,
+          ),
+        ))!.messages.last;
+    final first = await copy('Overnight.');
+    await owui.chats.storedAs(() => serverCurrentId() == first.id);
+    final check = owui.chats.holdChatReads = Completer<void>();
+    owui.chats.chatReadAsked = Completer<void>();
+    addTearDown(() {
+      if (!check.isCompleted) check.complete();
+    });
+    await chats.setCurrent(
+      ChatCurrent(
+        chatId: chatId,
+        messageId: 'glaze-a',
+        alternativeTo: first.id,
+      ),
+    );
+    await owui.chats.chatReadAsked.future;
+
+    final second = await copy('Three days.');
+    await owui.chats.storedAs(() => serverCurrentId() == second.id);
+    check.complete();
+    await chats.sent();
+
+    expect((await chats.get(chatId))!.messages.last.id, second.id);
+    expect(serverCurrentId(), second.id);
+  });
+
   test('a message pair reaches the server with no completion asked', () async {
     await signIn();
     await answeredChat();
@@ -513,6 +618,43 @@ void main() {
     expect(detail?.summary.title, 'Clone of Glaze test');
   });
 
+  test('what the server refused of a chat comes with what it said, as plain '
+      'text of a sensible length', () async {
+    await signIn();
+    await answeredChat();
+    final actions = <String, Future<Object?> Function()>{
+      'Duplicate': () => chats.clone(chatId),
+      'Branch': () =>
+          chats.fork(const ForkChat(chatId: chatId, messageId: 'glaze-a')),
+      'Share': () => chats.share(const ShareChat(id: chatId, publish: true)),
+    };
+    Future<Map<String, (String, String?, int?)>> refusals() async => {
+      for (final MapEntry(key: name, value: act) in actions.entries)
+        name: await act().then(
+          (_) => ('done', null, null),
+          onError: (Object error) => error is RpcError
+              ? (error.code, error.args['name'], error.args['detail']?.length)
+              : ('$error', null, null),
+        ),
+    };
+    const said = 'The copy is not allowed here.';
+    owui.chats.actionRefusal = {'detail': said};
+    expect(await refusals(), {
+      for (final name in actions.keys)
+        name: (ConduitErrorCodes.serverError, 'Studio', said.length),
+    });
+    owui.chats.actionRefusal = {'detail': 'word ' * 900};
+    for (final (_, _, length) in (await refusals()).values) {
+      expect(length, inInclusiveRange(1, 512));
+    }
+    // Nothing that helps a person.
+    owui.chats.actionRefusal = const {};
+    expect(await refusals(), {
+      for (final name in actions.keys)
+        name: (ConduitErrorCodes.serverError, null, null),
+    });
+  });
+
   test('Duplicate is refused while the chat answers, as the app reports '
       'it', () async {
     await signIn();
@@ -545,10 +687,13 @@ void main() {
 
     await chats.move(const MoveChat(chatId: chatId, folderId: 'folder-kiln'));
 
-    expect(owui.chats.stored[chatId]?['folder_id'], 'folder-kiln');
     expect(
       runtime.container.read(activeConversationProvider)?.folderId,
       'folder-kiln',
+    );
+    // The server is told behind it.
+    await owui.chats.storedAs(
+      () => owui.chats.stored[chatId]?['folder_id'] == 'folder-kiln',
     );
   });
 
@@ -563,9 +708,12 @@ void main() {
 
     await chats.setPinned(chatId, value: true);
 
-    expect(owui.chats.stored[chatId]?['pinned'], isTrue);
     expect(runtime.container.read(activeConversationProvider)?.pinned, isTrue);
     expect((await chats.get(chatId))?.summary.pinned, isTrue);
+    // The server is told behind it.
+    await owui.chats.storedAs(
+      () => owui.chats.stored[chatId]?['pinned'] == true,
+    );
   });
 
   test('an unarchive of the open chat reaches the chat the app shows, and '
@@ -585,12 +733,15 @@ void main() {
 
     await chats.setArchived(chatId, value: false);
 
-    expect(owui.chats.stored[chatId]?['archived'], isFalse);
     expect(
       runtime.container.read(activeConversationProvider)?.archived,
       isFalse,
     );
     expect((await chats.get(chatId))?.summary.archived, isFalse);
+    // The server is told behind it.
+    await owui.chats.storedAs(
+      () => owui.chats.stored[chatId]?['archived'] == false,
+    );
   });
 
   test('an edit whose chat is read after the account changed is refused, '

@@ -62,7 +62,7 @@ class _ChatMessageListStructure {
       // changes whenever the label changes, keeping the list-shell rebuild
       // trigger in agreement with chat_page's layout signature. Use the
       // normalized extractor so trim/empty handling matches the displayed name.
-      ..write(_messageModelName(message) ?? '')
+      ..write(messageModelName(message) ?? '')
       ..write('\u0000')
       // What the lines with a time are drawn from. None of it changes while an
       // answer's words come in.
@@ -100,13 +100,13 @@ final _chatMessageListStructureProvider = Provider<_ChatMessageListStructure>((
   ref,
 ) {
   return ref.watch(
-    chatMessagesProvider.select(_ChatMessageListStructure.fromMessages),
+    shownChatMessagesProvider.select(_ChatMessageListStructure.fromMessages),
   );
 });
 
 final _chatMessageMapProvider = Provider<Map<String, ChatMessage>>((ref) {
   return ref.watch(
-    chatMessagesProvider.select((messages) {
+    shownChatMessagesProvider.select((messages) {
       final byId = <String, ChatMessage>{};
       for (final message in messages) {
         byId[message.id] = message;
@@ -221,7 +221,8 @@ Map<String, AnswerState>? _readAnswerStates(Ref ref) {
 /// read starts no watch of its own: one nobody listens to is paused, and keeps
 /// its database from closing.
 Map<String, AnswerState>? _outboxAnswersIfRead(dynamic ref) {
-  if (!conversationUsesOpenWebUiStorage(
+  // A temporary chat sends nothing from there.
+  if (!isKeptInOpenWebUi(
     ref.read(activeConversationProvider) as Conversation?,
   )) {
     return const {};
@@ -263,7 +264,8 @@ Map<String, AnswerState>? _shownChatAnswers(Ref ref) =>
 /// The answers of the open chat's [messages] being written, newest first. Of
 /// the answers that end the list, those still streaming, less the ones
 /// [states] says wait to be sent; an earlier one, which a message sent behind
-/// it follows, only while its request in the outbox is out.
+/// it follows, only while its request in the outbox is out. A question the server
+/// holds until they have ended comes behind them, and they still end the list.
 Iterable<ChatMessage> answersBeingWritten(
   List<ChatMessage> messages,
   Map<String, AnswerState> states,
@@ -271,6 +273,7 @@ Iterable<ChatMessage> answersBeingWritten(
   var ends = true;
   for (final message in messages.reversed) {
     if (message.role != 'assistant') {
+      if (ends && message.isHeldByServer) continue;
       if (states.isEmpty) return;
       ends = false;
     } else if (message.isStreaming) {
@@ -432,6 +435,51 @@ List<ChatMessage> _asRunning(
     message.copyWith(isStreaming: answerRuns(message, states[message.id])),
 ];
 
+/// [messages], a stored copy of Open WebUI chat [chatId], with the answer that ends it
+/// shown running while its server writes it for this account: another device asked, and
+/// of that the copy only says that the answer isn't done. [messages] itself otherwise.
+List<ChatMessage> withAnswerServerWrites(
+  dynamic ref,
+  String chatId,
+  List<ChatMessage> messages, {
+  required String? ownerId,
+}) {
+  if (!serverWritesAnswerIn(ref, chatId, messages, ownerId: ownerId) ||
+      messages.last.isStreaming) {
+    return messages;
+  }
+  return [
+    ...messages.take(messages.length - 1),
+    messages.last.copyWith(isStreaming: true),
+  ];
+}
+
+/// Whether the server of Open WebUI chat [chatId] is writing the answer that ends
+/// [messages], a stored copy, for this account: the copy has it as not done, as one that
+/// a crash left running is too, and the server says that it answers there.
+bool serverWritesAnswerIn(
+  dynamic ref,
+  String chatId,
+  List<ChatMessage> messages, {
+  required String? ownerId,
+}) {
+  final tail = messages.lastOrNull;
+  final transport = tail?.metadata?['transport'];
+  return tail != null &&
+      tail.role == 'assistant' &&
+      transport != kDirectTransport &&
+      transport != kHermesTransport &&
+      _ChatMessagesDoneRecovery._serverReportsRunning(tail) &&
+      (ref.read(activeChatIdsProvider) as Set<String>).contains(chatId) &&
+      !(ref.read(onlyTasksChatIdsProvider) as Set<String>).contains(chatId) &&
+      !(ref.read(activeChatIdsProvider.notifier) as ActiveChatIds).endedHere
+          .contains(chatId) &&
+      _ChatMessagesDoneRecovery._isThisAccounts(
+        tail.authorUserId ?? ownerId,
+        (ref.read(currentUserProvider2) as User?)?.id,
+      );
+}
+
 /// Of a stored chat open nowhere: whether a reply runs in [messages], and
 /// whether it is [userId]'s to stop, as the open chat's facts say
 /// ([isChatStreamingProvider], [isOwnChatStreamingProvider]). [states] are its
@@ -479,10 +527,13 @@ final chatWakelockToggleProvider = Provider<ChatWakelockToggle>(
   (ref) => WakelockPort.hostDefault.toggle,
 );
 
-/// The generations this process runs, and how many of them have a server that
-/// can be reached. One state, so nothing sees one count without the other.
+/// The generations this process runs, how many of them have a server that can be
+/// reached, and how many of those only wait for the person. One state, so nothing
+/// sees one count without the others.
+typedef _Generations = ({int running, int reachable, int waiting});
+
 final _localChatGenerationsProvider =
-    NotifierProvider<_LocalChatGenerations, ({int running, int reachable})>(
+    NotifierProvider<_LocalChatGenerations, _Generations>(
       _LocalChatGenerations.new,
     );
 
@@ -492,17 +543,23 @@ final localChatGenerationActiveProvider = Provider<bool>(
   (ref) => ref.watch(_localChatGenerationsProvider).running > 0,
 );
 
+/// How many of them only wait for the person now.
+@visibleForTesting
+final localChatGenerationsWaitingProvider = Provider<int>(
+  (ref) => ref.watch(_localChatGenerationsProvider).waiting,
+);
+
 /// Marks a process-owned generation as running until the returned callback
 /// runs. Releasing twice is a no-op. A run that keeps going after the user
 /// switches chats is otherwise invisible to [isChatStreamingProvider].
 void Function() holdLocalChatGeneration(dynamic ref) =>
-    _ChatGenerationHold(ref).release;
+    ChatGenerationHold(ref).release;
 
 /// [holdLocalChatGeneration] for a run that outlasts a server it can't reach:
 /// until [reached] again it goes on running, but does not keep the screen
 /// awake.
-final class _ChatGenerationHold {
-  _ChatGenerationHold(dynamic ref)
+final class ChatGenerationHold {
+  ChatGenerationHold(dynamic ref)
     : _generations =
           ref.read(_localChatGenerationsProvider.notifier)
               as _LocalChatGenerations {
@@ -511,30 +568,44 @@ final class _ChatGenerationHold {
 
   final _LocalChatGenerations _generations;
   bool _reached = true;
+  bool _waits = false;
   bool _released = false;
 
   set reached(bool reached) {
     if (_released || reached == _reached) return;
     _reached = reached;
-    _generations.change(reachable: reached ? 1 : -1);
+    final by = reached ? 1 : -1;
+    _generations.change(reachable: by, waiting: _waits ? by : 0);
+  }
+
+  /// The run goes on once the person answers, and not before.
+  set waits(bool waits) {
+    if (_released || waits == _waits) return;
+    _waits = waits;
+    if (_reached) _generations.change(waiting: waits ? 1 : -1);
   }
 
   void release() {
     if (_released) return;
     _released = true;
-    _generations.change(running: -1, reachable: _reached ? -1 : 0);
+    _generations.change(
+      running: -1,
+      reachable: _reached ? -1 : 0,
+      waiting: _reached && _waits ? -1 : 0,
+    );
   }
 }
 
-class _LocalChatGenerations extends Notifier<({int running, int reachable})> {
+class _LocalChatGenerations extends Notifier<_Generations> {
   @override
-  ({int running, int reachable}) build() => (running: 0, reachable: 0);
+  _Generations build() => (running: 0, reachable: 0, waiting: 0);
 
-  void change({int running = 0, int reachable = 0}) {
+  void change({int running = 0, int reachable = 0, int waiting = 0}) {
     if (!ref.mounted) return;
     state = (
       running: state.running + running,
       reachable: state.reachable + reachable,
+      waiting: state.waiting + waiting,
     );
   }
 }

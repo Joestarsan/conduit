@@ -18,7 +18,15 @@
     "inlineActionIds": [
       "copy"
     ],
-    "moreActionIds": []
+    "moreActionIds": [],
+    "question": {
+      "options": [
+        "High",
+        "Low"
+      ],
+      "danger": true,
+      "several": true
+    }
   },
   "openWebUiLinks": true,
   "streaming": false,

@@ -50,6 +50,7 @@ import 'package:conduit_core/features/direct_connections/providers/direct_connec
         directConnectionProfilesProvider;
 
 import '../utils/native_sheet_utils.dart';
+import 'native_profile_root.dart' show hermesShownInUseIdProvider;
 import 'native_sheet_bridge.dart';
 import '../../features/settings/pages/push_page_ids.dart'
     show buildPushTargetLoadingPage;
@@ -78,11 +79,14 @@ NativeProfileRootVisibility readNativeProfileRootVisibility(
   showScheduledTasks: read(scheduledTasksEntryVisibleProvider),
   showPersonalConnections: read(personalConnectionsEntryVisibleProvider),
   showChatDataControls: read(chatDataControlsEntryVisibleProvider),
-  showNotificationsWithoutAccount: read(notificationsWithoutAccountProvider),
+  showNotificationsWithoutAccount:
+      !demoIsOn(read) && read(notificationsWithoutAccountProvider),
   showLibreChatPersonalization:
+      !demoIsOn(read) &&
       read(primaryAccountKindProvider) == PrimaryAccountKind.libreChat,
   // Asked of iOS as Settings opens; false until it has answered.
   showLabs: read(nativeScreensOfferedProvider).value ?? false,
+  inDemo: read(reviewerModeProvider),
 );
 
 /// Whom the account card atop the native Settings root is for, and what it
@@ -99,9 +103,7 @@ NativeProfileRootVisibility readNativeProfileRootVisibility(
     signedInEmail: account?.email,
     accounts: read(openWebUiAccountsProvider).value ?? const [],
     hermesConnections: read(hermesConnectionsProvider),
-    hermesInUseId: read(hermesEnabledProvider)
-        ? read(hermesActiveConnectionIdProvider)
-        : null,
+    hermesInUseId: read(hermesShownInUseIdProvider),
     countsOthers: account == null,
     libreChatPrimary:
         read(primaryAccountKindProvider) == PrimaryAccountKind.libreChat
@@ -109,6 +111,7 @@ NativeProfileRootVisibility readNativeProfileRootVisibility(
         : null,
     libreChatAccounts:
         read(libreChatRegistryProvider).value?.accounts ?? const [],
+    demo: read(reviewerModeProvider),
   );
 }
 
@@ -196,9 +199,7 @@ NativeSheetDetailConfig readNativeAccountsDetail(
     libreChatInChargeSignedIn: libreChatSession is LibreChatSignedInState,
     accounts: read(openWebUiAccountsProvider).value,
     hermesConnections: read(hermesConnectionsProvider),
-    hermesInUseId: read(hermesEnabledProvider)
-        ? read(hermesActiveConnectionIdProvider)
-        : null,
+    hermesInUseId: read(hermesShownInUseIdProvider),
     directProfiles: read(directConnectionProfilesProvider).value,
     appleOnDevice: apple && read(appleOnDeviceEnabledProvider),
     applePcc: apple && read(applePccEnabledProvider),

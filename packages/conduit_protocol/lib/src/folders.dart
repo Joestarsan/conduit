@@ -184,7 +184,8 @@ abstract class FolderUpdate with _$FolderUpdate {
     required String id,
     String? name,
 
-    /// An empty alias clears the icon.
+    /// An alias of [FolderSettings.iconChoices], or any one emoji, which is
+    /// saved as Open WebUI's own picker saves it. An empty one clears the icon.
     String? icon,
     String? systemPrompt,
     List<String>? modelIds,
@@ -195,14 +196,35 @@ abstract class FolderUpdate with _$FolderUpdate {
       _$FolderUpdateFromJson(json);
 }
 
+/// Payload of `folders.changeRefused`: a change of a folder that the server
+/// refused after it was answered as saved. The folder is as the server has it
+/// again, and [change] is what was asked for, kept nowhere else: a window says
+/// so and offers it again.
+@freezed
+abstract class FolderChangeRefused with _$FolderChangeRefused {
+  const factory FolderChangeRefused({
+    /// The folder's name.
+    required String name,
+    required FolderUpdate change,
+  }) = _FolderChangeRefused;
+
+  factory FolderChangeRefused.fromJson(Map<String, dynamic> json) =>
+      _$FolderChangeRefusedFromJson(json);
+}
+
 /// Reply to `folders.draftModel`: what a new chat in the folder starts on.
 @freezed
 abstract class FolderDraftModel with _$FolderDraftModel {
   const factory FolderDraftModel({
     required String folderId,
 
-    /// Available slots in order. Use the first or the account default if empty.
+    /// Available slots in order; the first is the chat's. Empty while no model of the
+    /// account is known: the chat then has none, whatever is selected elsewhere.
     @Default(<String>[]) List<String> modelIds,
+
+    /// The folder has no model of its own: [modelIds] is the account's, which changes
+    /// with the Default Model and the selection. Ask again on `models.changed`.
+    @Default(false) bool fromAccount,
 
     /// The folder saved models, but the server offers none of them.
     @Default(false) bool missing,

@@ -46,6 +46,7 @@
   "searchModels": "모델 검색...",
   "searchFiles": "파일 검색...",
   "errorMessage": "문제가 발생했습니다. 다시 시도해주세요.",
+  "namedActionFailed": "“{action}” 작업을 하지 못했습니다. 다시 시도하세요.",
   "closeButtonSemantic": "닫기",
   "loadingContent": "콘텐츠 로딩 중",
   "loadingShort": "로딩 중",
@@ -1101,6 +1102,16 @@
   "@terminalNoServersConfigured": {
     "description": "Empty state shown when there are no terminal servers configured."
   },
+  "agentMachineOnly": "이 에이전트는 {machine}에서 실행됩니다",
+  "@agentMachineOnly": {
+    "description": "Shown in the terminal lists of a chat with a coding agent (such as Codex or Claude Code), which runs on a terminal of its own: no other can be chosen there.",
+    "placeholders": {
+      "machine": {
+        "type": "String",
+        "example": "Build box"
+      }
+    }
+  },
   "folderMachineOnly": "이 폴더에서는 {machine}만 사용할 수 있습니다",
   "@folderMachineOnly": {
     "description": "Shown in the terminal lists for a chat in an Open WebUI folder that fixes the machine its chats run on: no other terminal can be chosen there, and when the account cannot use that machine, the chat runs on none.",
@@ -1133,6 +1144,7 @@
   },
   "terminalShells": "셸",
   "terminalShellsNote": "셸은 페이지를 닫아도 종료할 때까지 서버에서 계속 실행됩니다.",
+  "terminalShellsNoteDirect": "Conduit가 이 기기에서 시작한 셸만 표시됩니다.",
   "terminalShellsNone": "이 페이지에서 실행 중인 셸이 없습니다.",
   "terminalShellsOtherChats": "다른 채팅",
   "terminalShellAnotherChat": "다른 채팅",
@@ -1234,6 +1246,9 @@
   "channelJoin": "채널 참여",
   "channelLeave": "채널 나가기",
   "channelDelete": "채널 삭제",
+  "channelLeaveRefused": "“{channel}”에서 나가지 못했습니다. 다시 시도해 주세요.",
+  "deleteRefused": "“{name}”을(를) 삭제하지 못했습니다. 다시 시도해 주세요.",
+  "channelDeleteRefused": "“{channel}”을(를) 삭제하지 못했습니다. 다시 시도해 주세요.",
   "channelEdit": "채널 편집",
   "channelDeleteConfirm": "이 채널을 삭제하시겠습니까? 이 작업은 취소할 수 없습니다.",
   "channelLeaveConfirm": "이 채널을 나가시겠습니까?",
@@ -1249,6 +1264,10 @@
   "channelMessageReact": "반응",
   "channelMessageEdit": "편집",
   "channelMessageDelete": "삭제",
+  "channelMessageDeleteTitle": "이 메시지를 삭제할까요?",
+  "channelMessageDeleteConfirm": "채널의 모든 사람에게서 삭제됩니다.",
+  "channelMessageDeleteConfirmThread": "채널의 모든 사람에게서 삭제되며, 스레드도 함께 삭제됩니다.",
+  "channelMessageDeleted": "메시지를 삭제했습니다",
   "channelLoadError": "채널을 불러올 수 없습니다",
   "channelSendError": "메시지를 보내지 못했습니다",
   "channelDeleted": "이 채널이 삭제되었습니다",
@@ -1339,6 +1358,7 @@
   "globalSystemPromptEditorDescription": "Open WebUI 사용자 설정에 저장되며 기본 채팅 시스템 프롬프트로 사용됩니다.",
   "modelNoEditableServerRecord": "이 모델에는 편집 가능한 서버 기록이 없습니다.",
   "modelSystemPromptTitle": "{modelName} 시스템 프롬프트",
+  "wordsNotSaved": "“{title}”이(가) 저장되지 않았습니다. 입력한 내용은 그대로 남아 있습니다.",
   "modelSystemPromptEditorDescription": "Open WebUI 모델 params.system에 저장됩니다.",
   "modelNoWriteAccessDescription": "이 모델에 대한 쓰기 권한이 없습니다.",
   "unableToLoadFolder": "이 폴더를 불러올 수 없습니다.",
@@ -1500,6 +1520,7 @@
   "@scrollToBottom": {
     "description": "Tooltip for the button that scrolls a chat to the newest message."
   },
+  "folderNameTaken": "‘{name}’ 이름은 이미 사용 중입니다.",
   "editFolder": "폴더 편집",
   "@editFolder": {
     "description": "Title and menu label for editing a folder."
@@ -1794,6 +1815,8 @@
   "@editPhoto": {
     "description": "Action to edit the profile photo."
   },
+  "replyMessageDeleted": "답장하려는 메시지가 삭제되었습니다",
+  "replySentAlone": "답장한 메시지가 삭제되어 일반 메시지로 보냈습니다",
   "replyingToUser": "{name}님에게 답장 중",
   "@replyingToUser": {
     "description": "Label shown above the channel composer when replying to a user.",
@@ -2048,10 +2071,6 @@
   "slidingSidebarDescription": "노트, 터미널, 채널을 탭 대신 채팅 목록 위에 표시하고, 휴대폰에서는 채팅 일부가 계속 보이게 합니다.",
   "settingsPrivacy": "개인정보 보호",
   "settingsData": "데이터 및 연결",
-  "settingsAccessibility": "손쉬운 사용",
-  "settingsReduceMotion": "동작 줄이기",
-  "settingsAnimationSpeed": "애니메이션 속도",
-  "settingsHighContrast": "고대비",
   "settingsTransportSignIn": "연결 모드를 변경하려면 Open WebUI에 로그인하세요.",
   "settingsAppearance": "모양",
   "settingsAppearanceSubtitle": "테마, 색상 팔레트 및 언어",
@@ -2068,6 +2087,10 @@
   "workspaceDenied": "이 워크스페이스 섹션을 관리할 권한이 없습니다.",
   "workspaceUnsupported": "이 서버는 워크스페이스 관리를 지원하지 않습니다.",
   "workspaceLoadFailed": "워크스페이스를 불러올 수 없습니다.",
+  "workspaceModelKnowledgeUnread": "지식을 불러올 수 없습니다.",
+  "workspaceModelSkillsUnread": "스킬을 불러올 수 없습니다.",
+  "workspaceModelFiltersUnread": "필터를 불러올 수 없습니다.",
+  "workspaceModelActionsUnread": "작업을 불러올 수 없습니다.",
   "workspaceRetry": "다시 시도",
   "workspaceSearchHint": "워크스페이스 리소스 검색",
   "workspaceLoadMore": "더 불러오기",
@@ -2350,10 +2373,6 @@
   "@workspaceModelSaveFailed": {
     "description": "Error when saving the model fails."
   },
-  "workspaceModelDeleted": "모델을 삭제했습니다.",
-  "@workspaceModelDeleted": {
-    "description": "Confirmation that the model was deleted."
-  },
   "workspaceKnowledgeCreateTitle": "새 지식 베이스",
   "@workspaceKnowledgeCreateTitle": {
     "description": "Title of the create form for a new knowledge base."
@@ -2377,10 +2396,6 @@
   "workspaceKnowledgeSaveFailed": "지식 베이스를 저장할 수 없습니다.",
   "@workspaceKnowledgeSaveFailed": {
     "description": "Error when saving a knowledge base fails."
-  },
-  "workspaceKnowledgeDeleted": "지식 베이스를 삭제했습니다.",
-  "@workspaceKnowledgeDeleted": {
-    "description": "Confirmation that the knowledge base was deleted."
   },
   "workspaceKnowledgeDelete": "지식 베이스 삭제",
   "@workspaceKnowledgeDelete": {
@@ -2515,7 +2530,11 @@
   },
   "workspaceKnowledgeFolderCreateFailed": "폴더를 만들 수 없습니다.",
   "@workspaceKnowledgeFolderCreateFailed": {
-    "description": "Error when creating or renaming a knowledge base folder fails."
+    "description": "Error when creating a knowledge base folder fails."
+  },
+  "workspaceKnowledgeFolderRenameFailed": "폴더 이름을 변경할 수 없습니다.",
+  "@workspaceKnowledgeFolderRenameFailed": {
+    "description": "Error when renaming a knowledge base folder fails."
   },
   "workspaceKnowledgeRenameFolder": "폴더 이름 변경",
   "@workspaceKnowledgeRenameFolder": {
@@ -2716,10 +2735,6 @@
       }
     }
   },
-  "workspacePromptDeleted": "프롬프트를 삭제했습니다",
-  "@workspacePromptDeleted": {
-    "description": "Confirmation that a prompt was deleted."
-  },
   "workspacePromptSaved": "프롬프트를 저장했습니다",
   "@workspacePromptSaved": {
     "description": "Confirmation that a prompt was saved."
@@ -2803,10 +2818,6 @@
   "workspacePromptHistoryDeleteConfirmMessage": "이 버전 스냅샷이 삭제됩니다. 이 작업은 되돌릴 수 없습니다.",
   "@workspacePromptHistoryDeleteConfirmMessage": {
     "description": "Confirmation dialog body for deleting a prompt version."
-  },
-  "workspacePromptHistoryDeleted": "버전을 삭제했습니다",
-  "@workspacePromptHistoryDeleted": {
-    "description": "Confirmation that a prompt version was deleted."
   },
   "workspacePromptHistoryDeleteProduction": "라이브 프로덕션 버전은 삭제할 수 없습니다.",
   "@workspacePromptHistoryDeleteProduction": {
@@ -2909,10 +2920,6 @@
       }
     }
   },
-  "workspaceSkillDeleted": "스킬을 삭제했습니다",
-  "@workspaceSkillDeleted": {
-    "description": "Confirmation that a skill was deleted."
-  },
   "workspaceSkillImport": "스킬 가져오기",
   "@workspaceSkillImport": {
     "description": "Title of the JSON skill import sheet."
@@ -2953,7 +2960,6 @@
   "workspaceToolContentRequired": "저장하기 전에 Python 소스를 추가하세요.",
   "workspaceToolWarning": "도구는 서버에서 임의의 Python 코드를 실행합니다. 신뢰할 수 있는 출처의 코드만 추가하세요.",
   "workspaceToolSaved": "도구를 저장했습니다",
-  "workspaceToolDeleted": "도구를 삭제했습니다",
   "workspaceToolSaveFailed": "도구를 저장할 수 없습니다.",
   "workspaceToolManageAccess": "접근 권한 관리",
   "workspaceToolClone": "복제",
@@ -2994,6 +3000,9 @@
   "workspaceValveEnabled": "사용",
   "workspaceValveDisabled": "사용 안 함",
   "noteConflictCopyBadge": "충돌 복사본",
+  "noteShownInCopy": "여기에 표시된 내용은 충돌 복사본에 있습니다. 메모 자체에는 다른 버전이 있습니다.",
+  "noteCopyKept": "이 메모가 두 곳에서 변경되었습니다. 다른 버전은 충돌 복사본에 있습니다.",
+  "noteOpenCopy": "복사본 열기",
   "noteConflictCopySuffix": " (충돌 복사본)",
   "notificationChannelDescription": "누군가 채널이나 DM에서 메시지를 보내면 알립니다.",
   "notificationChannelMessagesDescription": "답장, 채널 메시지 및 완료된 응답",
@@ -3067,6 +3076,8 @@
   "notificationDeviceChatGone": "이 채팅은 더 이상 이 기기에 없습니다.",
   "notificationTemporaryChatGone": "이 채팅은 임시 채팅이어서 더 이상 남아 있지 않습니다.",
   "notificationsEnabledDescription": "앱이 백그라운드에 있을 때와 앱 내에서 알림을 받습니다.",
+  "notificationOtherChatsTitle": "이 기기의 다른 채팅",
+  "notificationOtherChatsDescription": "Open WebUI에 저장되지 않은 채팅의 알림입니다.",
   "notificationsEnabledTitle": "알림 사용",
   "notificationsPermissionDenied": "알림이 시스템 설정에서 꺼져 있습니다.",
   "notificationsSubtitle": "답장, 메시지 및 완료된 응답에 대한 알림",
@@ -3410,7 +3421,6 @@
   "hermesRoomRefreshFailed": "룸을 새로 고칠 수 없습니다.",
   "hermesRoomGone": "이 룸은 더 이상 사용할 수 없습니다.",
   "hermesRoomNotRunning": "Hermes가 지금 이 룸을 실행하지 않아 메시지를 받을 수 없습니다.",
-  "hermesRoomSendUnclear": "Hermes가 메시지를 확인하지 않았습니다. 다시 보내세요. 두 번 게시되지 않습니다.",
   "hermesRoomStoppedCount": "{count, plural, =0{실행 중인 작업이 없었습니다} other{작업 {count}개를 중지했습니다}}",
   "@hermesRoomStoppedCount": {"placeholders": {"count": {"type": "int", "example": "2"}}},
   "hermesRoomRefused": "Hermes가 거부함: {reason}",
@@ -3445,6 +3455,8 @@
   "hermesApprovalAlwaysSiteNote": "“항상 허용”을 선택하면 이 사이트가 프로필의 허용된 사이트에 추가됩니다. Hermes는 어떤 채팅에서도 다시 묻지 않습니다.",
   "hermesApprovalAccessReadOnly": "읽기 전용",
   "hermesApprovalAccessReadWrite": "읽기 및 쓰기",
+  "hermesApprovalRestNotShown": "나머지 약 {count}자는 여기에 표시되지 않습니다.",
+  "hermesApprovalPartHidden": "비밀번호나 키가 포함되었을 수 있어 일부를 숨겼습니다.",
   "hermesClarificationTitle": "Hermes에 설명이 필요합니다",
   "hermesSudoTitle": "Hermes에 sudo 액세스가 필요합니다",
   "hermesSecretTitle": "Hermes에 시크릿이 필요합니다",
@@ -3481,10 +3493,14 @@
   "markdownShowMoreLines": "{count}줄 더 보기",
   "@markdownShowMoreLines": {"placeholders":{"count":{"type":"int"}}},
   "markdownShowLess": "접기",
+  "assistantCallEndsAfterAnswer": "답변 후 통화 종료",
+  "assistantCallEndsAfterAnswerAndroid": "Android 어시스턴트로 시작한 통화는 답변이 끝나면 종료됩니다. 답변이 질문으로 끝나면 통화가 계속됩니다.",
+  "assistantCallEndsAfterAnswerSiri": "Siri 또는 단축어로 시작한 통화는 답변이 끝나면 종료됩니다. 답변이 질문으로 끝나면 통화가 계속됩니다.",
   "voiceHoldToTalkDescription": "말하는 동안 마이크 버튼을 누르고 계세요. '표준' 통화는 음소거된 상태로 시작합니다. 짧게 탭하면 지금처럼 마이크가 켜지거나 꺼집니다.",
   "voiceCallHoldRelease": "놓으면 전송",
   "voiceHoldRelease": "놓으면 완료",
   "voiceHoldBeside": "놓으면 취소",
+  "voiceCallChatWaits": "채팅을 확인해 주세요. 승인하거나 답변할 내용이 있습니다. 기다리겠습니다.",
   "voiceCallNoticeNothingHeard": "들린 말이 없어 아무것도 보내지 않았습니다.",
   "voiceCallNoticeHoldTooLong": "더 오래 누르고 있을 수 없습니다.",
   "voiceBargeIn": "끼어들기",
@@ -3521,8 +3537,6 @@
   "hermesJobUpdated": "예약 작업을 업데이트했습니다.",
   "hermesJobDeleteTitle": "작업 삭제",
   "hermesJobDeleteMessage": "이 예약 작업을 삭제할까요? 이 작업은 취소할 수 없습니다.",
-  "hermesJobDeleteFailed": "예약 작업을 삭제할 수 없습니다.",
-  "hermesJobDeleted": "예약 작업을 삭제했습니다.",
   "hermesJobEditorEditTitle": "작업 편집",
   "hermesJobNameHint": "일일 요약",
   "hermesJobPromptLabel": "프롬프트",
@@ -3601,6 +3615,7 @@
   ,"directMcpContentRequestFailed": "이 MCP 콘텐츠를 불러올 수 없습니다. 다시 시도하세요."
   ,"directMcpContentUnsupported": "이 항목은 바이너리이거나 지원되지 않습니다. 텍스트 프롬프트나 텍스트 리소스를 선택하세요."
   ,"directMcpContentChanged": "이 항목이 서버에서 변경되었습니다. 새로 고친 후 다시 선택하세요."
+  ,"directMcpContentPromptRenewed": "이 프롬프트가 서버에서 변경되었습니다. 확인한 후 계속하세요."
   ,"directMcpContentTooLarge": "이 콘텐츠는 너무 커서 삽입할 수 없습니다."
   ,"directMcpContentComposerTooLarge": "초안과 이 콘텐츠가 메시지 한도인 256KiB를 초과합니다. 초안이나 콘텐츠를 줄인 후 다시 시도하세요."
   ,"directMcpContentLoading": "MCP 콘텐츠를 불러오는 중…"
@@ -3775,9 +3790,12 @@
   "personalToolSettingsOwnerChanged": "로그인한 계정이 변경되어 아무것도 저장되지 않았습니다. 설정을 다시 열어 계속하세요.",
   "personalToolSettingsInvalid": "서버가 이 값을 받아들이지 않았습니다.",
   "noteReadOnlyNotice": "이 노트는 읽기 전용입니다. 읽을 수는 있지만 변경할 수는 없습니다.",
+  "folderChangeRefused": "서버가 “{folder}” 폴더의 변경을 받아들이지 않아 변경 내용이 서버에 저장되지 않았습니다.",
   "chatChangeRefused": "서버가 “{title}” 채팅의 변경을 받아들이지 않아 변경 내용이 서버에 저장되지 않았습니다.",
   "chatMoveRefused": "서버가 “{title}” 채팅을 이동하지 않았습니다. 채팅이 원래 위치로 돌아갔습니다.",
+  "chatDeleteRefused": "서버가 “{title}” 채팅을 삭제하지 않았습니다. 채팅이 목록으로 돌아왔습니다.",
   "chatGoneFromServer": "“{title}” 채팅이 더 이상 서버에 없어 변경 내용이 서버에 저장되지 않았습니다.",
+  "folderChangesRefused": "서버가 여러 폴더의 변경을 받아들이지 않았습니다.",
   "chatChangesRefused": "서버가 여러 채팅의 변경을 받아들이지 않았습니다.",
   "noteDeleteRefused": "“{title}”을(를) 삭제하지 못했습니다. 노트를 편집할 수 있는 사람만 삭제할 수 있습니다.",
   "notePages": "페이지",
@@ -3860,14 +3878,17 @@
   "chatBranchMessageMissing": "해당 버전은 더 이상 사용할 수 없습니다.",
   "chatForkOffline": "이 채팅을 분기하려면 온라인 상태여야 합니다.",
   "chatForkForbidden": "이 계정으로는 채팅을 분기할 수 없습니다.",
+  "chatDuplicateForbidden": "이 계정으로는 채팅을 복제할 수 없습니다.",
   "chatForkSourceMissing": "서버에 더 이상 이 채팅이 없습니다.",
   "chatForkUnsupported": "이 서버에서는 채팅을 분기할 수 없습니다.",
   "chatForkFailed": "이 채팅을 분기하지 못했습니다. 다시 시도하세요.",
   "codeInterpreter": "코드 인터프리터",
   "codeInterpreterDescription": "서버에서 코드를 실행해 데이터를 분석하고 파일을 만듭니다.",
   "codeInterpreterBrowserEngine": "이 서버는 웹 브라우저에서 코드를 실행하는데, Conduit은 아직 이를 지원하지 않습니다.",
+  "codeInterpreterTerminalOn": "먼저 터미널을 끄세요",
+  "offWhileFeatureOn": "{feature} 사용 중에는 꺼짐",
   "codeInterpreterUnavailable": "이 서버, 계정 또는 모델에서는 사용할 수 없습니다.",
-  "folderProjectSettings": "프로젝트 설정",
+  "folderProjectSettings": "폴더 설정",
   "folderProjectSettingsDescription": "이 폴더의 새 채팅에 적용되는 기본값입니다. 서버가 폴더 안의 모든 채팅에 지식과 시스템 프롬프트를 적용합니다.",
   "folderProjectModels": "기본 모델",
   "folderProjectModelsHint": "새 채팅은 이 중 사용할 수 있는 첫 번째 모델로 시작합니다.",
@@ -3882,8 +3903,8 @@
   "folderProjectKindCollection": "지식 베이스",
   "folderProjectKindFile": "파일",
   "folderProjectKindNote": "노트",
-  "folderProjectOwnerChanged": "로그인된 계정이 바뀌어 아무것도 저장되지 않았습니다. 프로젝트 설정을 다시 열어 계속하세요.",
-  "folderProjectReadOnly": "이 공유 폴더는 읽기 전용이라 프로젝트 설정을 변경할 수 없습니다.",
+  "folderProjectOwnerChanged": "로그인된 계정이 바뀌어 아무것도 저장되지 않았습니다. 폴더 설정을 다시 열어 계속하세요.",
+  "folderProjectReadOnly": "이 공유 폴더는 읽기 전용이라 설정을 변경할 수 없습니다.",
   "folderProjectGone": "이 폴더를 더 이상 사용할 수 없습니다.",
   "folderProjectModelFallbackNotice": "이 폴더의 기본 모델을 사용할 수 없어 내 기본 모델을 사용합니다.",
   "@folderProjectMoveUp": {"placeholders": {"name": {"type": "String"}}},
@@ -4013,6 +4034,7 @@
   "calendarRsvpDeclined": "불참",
   "calendarRsvpPending": "아직 응답 없음",
   "calendarRsvpFailed": "응답을 보내지 못했습니다.",
+  "calendarRsvpRefused": "“{name}”에 대한 응답을 보내지 못했습니다. 다시 시도해 주세요.",
   "calendarEventEdit": "편집",
   "calendarEventEditSeries": "시리즈 편집",
   "calendarEventDelete": "삭제",
@@ -4330,7 +4352,7 @@
   "chatMergeErrorOwnerChanged": "계정 또는 채팅이 변경되어 병합이 중지되었습니다.",
   "chatComparisonStopAnswerAction": "이 응답 중지",
   "chatMergeChooseDescription": "병합할 응답을 선택하세요. 두 개 이상 선택해야 하며, 원래 응답은 그대로 유지됩니다.",
-  "folderProjectComparisonFallbackNotice": "이 프로젝트에 저장된 모델을 모두 사용할 수는 없으므로 채팅이 더 적은 수의 모델로 시작됩니다. 비교에는 정확히 두 개의 모델이 사용됩니다.",
+  "folderProjectComparisonFallbackNotice": "이 폴더에 저장된 모델을 모두 사용할 수는 없으므로 채팅이 더 적은 수의 모델로 시작됩니다. 비교에는 정확히 두 개의 모델이 사용됩니다.",
   "advancedFeaturesFooter": "모델 비교, 채팅별 설정, 도구 설정, 예약 작업, 개인 연결, 웹후크, 데이터 관리를 추가합니다. 끄면 숨겨지기만 하며 이미 설정된 항목은 계속 작동합니다.",
   "profileAdvancedFooter": "채팅에서 고급이 켜져 있어 표시됩니다.",
   "advancedRequiredTitle": "고급 기능",
@@ -4665,6 +4687,10 @@
   "libreChatMcpConnect": "LibreChat에서 연결",
   "libreChatApprovalRun": "{tool} 실행을 허용할까요?",
   "libreChatQuestionProgress": "질문 {current}/{total}",
+  "promptAnswerSending": "답변을 보내는 중…",
+  "promptAnswerUnsure": "확인이 돌아오지 않았습니다. 답변이 도착했는지 알 수 없습니다.",
+  "promptAnswerCountsOnce": "같은 답변을 다시 보낼 수 있습니다. 한 번만 반영됩니다.",
+  "promptAnswerSendAgain": "다시 보내기",
   "libreChatAnswerFailed": "답변을 보내지 못했습니다. 다시 시도하세요.",
   "libreChatApprovalRespond": "응답하기",
   "libreChatApprovalArguments": "인수(JSON)",
@@ -4681,6 +4707,7 @@
   "libreChatChangeServer": "다른 서버 사용",
   "libreChatSessionEnded": "{server}의 세션이 종료되었습니다. 다시 로그인하세요.",
   "libreChatDuplicateChat": "채팅 복제",
+  "chatCopying": "복제 중…",
   "libreChatCopyFailed": "채팅을 복사하지 못했습니다. 연결을 확인하고 다시 시도하세요.",
   "libreChatMemoryKeyLabel": "키",
   "libreChatMemoryKeyHint": "예: preferences",
@@ -4705,6 +4732,7 @@
   "hermesBranchFromHere": "여기서 분기",
   "hermesBranchFailed": "이 채팅을 분기할 수 없습니다. 다시 시도하세요.",
   "hermesUndoLastTurn": "마지막 주고받은 메시지 취소",
+  "hermesUndoingLastTurn": "취소 중…",
   "hermesUndoLastTurnDone": "마지막으로 주고받은 메시지를 취소했습니다.",
   "hermesUndoLastTurnFailed": "마지막으로 주고받은 메시지를 취소할 수 없습니다. 다시 시도하세요.",
   "hermesArchivedLoadError": "보관된 채팅을 불러올 수 없습니다.",
@@ -4723,6 +4751,8 @@
   "@hermesChangedFiles": {"placeholders": {"count": {"type": "int"}}},
   "hermesChangedFilesMore": "{count, plural, other{파일 {count}개 더 보기}}",
   "@hermesChangedFilesMore": {"placeholders": {"count": {"type": "int"}}},
+  "hermesWantedToShow": "Hermes가 보여주려던 항목",
+  "hermesShownOnItsComputer": "Hermes의 컴퓨터에 있어 여기서는 열 수 없습니다",
   "hermesDiffUnnamedFile": "변경된 파일",
   "hermesDiffLineCounts": "추가된 줄: {added}, 삭제된 줄: {removed}",
   "@hermesDiffLineCounts": {"placeholders": {"added": {"type": "int"}, "removed": {"type": "int"}}},
@@ -4961,6 +4991,7 @@
     }
   },
   "hermesMcpActionFailed": "Hermes MCP 작업에 실패했습니다.",
+  "hermesMcpNotReloaded": "저장했습니다. 열려 있는 Hermes 채팅에는 변경 사항이 아직 적용되지 않았을 수 있습니다.",
   "hermesMcpKeepsValues": "Hermes는 각 값을 {name}용으로 보관합니다.",
   "@hermesMcpKeepsValues": {
     "placeholders": {
@@ -5265,6 +5296,8 @@
   "pushExplainSettingUp": "Conduit가 이 기기를 서버에 등록하고 있습니다.",
   "pushExplainVerifying": "서버가 이 기기로 테스트 알림을 보내고 있습니다.",
   "pushExplainNotificationsOff": "푸시는 설정되었지만 이 계정의 알림이 꺼져 있어 표시되지 않습니다.",
+  "pushStatusOtherChatsOff": "켜짐 · 이 기기에서 알림이 꺼져 있음",
+  "pushExplainOtherChatsOff": "푸시는 설정되었지만 이 기기에서 Hermes 알림이 꺼져 있어 표시되지 않습니다.",
   "pushExplainNeedsAdminSetup": "푸시를 쓰려면 이 서버에 오픈 소스 Conduit Push 함수가 필요하며, 관리자만 설치할 수 있습니다. 관리자에게 설정 링크를 보내세요.",
   "pushExplainCanInstall": "푸시를 쓰려면 이 서버에 오픈 소스 Conduit Push 함수가 필요합니다. 관리자이므로 지금 설치할 수 있습니다.",
   "pushExplainUpdateAvailable": "푸시가 작동합니다. 이 앱에는 더 최신 버전의 Conduit Push 함수가 포함되어 있습니다.",
@@ -5379,6 +5412,11 @@
     }
   },
   "hermesShowScheduledRunsAction": "표시",
+  "hermesGroupByProject": "프로젝트별로 묶기",
+  "hermesGroupByProjectDescription": "Hermes 채팅을 각 채팅이 속한 프로젝트 아래에 표시합니다.",
+  "hermesGroupByProjectNeedsGateway": "Desktop Gateway 연결이 필요합니다.",
+  "hermesNoProject": "프로젝트 없음",
+  "hermesProjectsTooOld": "채팅을 프로젝트별로 묶으려면 Hermes를 업데이트하세요.",
   "voiceCallLibreChatUnavailable": "LibreChat 채팅에서는 음성 통화를 사용할 수 없습니다.",
   "voiceCallModelRequired": "음성 통화를 시작하기 전에 모델을 선택하세요.",
   "@voiceCallModelRequired": {"description": "Why a voice call can't start: no model is chosen."},
@@ -5686,6 +5724,25 @@
   "artifactNoChanges": "여기서 변경한 내용은 저장되지 않으며 페이지가 도구를 사용할 수 없습니다. 필요하면 브라우저에서 여세요.",
   "artifactMissingFiles": "이 페이지의 일부 파일을 여기서 불러올 수 없어 일부가 보이지 않을 수 있습니다.",
   "artifactLeft": "이 페이지가 다른 주소로 이동하려 했지만 여기서는 할 수 없습니다. 필요하면 브라우저에서 여세요.",
+  "sidebarLibraryTab": "라이브러리",
+  "artifacts": "아티팩트",
+  "artifactsSearch": "아티팩트 검색",
+  "artifactsAll": "전체",
+  "artifactsMine": "내 항목",
+  "artifactsShared": "나와 공유됨",
+  "artifactsEmpty": "아직 아티팩트가 없습니다",
+  "artifactsEmptyHint": "모델이 채팅에서 기록표나 게임 같은 페이지를 만들면 서버에 보관되고 여기에 표시됩니다.",
+  "artifactsNoMatch": "일치하는 아티팩트가 없습니다.",
+  "artifactsShowAll": "모든 아티팩트 보기",
+  "artifactsLoadFailed": "아티팩트를 불러올 수 없습니다.",
+  "artifactsOffline": "아티팩트는 서버에 있는데 지금은 서버에 연결할 수 없습니다.",
+  "artifactsSignedOut": "아티팩트를 보려면 다시 로그인하세요.",
+  "artifactsNotAllowed": "이 계정은 이 서버에서 아티팩트를 사용할 수 없습니다.",
+  "artifactDeleteTitle": "“{title}”을(를) 삭제할까요?",
+  "artifactDeleteMessage": "공유된 모든 사람에게서 삭제되며, 안에 저장된 내용도 모두 사라집니다. 이 작업은 취소할 수 없습니다.",
+  "artifactNotDeleted": "아티팩트가 삭제되지 않았습니다.",
+  "artifactDeleteOffline": "서버에 연결할 수 없어 아티팩트가 삭제되지 않았을 수 있습니다.",
+  "artifactOpen": "열기",
   "artifactUntitled": "제목 없는 페이지",
   "artifactOffline": "이 페이지는 서버에 있는데 지금은 서버에 연결할 수 없습니다.",
   "artifactSignedOut": "이 페이지를 열려면 다시 로그인하세요.",
@@ -5743,6 +5800,7 @@
   "nativeChatPageSelectText": "텍스트 선택",
   "nativeChatPageFormula": "수식",
   "nativeChatPageDiagram": "다이어그램",
+  "pluginDrawingNotShown": "플러그인이 여기에 그림을 만들었습니다. Conduit에서는 표시할 수 없습니다.",
   "contextCompacted": "컨텍스트 압축됨",
   "compactingContext": "컨텍스트 압축 중…",
   "contextCompactionFailed": "컨텍스트 압축 실패",
@@ -5836,6 +5894,7 @@
   "chatShareUnavailableHermes": "Hermes 채팅에는 공유할 링크가 없습니다.",
   "chatShareUnavailableReadOnly": "이 채팅은 다른 사람의 것이므로 공유할 수 없습니다.",
   "chatShareUnavailableUnsent": "이 채팅은 아직 서버에 없습니다. 서버에 저장되면 공유할 수 있습니다.",
+  "composerSkillsLeftOut": "이 모델은 Open WebUI의 스킬을 사용할 수 없어 다음 스킬은 일반 텍스트로 전송됩니다: {names}",
   "chatContextNotTaken": "이 모델은 노트, 지식, 웹 페이지를 사용할 수 없습니다. 보내려면 제거하세요.",
   "visualizationFallbackTitle": "시각화",
   "visualizationDrawingPreview": "미리보기를 그리는 중…",
@@ -5858,6 +5917,7 @@
   "serverTakesHttpsOnly": "이 서버는 https 주소에서만 메시지를 받습니다. 설정 › 계정 › 주소에서 주소를 변경하세요.",
   "tailscaleAlwaysNotInBuild": "이 서버는 항상 Tailscale을 사용하도록 설정되어 있지만 Tailscale이 이 빌드에 포함되어 있지 않습니다.",
   "tailscaleAlwaysNoRoute": "이 서버는 항상 Tailscale을 사용하도록 설정되어 있지만 Tailscale에 이 주소로 가는 경로가 없습니다.",
+  "tailscaleNotAllowed": "Conduit은 tailnet을 통해 이 서버에 연결할 수 있는 권한이 없습니다. tailnet의 액세스 규칙을 확인하세요.",
   "savedServersUnread": "저장된 서버 목록을 읽지 못해 Conduit이 연결할 수 없습니다. Conduit을 다시 시작하거나 이 서버의 Tailscale 라우팅을 '직접 연결만'으로 설정하세요.",
   "webPageServersUnread": "저장된 서버 목록을 읽지 못해 이 페이지를 표시할 수 없습니다. Conduit을 다시 시작하세요.",
   "tailscaleAlwaysNotSavedNotConnected": "변경되지 않음: '항상'에는 Tailscale이 필요하지만 Tailscale이 연결되어 있지 않습니다.",
@@ -5866,6 +5926,7 @@
   "tailscaleAlwaysNote": "Conduit은 이 서버에 Tailscale을 통해서만 연결합니다. Tailscale이 연결되지 않은 동안에는 전혀 연결하지 않습니다. 이 서버의 웹 페이지에서는 일부 실시간 영상이 작동하지 않습니다.",
   "toolSignInNotSetUp": "이 도구의 로그인이 서버에 올바르게 설정되지 않았습니다. 관리자에게 문의하세요.",
   "toolSignInMessageSentWithout": "{tool}에 로그인해야 하므로 메시지가 이 도구 없이 전송되었습니다.",
+  "toolMessageSentWithout": "메시지가 {tool} 없이 전송되었습니다.",
   "toolSignInsTitle": "도구 로그인",
   "toolSignInsDescription": "이 서버에서 직접 로그인한 도구",
   "toolSignInsNone": "로그인한 도구가 없습니다.",
@@ -5913,5 +5974,13 @@
   "answerErrorLibreChatHttpsOnly": "이 서버는 https 주소에서만 메시지, 변경 내용, 파일을 받습니다. 설정 › 계정 › 계정 추가에서 그 주소로 다시 로그인하세요.",
   "serverTakesFilesHttpsOnly": "이 서버는 https 주소에서만 파일을 받습니다. 설정 › 계정 › 주소에서 주소를 변경하세요.",
   "shortcutFocusMessageBox": "메시지 입력란으로 이동",
-  "shortcutDictate": "받아쓰기 시작 또는 중지"
+  "shortcutDictate": "받아쓰기 시작 또는 중지",
+  "libreChatToolSignIn": "웹의 LibreChat에서 {server}에 로그인하세요",
+  "@libreChatToolSignIn": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  }
 }

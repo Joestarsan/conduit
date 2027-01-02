@@ -195,12 +195,17 @@ final chatSessionRegistryProvider = Provider<ChatSessionRegistry>(
 /// * the LibreChat run registry, through whose `ref` a reply is shown.
 List<Override> chatSessionScopeOverrides() => <Override>[
   ...chatSessionScopedAppOverrides(),
-  chatMessagesProvider.overrideWith(ChatMessagesNotifier.new),
+  // A turn's own: what another device asks for there is the page's to follow.
+  chatMessagesProvider.overrideWith(
+    () => ChatMessagesNotifier(followsOthers: false),
+  ),
   isLoadingConversationProvider.overrideWith(IsLoadingConversation.new),
+  hermesTurnBegunHereProvider.overrideWith(HermesTurnBegunHereNotifier.new),
   streamingContentProvider.overrideWith(StreamingContent.new),
   isChatStreamingProvider.overrideWith(_isChatStreaming),
   openChatAnswersProvider.overrideWith(_readAnswerStates),
   _shownChatAnswersProvider.overrideWith(_shownChatAnswers),
+  _hermesKeptAnswersProvider.overrideWith(_hermesKeptAnswers),
   isOwnChatStreamingProvider.overrideWith(_isOwnChatStreaming),
   isChatRespondingProvider.overrideWith(_isChatResponding),
   isChatAnswerOwedProvider.overrideWith(_isChatAnswerOwed),
@@ -229,6 +234,7 @@ List<Override> chatSessionScopeOverrides() => <Override>[
     PendingOpenWebUiChatSettings.new,
   ),
   selectedToolIdsProvider.overrideWith(SelectedToolIds.new),
+  ...chatSessionScopedMcpOverrides(),
   selectedFilterIdsProvider.overrideWith(SelectedFilterIds.new),
   selectedTerminalIdProvider.overrideWith(SelectedTerminalId.new),
   contextAttachmentsProvider.overrideWith(
@@ -250,6 +256,7 @@ List<Override> chatSessionScopeOverrides() => <Override>[
   stopGenerationProvider.overrideWith(_stopGenerationAction),
   stopGenerationSettledProvider.overrideWith(_stopGenerationSettledAction),
   stopAnswerProvider.overrideWith(_stopAnswerAction),
+  stoppedAnswersProvider.overrideWith(StoppedAnswers.new),
   stopOneAnswerProvider.overrideWith(_stopOneAnswerAction),
   stopOpenWebUiMainResponseProvider.overrideWith(
     _stopOpenWebUiMainResponseAction,
@@ -262,8 +269,12 @@ List<Override> chatSessionScopeOverrides() => <Override>[
   // One Open WebUI prompt at a time per chat: a confirmation or question
   // raised in one chat must not replace another chat's.
   openWebUiLivePromptProvider.overrideWith(OpenWebUiLivePromptNotifier.new),
+  openWebUiTextQuestionChatIdsProvider.overrideWith(OpenWebUiQuestionChats.new),
+  openWebUiAsksHereProvider.overrideWith(openWebUiAsksHere),
   // A scope holds its own chat's prompt alone: nothing steps aside in it.
   openWebUiFormsRejoinProvider.overrideWithValue(false),
+  // Whoever keeps the scope looks for answers begun elsewhere.
+  libreChatListPullsBegunProvider.overrideWith(LibreChatListPulls.new),
   selectedModelControlStatesProvider.overrideWith(_selectedModelControlStates),
   terminalAgentScopeProvider.overrideWith(_terminalAgentScope),
   terminalAgentModelsProvider.overrideWith(_terminalAgentModels),

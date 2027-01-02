@@ -1489,6 +1489,16 @@
       "result": "CallState"
     },
     {
+      "name": "calls.beginTalking",
+      "params": null,
+      "result": "CallState"
+    },
+    {
+      "name": "calls.endTalking",
+      "params": "CallEndTalking",
+      "result": "CallState"
+    },
+    {
       "name": "calls.skip",
       "params": null,
       "result": "CallState"
@@ -1869,6 +1879,21 @@
       "result": "ChannelMessageDto"
     },
     {
+      "name": "channels.unsent",
+      "params": "ChannelMessagesQuery",
+      "result": "ChannelMessages"
+    },
+    {
+      "name": "channels.dropUnsent",
+      "params": "ChannelMessageRef",
+      "result": "OkResult"
+    },
+    {
+      "name": "channels.restoreUnsent",
+      "params": "ChannelMessageRef",
+      "result": "ChannelUnsentRestored"
+    },
+    {
       "name": "channels.editMessage",
       "params": "ChannelMessageEdit",
       "result": "ChannelMessageDto"
@@ -1916,6 +1941,11 @@
     {
       "name": "channels.focus",
       "params": "ChannelFocus",
+      "result": "OkResult"
+    },
+    {
+      "name": "channels.answering",
+      "params": "ChannelAnswering",
       "result": "OkResult"
     },
     {
@@ -1975,7 +2005,7 @@
     },
     {
       "name": "workspace.toggle",
-      "params": "WorkspaceRef",
+      "params": "WorkspaceToggle",
       "result": "WorkspaceItem"
     },
     {
@@ -2444,6 +2474,11 @@
       "result": "HermesQueueResult"
     },
     {
+      "name": "hermes.work.queueAgain",
+      "params": "HermesQueuedAgain",
+      "result": "OkResult"
+    },
+    {
       "name": "hermes.context.get",
       "params": "HermesContextRef",
       "result": "HermesContextReportDto"
@@ -2501,7 +2536,17 @@
     {
       "name": "hermes.rooms.send",
       "params": "HermesRoomMessage",
-      "result": "HermesRoomSendResult"
+      "result": "OkResult"
+    },
+    {
+      "name": "hermes.rooms.sendAgain",
+      "params": "HermesRoomUnsentRef",
+      "result": "OkResult"
+    },
+    {
+      "name": "hermes.rooms.dropUnsent",
+      "params": "HermesRoomUnsentRef",
+      "result": "OkResult"
     },
     {
       "name": "hermes.rooms.stop",
@@ -2826,6 +2871,11 @@
       "scoped": false
     },
     {
+      "name": "folders.changeRefused",
+      "payload": "FolderChangeRefused",
+      "scoped": false
+    },
+    {
       "name": "chats.openChanged",
       "payload": "OpenChat",
       "scoped": false
@@ -2863,6 +2913,11 @@
     {
       "name": "channels.appReply",
       "payload": "ChannelAppReplyEvent",
+      "scoped": true
+    },
+    {
+      "name": "channels.answerGone",
+      "payload": "ChannelAnswerChanged",
       "scoped": true
     },
     {

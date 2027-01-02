@@ -14,6 +14,7 @@ import 'package:conduit_core/features/chat/providers/conversation_title_generati
 import 'package:conduit_core/models/conversation.dart';
 import 'package:conduit_core/models/model.dart';
 import 'package:conduit_core/models/server_config.dart';
+import 'package:conduit_core/models/user.dart';
 import 'package:conduit_core/providers/app_providers.dart';
 import 'package:conduit_core/services/api_service.dart';
 import 'package:conduit_core/services/worker_manager.dart';
@@ -29,7 +30,12 @@ import 'package:conduit_core/sync/push_sync.dart';
 import 'package:conduit_core/sync/sync_engine.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
 import 'package:drift/drift.dart'
-    show ApplyInterceptor, QueryExecutor, QueryInterceptor, driftRuntimeOptions;
+    show
+        ApplyInterceptor,
+        driftRuntimeOptions,
+        QueryExecutor,
+        QueryInterceptor,
+        Value;
 import 'package:drift/native.dart';
 import 'package:riverpod/riverpod.dart';
 import 'package:test/test.dart';
@@ -41,6 +47,12 @@ import '../../../support/openwebui_session_tokens.dart';
 const _chatId = 'chat-1';
 const _title = 'The drawer';
 const _renamed = 'The shelf question';
+
+/// A title as it is stored, and the name Rename starts from and gives back.
+const _unchanged = [
+  (stored: _title, name: _title),
+  (stored: 'The drawer\nand its key', name: 'The drawer and its key'),
+];
 
 /// The title's own requests, against [server]: the rename held at [gate],
 /// or refused with [failure].
@@ -61,6 +73,9 @@ final class _ServerApi extends ApiService {
   Object? failure;
 
   final Completer<void> titleAsked = Completer<void>();
+
+  /// Holds the model's title until completed, when set.
+  Completer<void>? titleGate;
 
   @override
   Future<void> updateConversation(
@@ -89,8 +104,9 @@ final class _ServerApi extends ApiService {
     required List<Map<String, dynamic>> messages,
     String? chatId,
     ApiAuthSnapshot? authSnapshot,
-  }) => _send('title', authSnapshot, () {
+  }) => _send('title', authSnapshot, () async {
     if (!titleAsked.isCompleted) titleAsked.complete();
+    await titleGate?.future;
     return generatedTitle;
   });
 
@@ -247,8 +263,22 @@ final class _LockRequests implements ConversationLocks {
       (_asked[chatId] ??= Completer<void>()).future;
 
   @override
-  Future<T> runExclusive<T>(String chatId, Future<T> Function() action) {
-    final queued = inner.runExclusive(chatId, action);
+  Future<T> runExclusive<T>(String chatId, Future<T> Function() action) =>
+      _noted(chatId, inner.runExclusive(chatId, action));
+
+  @override
+  Future<T> runTurnWrite<T>(String chatId, Future<T> Function() action) =>
+      _noted(chatId, inner.runTurnWrite(chatId, action));
+
+  @override
+  Future<T> runInBackground<T>(String chatId, Future<T> Function() action) =>
+      _noted(chatId, inner.runInBackground(chatId, action));
+
+  @override
+  Future<T> lend<T>(String chatId, Future<T> request) =>
+      inner.lend(chatId, request);
+
+  Future<T> _noted<T>(String chatId, Future<T> queued) {
     _asked.remove(chatId)?.complete();
     return queued;
   }
@@ -274,6 +304,10 @@ final class _LockRequests implements ConversationLocks {
 final class _NoPulls extends SyncEngine {
   @override
   Future<PullResult?> requestPull({required String reason}) async => null;
+
+  /// The test sends what is queued.
+  @override
+  Future<void> drainNowForDatabase(AppDatabase expectedDatabase) async {}
 }
 
 final class _NoCompletions implements RequestCompletionRunner {
@@ -288,6 +322,15 @@ final class _Clock implements SyncClock {
   @override
   int nowEpochSeconds() => 7000;
 }
+
+/// Somebody else than whose the chats are: those are renamed on their server
+/// first.
+const _guest = User(
+  id: 'someone-else',
+  username: 'user',
+  email: 'user@example.test',
+  role: 'user',
+);
 
 void main() {
   late FakeOpenWebUiServer server;
@@ -335,6 +378,7 @@ void main() {
         ...openWebUiStorageOpenOverrides(database: db),
         apiServiceProvider.overrideWithValue(api),
         openWebUiAuthSessionEpochProvider.overrideWithValue(Object()),
+        currentUserProvider2.overrideWithValue(_guest),
         chatLocksProvider.overrideWithValue(locks),
         modelsProvider.overrideWith(_NoModels.new),
         conversationsProvider.overrideWith(_NoConversations.new),
@@ -383,6 +427,11 @@ void main() {
 
   Future<String?> storedTitle() async =>
       (await db.chatsDao.getChat(_chatId))?.title;
+
+  Future<void> storeTitle(String title) =>
+      (db.update(db.chats)..where((c) => c.id.equals(_chatId))).write(
+        ChatsCompanion(title: Value(title)),
+      );
 
   Future<Object?> storedServerTitle() async {
     final row = await db.chatsDao.getChat(_chatId);
@@ -665,6 +714,7 @@ void main() {
           chatLocksProvider.overrideWithValue(locks),
           modelsProvider.overrideWith(_NoModels.new),
           isAuthenticatedProvider2.overrideWithValue(true),
+          currentUserProvider2.overrideWithValue(_guest),
           reviewerModeProvider.overrideWithValue(false),
           socketServiceProvider.overrideWithValue(null),
           syncEngineProvider.overrideWith(_NoPulls.new),
@@ -724,48 +774,55 @@ void main() {
     }
   });
 
-  test('the name a chat has, given again, is sent nowhere, and its waiting '
-      'request asks for no other', () async {
-    await db.outboxDao.enqueue(
-      kind: OutboxKind.requestCompletion,
-      chatId: _chatId,
-      payload: const RequestCompletionPayload(
-        assistantMessageId: 'm2',
-        model: 'llama3',
-      ).toJson(),
-    );
+  for (final (:stored, :name) in _unchanged) {
+    test('the name a chat has, given again, is sent nowhere, and its waiting '
+        'request asks for no other: ${jsonEncode(stored)}', () async {
+      await storeTitle(stored);
+      await db.outboxDao.enqueue(
+        kind: OutboxKind.requestCompletion,
+        chatId: _chatId,
+        payload: const RequestCompletionPayload(
+          assistantMessageId: 'm2',
+          model: 'llama3',
+        ).toJson(),
+      );
 
-    await renameOpenWebUiConversation(container, _chatId, _title);
+      await renameOpenWebUiConversation(container, _chatId, name);
 
-    expect(api.sent, isEmpty);
-    expect(await db.outboxDao.completionNamed(_chatId, 'm2'), isTrue);
-  });
+      expect(api.sent, isEmpty);
+      expect(await db.outboxDao.completionNamed(_chatId, 'm2'), isTrue);
+      expect(await storedTitle(), stored);
+    });
+  }
 
   for (final (made, title) in [
     (ConversationTitleOutcome.saved, _renamed),
     (ConversationTitleOutcome.unchanged, _title),
   ]) {
-  test('a title asked for by hand is a choice, ${made.name}: a waiting request '
-      'asks for no other', () async {
-    api.generatedTitle = title;
-    await db.outboxDao.enqueue(
-      kind: OutboxKind.requestCompletion,
-      chatId: _chatId,
-      payload: const RequestCompletionPayload(
-        assistantMessageId: 'm2',
-        model: 'llama3',
-      ).toJson(),
-    );
+    test(
+      'a title asked for by hand is a choice, ${made.name}: a waiting request '
+      'asks for no other',
+      () async {
+        api.generatedTitle = title;
+        await db.outboxDao.enqueue(
+          kind: OutboxKind.requestCompletion,
+          chatId: _chatId,
+          payload: const RequestCompletionPayload(
+            assistantMessageId: 'm2',
+            model: 'llama3',
+          ).toJson(),
+        );
 
-    final answer = await generateConversationTitle(
-      container,
-      _chatId,
-      selectedModelId: 'llama3',
-    );
+        final answer = await generateConversationTitle(
+          container,
+          _chatId,
+          selectedModelId: 'llama3',
+        );
 
-    expect(answer.outcome, made);
-    expect(await db.outboxDao.completionNamed(_chatId, 'm2'), isTrue);
-  });
+        expect(answer.outcome, made);
+        expect(await db.outboxDao.completionNamed(_chatId, 'm2'), isTrue);
+      },
+    );
   }
 
   test('a rename the server refuses leaves the chat its title', () async {
@@ -777,6 +834,189 @@ void main() {
     );
     expect(await storedTitle(), _title);
     expect(serverTitle(), _title);
+  });
+
+  group('a chat of the account\'s own is renamed here first', () {
+    late ProviderContainer own;
+
+    setUp(() async {
+      own = ProviderContainer(
+        overrides: [
+          ...openWebUiStorageOpenOverrides(database: db),
+          apiServiceProvider.overrideWithValue(api),
+          openWebUiAuthSessionEpochProvider.overrideWithValue(Object()),
+          currentUserProvider2.overrideWithValue(
+            _guest.copyWith(id: FakeOpenWebUiServer.userId),
+          ),
+          chatLocksProvider.overrideWithValue(locks),
+          modelsProvider.overrideWith(_NoModels.new),
+          conversationsProvider.overrideWith(_NoConversations.new),
+          syncEngineProvider.overrideWith(_NoPulls.new),
+        ],
+      );
+      addTearDown(own.dispose);
+      await own.read(conversationsProvider.future);
+      own
+          .read(conversationsProvider.notifier)
+          .upsertConversation(
+            Conversation(
+              id: _chatId,
+              title: _title,
+              createdAt: DateTime.utc(2026, 11, 1),
+              updatedAt: DateTime.utc(2026, 11, 1),
+            ),
+          );
+    });
+
+    Future<void> rename() =>
+        renameOpenWebUiConversation(own, _chatId, _renamed);
+
+    /// Shown and stored here, before and after it was sent.
+    Future<void> checkRenamed() async {
+      for (final sent in [false, true]) {
+        if (sent) {
+          await drainer.drain();
+          await pull.pullChat(_chatId);
+          expect(serverTitle(), _renamed);
+          expect(await storedServerTitle(), _renamed);
+        }
+        await locks.runExclusive(_chatId, () async {});
+        expect(await storedTitle(), _renamed);
+        expect(
+          own.read(conversationsProvider).requireValue.single.title,
+          _renamed,
+        );
+      }
+      expect(api.sent, isNot(contains('save')));
+    }
+
+    test('also while a pull that read it before is stored', () async {
+      final released = Completer<void>();
+      client.readGate = released.future;
+      final pulling = pull.pullChat(_chatId);
+      await client.read.future;
+
+      await rename();
+      released.complete();
+      await pulling;
+
+      await checkRenamed();
+    });
+
+    test('also while a save of it is on its way', () async {
+      await queueSave();
+      final held = Completer<void>(), sent = Completer<void>();
+      client
+        ..updateChatGate = held.future
+        ..onUpdateChat = (_, _) {
+          if (!sent.isCompleted) sent.complete();
+        };
+      final draining = drainer.drain();
+      await sent.future;
+
+      await rename();
+      expect(await storedTitle(), _renamed);
+      held.complete();
+      await draining;
+
+      await checkRenamed();
+    });
+
+    test('and an older title from its server doesn\'t replace it', () async {
+      await rename();
+      own
+          .read(conversationsProvider.notifier)
+          .applyServerGeneratedTitle(_chatId, 'Made by the server');
+
+      await checkRenamed();
+    });
+
+    test('and a title being generated leaves it', () async {
+      api
+        ..generatedTitle = 'Made by the model'
+        ..titleGate = Completer<void>();
+      final generating = generateConversationTitle(
+        own,
+        _chatId,
+        selectedModelId: 'llama3',
+      );
+      await api.titleAsked.future;
+      await rename();
+      api.titleGate!.complete();
+
+      expect((await generating).outcome, ConversationTitleOutcome.kept);
+      await checkRenamed();
+    });
+
+    for (final (how, titles) in [
+      ('chosen', [_renamed]),
+      ('chosen again after another', [_renamed, _title]),
+      ('confirmed', [_title]),
+    ]) {
+      test('and a title $how while the server takes the model\'s stays, there '
+          'too', () async {
+        api
+          ..generatedTitle = 'Made by the model'
+          ..gate = Completer<void>();
+        final generating = generateConversationTitle(
+          own,
+          _chatId,
+          selectedModelId: 'llama3',
+        );
+        await api.asked.future;
+        for (final title in titles) {
+          await renameOpenWebUiConversation(own, _chatId, title);
+        }
+        api.gate!.complete();
+
+        expect((await generating).outcome, ConversationTitleOutcome.kept);
+        expect(await storedTitle(), titles.last);
+        expect(
+          own.read(conversationsProvider).requireValue.single.title,
+          titles.last,
+        );
+        await drainer.drain();
+        await pull.pullChat(_chatId);
+        expect(serverTitle(), titles.last);
+        expect(await storedTitle(), titles.last);
+      });
+    }
+
+    test('and a later one of another device stays', () async {
+      const elsewhere = 'Renamed on another device';
+      await rename();
+      await drainer.drain();
+      server
+        ..tick(200)
+        ..updateChat(_chatId, {'title': elsewhere});
+      await pull.pullChat(_chatId);
+
+      expect(await storedTitle(), elsewhere);
+      await queueSave();
+      await drainer.drain();
+      expect(serverTitle(), elsewhere);
+    });
+
+    for (final (:stored, :name) in _unchanged) {
+      test('with the name it has, it sends nothing, and its waiting request '
+          'asks for no other: ${jsonEncode(stored)}', () async {
+        await storeTitle(stored);
+        await db.outboxDao.enqueue(
+          kind: OutboxKind.requestCompletion,
+          chatId: _chatId,
+          payload: const RequestCompletionPayload(
+            assistantMessageId: 'm2',
+            model: 'llama3',
+          ).toJson(),
+        );
+
+        await renameOpenWebUiConversation(own, _chatId, name);
+
+        expect((await db.outboxDao.pendingChatEdits(_chatId)).title, isFalse);
+        expect(await db.outboxDao.completionNamed(_chatId, 'm2'), isTrue);
+        expect(await storedTitle(), stored);
+      });
+    }
   });
 
   group('in the database of the account the title was written in', () {
@@ -1108,7 +1348,10 @@ void main() {
       }
     }
 
-    for (final (label, title) in [('no title', ''), ('the same title', _title)]) {
+    for (final (label, title) in [
+      ('no title', ''),
+      ('the same title', _title),
+    ]) {
       test('$label written for a session that has changed since is nothing to '
           'tell the next one', () async {
         api

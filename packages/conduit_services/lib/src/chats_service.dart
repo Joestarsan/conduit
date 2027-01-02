@@ -3,9 +3,12 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart' show DioException, DioExceptionType;
 
+import 'package:conduit_core/features/hermes/providers/hermes_thoughts_shown.dart';
 import 'package:conduit_core/features/hermes/services/hermes_answer_text.dart'
     show withThoughts, withWordsAlone;
 import 'package:conduit_core/features/artifacts/made_item_opening.dart';
+import 'package:conduit_core/features/hermes/models/hermes_shown.dart';
+import 'package:conduit_core/features/hermes/providers/hermes_is_here.dart';
 import 'package:conduit_core/features/chat/server_speech/own_speech.dart'
     show AnswerOwner, AnswerWriter, speechAccounts, writerOf, writerOfVersion;
 import 'package:conduit_core/features/chat/providers/chat_providers.dart'
@@ -17,6 +20,7 @@ import 'package:conduit_core/features/chat/providers/chat_providers.dart'
         pinConversation,
         OpenWebUiAccountChangedException,
         renameLibreChatConversation,
+        sendQuestionsPutBack,
         renameOpenWebUiConversation,
         chatActionAvailability,
         chatMenuAvailability,
@@ -31,6 +35,7 @@ import 'package:conduit_core/features/chat/providers/chat_providers.dart'
         markAllConversationsRead,
         markAllConversationsReadOffered,
         markAllConversationsReadRetryable,
+        unansweredAllReadsProvider,
         markConversationUnread,
         moveOpenWebUiConversation,
         isChatStreamingProvider,
@@ -42,7 +47,7 @@ import 'package:conduit_core/features/chat/providers/chat_providers.dart'
         ChatShareLinkState,
         ShareLinkUnavailable;
 import 'package:conduit_core/features/librechat/providers/librechat_providers.dart'
-    show libreChatCapabilitiesProvider;
+    show libreChatSharingOfferedProvider;
 import 'package:conduit_core/features/librechat/providers/librechat_sync_providers.dart'
     show
         LibreChatChatUnavailableException,
@@ -52,6 +57,7 @@ import 'package:conduit_core/features/librechat/services/librechat_errors.dart'
     show LibreChatApiException, LibreChatSessionExpiredException;
 import 'package:conduit_core/features/librechat/services/librechat_sync_engine.dart'
     show LibreChatSyncEngine;
+import 'package:conduit_core/services/server_said.dart';
 import 'package:conduit_core/services/shown_answers.dart';
 import 'package:conduit_core/models/chat_title.dart';
 import 'package:conduit_core/services/connectivity_service.dart'
@@ -62,7 +68,7 @@ import 'package:conduit_core/features/chat/providers/queued_completion_provider.
 import 'package:conduit_core/features/chat/providers/openwebui_ran_out_questions.dart';
 import 'package:conduit_core/features/chat/utils/shown_question_text.dart';
 import 'package:conduit_core/features/chat/services/chat_branch_service.dart'
-    show ChatBranchException, ChatBranchFailure;
+    show ChatBranchException, ChatBranchFailure, ChatBranchStands;
 import 'package:conduit_core/features/chat/utils/chat_share_url.dart';
 import 'package:conduit_core/features/chat/utils/server_written_messages.dart'
     show serverWrittenRows;
@@ -165,7 +171,7 @@ import 'package:conduit_core/providers/account_change_chats.dart'
     show ChatOwner;
 import 'package:conduit_core/utils/unicode_prefix.dart';
 import 'package:conduit_markdown/conduit_markdown.dart'
-    show anyDetailsBlocks, withoutBlocks;
+    show anyDetailsBlocks, spokenAroundPluginDrawings, withoutBlocks;
 import 'package:conduit_protocol/conduit_protocol.dart';
 import 'package:riverpod/misc.dart' show ProviderListenable;
 import 'package:riverpod/riverpod.dart';
@@ -178,6 +184,7 @@ export 'answer_presentations.dart' show answerModelNameOf;
 import 'folder_summaries.dart';
 import 'librechat_copy_error.dart';
 import 'openwebui_answers.dart';
+import 'server_said_args.dart';
 export 'folder_summaries.dart';
 import 'block_parser_worker.dart';
 import 'chat_pictures.dart';
@@ -186,6 +193,7 @@ import 'chat_versions.dart';
 import 'direct_files_service.dart';
 import 'event_bus.dart';
 import 'exported_chat.dart';
+import 'folder_action_refusal.dart';
 import 'message_blocks.dart';
 import 'queued_completions_service.dart';
 import 'server_rules.dart';
@@ -194,8 +202,10 @@ import 'shared_link_chats.dart';
 import 'speech_service.dart' show ReadAloudAnswer;
 import 'stored_chat.dart';
 import 'temporary_chats.dart';
+import 'tool_line.dart';
 import 'hermes_service.dart';
 
+part 'chats_service_all_reads.dart';
 part 'chats_service_compact.dart';
 part 'chats_service_message.dart';
 part 'chats_service_on_server.dart';
@@ -211,12 +221,14 @@ part 'chats_service_share.dart';
 /// [menu] is what its menus offer (the core's `chatMenuAvailability`); a
 /// caller without a container leaves them all off. [generating] says an
 /// answer is being written in it, and [awaitingApproval] that it waits for
-/// a tool call's approval.
+/// a tool call's approval. [readMeanwhile] says that a Mark All as Read on its
+/// way reads it.
 ChatSummary chatSummaryOf(
   Conversation conversation, {
   required String? currentUserId,
   bool generating = false,
   bool awaitingApproval = false,
+  bool readMeanwhile = false,
   ChatMenuAbilities menu = const ChatMenuAbilities(),
 }) => ChatSummary(
   id: conversation.id,
@@ -232,7 +244,9 @@ ChatSummary chatSummaryOf(
   // needs to show a badge.
   shared: (conversation.shareId ?? '').isNotEmpty,
   readOnly: isReadOnlySharedConversation(conversation, currentUserId),
-  unread: isConversationUnread(conversation, generating: generating),
+  unread:
+      !readMeanwhile &&
+      isConversationUnread(conversation, generating: generating),
   onDevice: isDirectLocalConversation(conversation),
   answering: generating,
   awaitingApproval: awaitingApproval,
@@ -337,6 +351,7 @@ final class ChatsService {
     MessageBlocks? blocks,
     BlockParser? blockParser,
     QueuedCompletionsService? queued,
+    this.listsFoldersBeingMade = false,
   }) : _events = events,
        _hermes = hermes,
        _queued = queued,
@@ -348,9 +363,11 @@ final class ChatsService {
        _temporary = temporary ?? TemporaryChats() {
     if (events != null) {
       _announceListChanges();
+      _announceAllReads();
       _announceSync();
       _announceConnectivity();
       _announceRemaps();
+      _announceToolLines();
     }
   }
 
@@ -422,8 +439,22 @@ final class ChatsService {
   void dispose() {
     unawaited(_connectivity?.cancel());
     unawaited(_remaps?.cancel());
+    _toolLines?.close();
     if (_ownsBlockParser) _blockParser.close();
   }
+
+  ProviderSubscription<Object?>? _toolLines;
+
+  /// Whether a chat was read with a line about a tool since the windows were last
+  /// told to read theirs again.
+  bool _readToolLine = false;
+
+  void _announceToolLines() =>
+      _toolLines = whenToolLinesChange(_container, () {
+        if (!_readToolLine) return;
+        _readToolLine = false;
+        _events?.emit(ConduitEventSpecs.chatsChanged, const ChatsChanged());
+      });
 
   StreamSubscription<RemapEvent>? _remaps;
 
@@ -502,6 +533,13 @@ final class ChatsService {
   /// batch would have every window list two hundred conversations a dozen
   /// times in a row.
   void _announceListChanges() {
+    // Folders are shown changed while the server is asked, so at once.
+    for (final changed in [
+      foldersShownOtherwiseProvider,
+      foldersBeingMadeProvider,
+    ]) {
+      _container.listen<Object?>(changed, (_, _) => _folderChanged());
+    }
     Timer? pending;
     _container.listen<AsyncValue<List<Conversation>>>(conversationsProvider, (
       previous,
@@ -542,8 +580,7 @@ final class ChatsService {
 
     follow(openWebUiChatActionAllowedProvider('export'));
     follow(openWebUiChatPermissionsProvider);
-    // As last loaded: a read that fails and is retried says nothing new.
-    follow(libreChatCapabilitiesProvider.select((state) => state.value));
+    follow(libreChatSharingOfferedProvider);
     follow(chatMarkUnreadSupportedProvider);
     follow(foldersAvailableProvider);
     follow(isOnlineProvider);
@@ -555,6 +592,10 @@ final class ChatsService {
   }
 
   final ProviderContainer _container;
+
+  /// Whether a folder that the server is asked to make is listed already, with an
+  /// id of [kFolderBeingMadePrefix] and nothing to do with it.
+  final bool listsFoldersBeingMade;
 
   /// Where a background refresh announces that it landed. Optional so a test
   /// that only reads the list does not have to build one.
@@ -671,7 +712,13 @@ final class ChatsService {
   /// the sidebar a flat list, not a broken one.
   Future<List<FolderSummary>> _folders() async {
     try {
-      final folders = await readSettled(_container, foldersProvider.future);
+      final listed = await readSettled(_container, foldersProvider.future);
+      final folders = listsFoldersBeingMade
+          ? foldersWithThoseBeingMade(
+              listed,
+              _container.read(foldersBeingMadeProvider),
+            )
+          : listed;
       // Open or closed as the phone's sidebar shows it now, where one is.
       final shown = _container.read(expandedFoldersProvider);
       return <FolderSummary>[
@@ -844,7 +891,12 @@ final class ChatsService {
   /// not an error worth a banner.
   Future<ChatDetail?> get(String id) async {
     final account = captureAccount();
-    final chat = await _get(id);
+    bool isWritten() => turns?.isRunning(id) ?? false;
+    final was = isWritten();
+    var chat = await _get(id);
+    // Its answer ended meanwhile: this can have it as before that, and nothing tells
+    // the window of it once more.
+    if (was && !isWritten()) chat = await _get(id);
     final pictures = this.pictures;
     if (chat == null || pictures == null) return chat;
     final messages = await pictures.named(
@@ -1001,6 +1053,9 @@ final class ChatsService {
           chatId: id,
           hermes: state,
           answeredBy: other?.connectionName,
+          itsHermesIsHere: other == null
+              ? null
+              : hermes.connection.isHere(other.connection),
           abilities: abilities,
           olderUnloaded: hermes.hasOlder(sessionId),
         );
@@ -1101,8 +1156,6 @@ final class ChatsService {
       );
       if (!account.isCurrent) return null;
       if (_notRead(error) case final notRead?) throw notRead;
-      // Any other transcript that will not load is worth showing the envelope
-      // for rather than pretending the conversation does not exist.
     }
     final conversation = full ?? summary;
     if (conversation == null) return null;
@@ -1120,7 +1173,13 @@ final class ChatsService {
     final outbox = await _queued?.forChat(id);
     var abilities = await _abilities(conversation, temporary: appTemporary);
     final parsedMessages = await _messages(
-      conversation.messages,
+      mutations.withAnswerServerWrites(
+        _container,
+        id,
+        mutations.withFollowedLibreChatQuestion(
+            turns?.scopeOf(id), id, conversation.messages),
+        ownerId: conversation.userId,
+      ),
       chatId: id,
       readOnly: opened.readOnly,
       answering: opened.answering,
@@ -1174,7 +1233,8 @@ final class ChatsService {
   }
 
   /// Why a chat whose load failed with [error] could not be read; null where
-  /// its server has no such chat, or that can't be told.
+  /// it is gone. A window that is told of an empty chat shows it so, over what it
+  /// had of it.
   static RpcError? _notRead(Object error) {
     final code = switch (error) {
       DioException() => switch (mutations.sharedChatRefusal(error)) {
@@ -1186,7 +1246,8 @@ final class ChatsService {
       LibreChatSessionExpiredException() => ConduitErrorCodes.sessionExpired,
       LibreChatApiException(statusCode: 404) => null,
       LibreChatApiException() => failedOrNotReachedCode(error),
-      _ => null,
+      LibreChatChatUnavailableException() || ChatNotKeptException() => null,
+      _ => ConduitErrorCodes.internal,
     };
     return code == null
         ? null
@@ -1339,54 +1400,6 @@ final class ChatsService {
           temporary ||
           (id != null && (_temporary.contains(id) || isTemporaryChat(id))),
     );
-  }
-
-  /// What a failed run says. The server refusing because its settings
-  /// changed (code execution off, another engine) reads them again, so the
-  /// offer follows.
-  RpcError _runCodeError(DioException error) {
-    final status = error.response?.statusCode;
-    // A proxy in front of the server gave up waiting: the code may still
-    // run there, so this is no refusal.
-    if (status == 502 || status == 503 || status == 504) {
-      return RpcError(
-        code: ConduitErrorCodes.connectionFailed,
-        args: <String, String>{'status': '$status', 'outcome': 'unknown'},
-        debugMessage: error.message,
-      );
-    }
-    if (status == 400 || status == 403) {
-      unawaited(
-        _container
-            .read(backendConfigProvider.notifier)
-            .refresh()
-            .catchError((Object _) {}),
-      );
-    }
-    if (status != null) {
-      return RpcError(
-        code: status == 401
-            ? ConduitErrorCodes.sessionExpired
-            : ConduitErrorCodes.serverError,
-        args: <String, String>{'status': '$status'},
-        debugMessage: error.message,
-      );
-    }
-    return switch (error.type) {
-      // A request held back for another sign-in never went out.
-      DioExceptionType.cancel => const RpcError(
-        code: ConduitErrorCodes.sessionExpired,
-        args: <String, String>{'reason': 'account'},
-        debugMessage: 'the sign-in changed before the code was sent',
-      ),
-      // No answer came back. A connection reset after the code went out
-      // reads as a connection error too, so it may have run.
-      _ => RpcError(
-        code: ConduitErrorCodes.connectionFailed,
-        args: const <String, String>{'outcome': 'unknown'},
-        debugMessage: error.message,
-      ),
-    };
   }
 
   /// The core's chat search ([searchChats]), as the phone's sidebar runs
@@ -1613,6 +1626,15 @@ final class ChatsService {
     _announceChange(ChatsChanged(chatId: chatId));
   }
 
+  /// Tells the windows of a change of [chatId] that is stored here already.
+  Future<void> _changedHere(String chatId) async {
+    final account = AccountScope.capture(_container);
+    chatId = await _current(chatId);
+    if (!account.isCurrent) return;
+    _container.invalidate(loadConversationProvider(chatId));
+    _announceChange(ChatsChanged(chatId: chatId));
+  }
+
   static List<TagDto> _tagsFrom(List<Map<String, dynamic>> rows) => <TagDto>[
     for (final row in rows)
       if (row['id'] != null)
@@ -1623,7 +1645,8 @@ final class ChatsService {
   // Mutations
   // -----------------------------------------------------------------------
   //
-  // Each writes to the server and then republishes the conversation list,
+  // A name, folder, pin or archive is kept here first and sent behind the
+  // answer. The rest writes to the server and then republishes the list,
   // because `conversationsProvider` is a projection of the local database
   // and the server write does not touch it. Without the refresh the sidebar
   // keeps showing the old title until something else happens to invalidate
@@ -1656,16 +1679,13 @@ final class ChatsService {
       return _refresh();
     }
     _refuseSignedOut();
-    final session = _container.read(openWebUiAuthSessionEpochProvider);
-    // In the chat's lock, so a save of the chat under way cannot put back
-    // the title it read before.
     final current = await _asSession(
       'the chat was renamed',
       () => renameOpenWebUiConversation(_container, id, trimmed),
     );
     // Renamed in an account signed out of since: not one of these chats.
-    if (current) await _afterEnvelopeChange(id, madeIn: session);
-    return _refresh([id]);
+    if (current) await _changedHere(id);
+    return _relist();
   }
 
   Future<ChatList> setPinned(String id, {required bool value}) async {
@@ -1675,22 +1695,26 @@ final class ChatsService {
     } else if (_isLibreChat(id)) {
       await pinConversation(_container, _libreChatScoped(id), value);
     } else {
-      final session = _container.read(openWebUiAuthSessionEpochProvider);
-      final sentAs = await _pinOnServer(id, value);
-      _onOpenChat(
-        id,
-        sentAs,
-        session,
-        (open) => open.copyWith(pinned: value),
+      _refuseSignedOut();
+      await _asSession(
+        'the chat was pinned',
+        () => pinConversation(
+          _container,
+          ChatStorageIdentity(
+            rawId: ChatStorageIdentity.parse(id).rawId,
+            storage: ChatStorageKind.openWebUi,
+          ).scopedId,
+          value,
+        ),
       );
     }
-    return _refresh([id]);
+    return _relist();
   }
 
   Future<ChatList> setArchived(String id, {required bool value}) async {
     if (_moved(id) case final moved?) id = await moved;
     await _archive(id, value);
-    return _refresh([id]);
+    return _relist();
   }
 
   /// Direct's local chats and LibreChat's are archived where they are kept;
@@ -1705,19 +1729,23 @@ final class ChatsService {
     }
     // The chat the app shows leaves the screen by the core's rule, as the
     // sidebar's archive leaves it; brought back, it stays, unarchived.
+    _refuseSignedOut();
     final session = _container.read(openWebUiAuthSessionEpochProvider);
-    var sentAs = id;
-    await archiveOpenWebUiConversation(_container, id, value, () async {
-      final sent = await _onServer(
+    final sentAs = await _asSession(
+      'the chat was archived',
+      () => archiveOpenWebUiConversation(
+        _container,
         id,
-        'the chat was archived',
-        (api, id) => api.archiveConversation(id, value),
-        store: (database, id) =>
-            database.chatsDao.updateEnvelope(id, archived: Value(value)),
-        unsent: (database, id) => _archiveUnsent(database, id, value),
-      );
-      return sentAs = sent.id;
-    });
+        value,
+        () async => (await _onServer(
+          id,
+          'the chat was archived',
+          (api, id) => api.archiveConversation(id, value),
+          store: (database, id) =>
+              database.chatsDao.updateEnvelope(id, archived: Value(value)),
+        )).id,
+      ),
+    );
     if (!value) {
       _onOpenChat(
         id,
@@ -1763,7 +1791,7 @@ final class ChatsService {
   Future<ChatList> delete(String id) async {
     if (_moved(id) case final moved?) id = await moved;
     await _deleteNow(id);
-    return _refresh();
+    return _relist();
   }
 
   bool _isOpen(String id) =>
@@ -1817,10 +1845,17 @@ final class ChatsService {
       await mutations.deleteConversation(_container, _libreChatScoped(id));
     } else {
       _refuseSignedOut();
-      await _asSession(
+      final (:gone) = await _asSession(
         'the chat was deleted',
         () => mutations.deleteConversation(_container, id),
       );
+      // Its server may refuse, and the chat is back then with its files.
+      unawaited(
+        gone.then((gone) async {
+          if (gone) await directFiles?.releaseChat(id);
+        }),
+      );
+      return;
     }
     await directFiles?.releaseChat(id);
   }
@@ -1874,9 +1909,7 @@ final class ChatsService {
               await _deleteNow(id);
             }
           case BulkChatAction.move:
-            final session = _container.read(openWebUiAuthSessionEpochProvider);
             await _moveToFolder(id, request.folderId);
-            await _afterEnvelopeChange(id, madeIn: session);
         }
       } on Object catch (error) {
         DebugLogger.error(
@@ -1889,7 +1922,7 @@ final class ChatsService {
       }
     }
     account.require('the last chat was changed');
-    final list = await _refresh(request.chatIds);
+    final list = await _relist();
     account.require('the list was read');
     return BulkChatsResult(list: list, failed: failed);
   }
@@ -1920,7 +1953,7 @@ final class ChatsService {
               preview: _preview(
                 row.role == 'user'
                     ? shownQuestionText(row.content)
-                    : row.content,
+                    : spokenAroundPluginDrawings(row.content),
               ),
               // Stored as Open WebUI sends it, in seconds.
               timestampMs: row.createdAt * 1000,
@@ -1937,9 +1970,9 @@ final class ChatsService {
   /// The core's own branch switch, as a phone's version pager and version
   /// list make it: the newest reply down from there becomes the chat's
   /// current message, stored and queued for the server under the chat's lock,
-  /// then sent. With [ChatCurrent.alternativeTo] the message must be another
-  /// answer to the same message in the same role (Continue from This
-  /// Response). Refused while the chat is answering.
+  /// and sent behind the answer. With [ChatCurrent.alternativeTo] the message
+  /// must be another answer to the same message in the same role (Continue from
+  /// This Response). Refused while the chat is answering.
   Future<ChatDetail?> setCurrent(ChatCurrent request) async {
     final account = AccountScope.capture(_container);
     if (_moved(request.chatId) case final moved?) {
@@ -1969,7 +2002,7 @@ final class ChatsService {
     _refuseWhileAnswering(request.chatId);
     _refuseWhileAnswering(loadedAs);
     var conversation = await _loadFor(account, loadedAs);
-    Future<String> select() async {
+    Future<void> select(ChatBranchStands stands) async {
       // Made again after a drain, which moves a chat made here to its
       // server id: the chat as it goes now.
       final chatId = await _current(request.chatId);
@@ -1978,23 +2011,20 @@ final class ChatsService {
         conversation = await _loadFor(account, chatId);
       }
       try {
-        return (await selectChatBranch(
+        await selectChatBranch(
           _container,
           conversation: conversation,
           messageId: request.messageId,
           alternativeTo: request.alternativeTo,
-        )).leafId;
+          stands: stands,
+        );
       } on ChatBranchException catch (error) {
         throw branchError(error);
       }
     }
 
-    final leaf = await select();
-    // Sent now, so the server's copy (and another device) has it before the
-    // window reads the chat again.
-    await _drain();
-    // The drain stores a chat made here, which moves it to its server id.
-    await _confirmBranch(request.chatId, leaf, select, account);
+    final choice = await _chooseBranch(select);
+    _inBackground(_confirmBranch(request.chatId, choice, select, account));
     // The choice stands. An account in charge since is told nothing of it,
     // and the chat is not read under it.
     if (!account.isCurrent) return null;
@@ -2007,16 +2037,41 @@ final class ChatsService {
     return get(chatId);
   }
 
+  /// The last choice made here in each chat, until its check is over
+  /// ([_confirmBranch]). One without a server id takes none.
+  final Map<String, _BranchChoice> _lastChosen = <String, _BranchChoice>{};
+
+  final Set<Future<void>> _background = <Future<void>>{};
+
+  void _inBackground(Future<void> work) {
+    late final Future<void> over;
+    over = work
+        .catchError((Object error) {
+          DebugLogger.error(
+            'background-send-failed',
+            scope: 'daemon/chats',
+            error: error,
+          );
+        })
+        .whenComplete(() => _background.remove(over));
+    _background.add(over);
+  }
+
+  /// Once what the changes answered so far still send and check is over.
+  Future<void> sent() => Future.wait([..._background]);
+
   /// Sends what this account has queued for the server, for at most a few
   /// seconds; a slow server gets it with the next sync.
   Future<void> _drain() async {
     final database = _container.read(appDatabaseProvider);
     if (database == null) return;
     try {
-      await _container
-          .read(syncEngineProvider.notifier)
-          .drainNowForDatabase(database)
-          .timeout(const Duration(seconds: 5));
+      await Future.any<void>([
+        _container
+            .read(syncEngineProvider.notifier)
+            .drainNowForDatabase(database),
+        _pause(const Duration(seconds: 5)),
+      ]);
     } on Object catch (error) {
       DebugLogger.error('drain-failed', scope: 'daemon/chats', error: error);
     }
@@ -2153,7 +2208,7 @@ final class ChatsService {
       ChatBranchFailure.forkUnsupported => ConduitErrorCodes.unsupported,
       ChatBranchFailure.forkFailed => ConduitErrorCodes.serverError,
     },
-    args: <String, String>{'reason': error.reason.name},
+    args: <String, String>{'reason': error.reason.name, ...saidArgs(error.said)},
     debugMessage: 'the branch operation was refused: ${error.reason.name}',
   );
 
@@ -2488,7 +2543,7 @@ final class ChatsService {
   }
 
   /// Save, or Save as Copy, on an answer edited in place: the core's
-  /// [editChatAnswer], stored and queued under the chat's lock, then sent.
+  /// [editChatAnswer], stored under the chat's lock and sent behind the answer.
   /// Refused while the chat is answering. Answers with the chat afterwards.
   Future<ChatDetail?> editAnswer(EditAnswer request) async {
     final account = AccountScope.capture(_container);
@@ -2544,7 +2599,7 @@ final class ChatsService {
   }
 
   /// Runs [change] on the stored copy of [chatId] once no answer runs in it,
-  /// sends what it queued, and answers with the chat afterwards: for
+  /// and answers with the chat afterwards; the core sends what it queued. For
   /// [account], which asked, only (refused once another is in charge, and
   /// answered with no chat when one took charge after the change landed).
   Future<ChatDetail?> _changeStoredTurns(
@@ -2565,7 +2620,6 @@ final class ChatsService {
     } on ChatBranchException catch (error) {
       throw branchError(error);
     }
-    await _drain();
     if (!account.isCurrent) return null;
     turns?.forgetIdle(chatId);
     _container.invalidate(loadConversationProvider(chatId));
@@ -2759,11 +2813,7 @@ final class ChatsService {
     }
     // Asked afresh each time it is opened: other users' chats reach this
     // account through no pull.
-    _container.invalidate(folderConversationSummariesProvider(folderId));
-    final chats = await readSettled(
-      _container,
-      folderConversationSummariesProvider(folderId).future,
-    );
+    final chats = await readFolderConversationsAgain(_container, folderId);
     return FolderContents(
       folder: folder,
       chats: folderChatSummaries(
@@ -2851,11 +2901,9 @@ final class ChatsService {
       }
     }
     _refuseTakenName(folders, name: name, parentId: parentId);
-    final folder = await _asSession(
-      'the folder was made',
-      () => _container
-          .read(foldersProvider.notifier)
-          .createFolder(name, parentId: parentId),
+    final folder = await _folderAction(
+      (folders) => folders.createFolder(name, parentId: parentId),
+      done: 'the folder was made',
     );
     account.require('listing the new folder');
     _folderChanged();
@@ -2914,41 +2962,17 @@ final class ChatsService {
 
   /// Runs a folder action of the core, with its refusals as the errors the
   /// other `folders.*` methods answer with.
-  Future<T> _folderAction<T>(Future<T> Function(Folders folders) run) async {
+  Future<T> _folderAction<T>(
+    Future<T> Function(Folders folders) run, {
+    String done = 'the folder was changed',
+  }) async {
     try {
       return await _asSession(
-        'the folder was changed',
+        done,
         () => run(_container.read(foldersProvider.notifier)),
       );
     } on FolderActionException catch (error) {
-      throw switch (error.reason) {
-        FolderActionFailure.unavailable => const RpcError(
-          code: ConduitErrorCodes.unsupported,
-          debugMessage: 'folders are off for this account or server',
-        ),
-        FolderActionFailure.notFound => const RpcError(
-          code: ConduitErrorCodes.notFound,
-          debugMessage: 'no such folder',
-        ),
-        FolderActionFailure.notOwner => const RpcError(
-          code: ConduitErrorCodes.unsupported,
-          debugMessage:
-              "only a folder's owner may rename, move or delete it, "
-              'and only into its own folders',
-        ),
-        FolderActionFailure.emptyName => const RpcError(
-          code: ConduitErrorCodes.invalidParams,
-          debugMessage: 'a folder name must not be empty',
-        ),
-        FolderActionFailure.nameTaken => const RpcError(
-          code: ConduitErrorCodes.conflict,
-          debugMessage: 'a folder of that name is already there',
-        ),
-        FolderActionFailure.intoItself => const RpcError(
-          code: ConduitErrorCodes.invalidParams,
-          debugMessage: 'a folder cannot go into itself or a subfolder',
-        ),
-      };
+      throw folderActionRefusal(error);
     }
   }
 
@@ -2997,18 +3021,18 @@ final class ChatsService {
     if (_moved(request.chatId) case final moved?) {
       request = request.copyWith(chatId: await moved);
     }
-    final session = _container.read(openWebUiAuthSessionEpochProvider);
     await _moveToFolder(request.chatId, request.folderId);
-    await _afterEnvelopeChange(request.chatId, madeIn: session);
-    return _refresh([request.chatId]);
+    return _relist();
   }
 
   Future<void> _moveToFolder(String id, String? folderId) async {
     _refuseSignedOut();
+    final account = AccountScope.capture(_container);
     await _asSession(
       'the chat was moved',
       () => moveOpenWebUiConversation(_container, id, folderId),
     );
+    if (account.isCurrent) await _changedHere(id);
   }
 
   /// The chat's link: made, or updated to the chat as it is now
@@ -3071,6 +3095,7 @@ final class ChatsService {
       } on Object catch (error) {
         throw RpcError(
           code: failedOrNotReachedCode(error),
+          args: saidArgs(serverSaid(error)),
           debugMessage: 'the link could not be made: $error',
         );
       }
@@ -3106,7 +3131,7 @@ final class ChatsService {
         if (request.audience != null) {
           throw RpcError(
             code: failedOrNotReachedCode(error),
-            args: unconfirmedAccess(error),
+            args: {...unconfirmedAccess(error), ...saidArgs(serverSaid(error))},
             debugMessage: 'who may open the chat could not be changed: $error',
           );
         }
@@ -3215,6 +3240,7 @@ final class ChatsService {
     } on Object catch (error) {
       throw RpcError(
         code: failedOrNotReachedCode(error),
+        args: saidArgs(serverSaid(error)),
         debugMessage: 'the link could not be deleted: $error',
       );
     }
@@ -3237,6 +3263,13 @@ final class ChatsService {
       canPublish: state?.canPublish ?? false,
       audienceOffered: state?.audienceOffered ?? false,
     );
+  }
+
+  /// The list after a change kept here first: the server hears of it later, so
+  /// a pull has nothing of it to bring.
+  Future<ChatList> _relist() {
+    _recentSearch.forget();
+    return list();
   }
 
   /// Re-reads the list after a server write, pulled first: the local database
@@ -3263,15 +3296,6 @@ final class ChatsService {
     markAllRead: _markAllReadOffered(),
   );
 
-  /// The core's own answer; a container that cannot say offers nothing.
-  bool _markAllReadOffered() {
-    try {
-      return markAllConversationsReadOffered(_container);
-    } on Object {
-      return false;
-    }
-  }
-
   /// The core's own answer (an Open WebUI account, with the feature on);
   /// a container that cannot say leaves the sidebar offering folders.
   bool _foldersAvailable() {
@@ -3297,6 +3321,7 @@ final class ChatsService {
       conversation,
       _container.read(awaitingApprovalChatIdsProvider),
     ),
+    readMeanwhile: _readMeanwhile(conversation),
     menu: chatMenuAbilitiesOf(_container, conversation),
   );
 
@@ -3307,6 +3332,8 @@ final class ChatsService {
     HermesChatDto? hermes,
     // The connection of a Hermes chat that is not on the one in use.
     String? answeredBy,
+    // Of that connection's.
+    bool? itsHermesIsHere,
     bool readOnly = false,
     bool temporary = false,
     bool answering = false,
@@ -3319,16 +3346,29 @@ final class ChatsService {
     List<core.ChatMessage>? within,
     bool olderUnloaded = false,
   }) async {
+    final bool hermesIsHere =
+        itsHermesIsHere ?? _container.read(hermesIsHereProvider);
+    // What another connection shows isn't known.
+    final shown =
+        answeredBy != null ||
+        hermesThoughtsShown(_container.read(hermesApiServiceProvider), chatId);
+    final latestWritten = messages.lastOrNull?.content;
+    messages = shownAnswers(messages, _container.read(apiServiceProvider));
+    final botTitle =
+        hermes?.bot?.title ?? chatHermesBotPresentation(conversation)?.title;
+    // An answer of a page may begin, or go on, in another part of the window.
+    final places = _answerPlaces(within ?? messages, botTitle: botTitle);
+    final rowById = answersAsShown({
+      for (final row in [...?within, ...messages]) row.id: row,
+    }, places);
     messages = [
-      for (final message in shownAnswers(
-        messages,
-        _container.read(apiServiceProvider),
-      ))
-        withThoughts(message, chatId),
+      for (final message in messages)
+        withThoughts(rowById[message.id]!, chatId, shown: shown),
     ];
     final byId = <String, core.ChatMessage>{
       for (final message in messages) message.id: message,
     };
+    final answerRows = {...rowById, ...byId};
     final catalog = _catalog();
     final models = {for (final model in catalog) model.id: model};
     final citations = ConversationCitations(messages);
@@ -3403,25 +3443,17 @@ final class ChatsService {
       models: catalog,
       abilities: abilities,
       lookup: _lookup(catalog),
-      botTitle:
-          hermes?.bot?.title ?? chatHermesBotPresentation(conversation)?.title,
+      botTitle: botTitle,
       answeredBy: answeredBy,
       readOnly: readOnly || (hermes?.readOnly ?? false),
       temporary: temporary,
       includesLatest: includesLatest,
       answering: answering || (turns?.isRunning(chatId) ?? false),
       mergeTarget: turns?.mergeTarget(chatId),
+      chatId: chatId,
+      latestWritten: latestWritten,
       chatModel: conversation?.model,
     );
-    final places = _answerPlaces(
-      messages,
-      botTitle: answers.botTitle,
-      within: within,
-    );
-    // An answer of a page may begin in another part of the window.
-    final rowById = within == null
-        ? byId
-        : {for (final row in within) row.id: row, ...byId};
     final ranOut = await _container
         .read(openWebUiRanOutQuestionsProvider.notifier)
         .known(chatId);
@@ -3430,10 +3462,21 @@ final class ChatsService {
       now: DateTime.now(),
       followsUnloadedRows: olderUnloaded,
     );
-    return <ChatMessageDto>[
+    final inSteps = {
+      for (final ids in places.parts.values)
+        if (ids.length > 1) ...ids,
+    };
+    final read = <ChatMessageDto>[
       for (var i = 0; i < messages.length; i++)
         _message(
           messages[i],
+          chatId: chatId,
+          tools: [
+            for (final id in places.parts[messages[i].id] ?? const <String>[])
+              ...?rowById[id]?.statusHistory,
+          ],
+          isStep: inSteps.contains(messages[i].id),
+          hermesIsHere: hermesIsHere,
           index: i,
           answers: answers,
           parent: byId[messages[i].metadata?['parentId']?.toString()],
@@ -3444,7 +3487,7 @@ final class ChatsService {
           written: written,
           ranOut: ranOut,
           answerParts: places.parts[messages[i].id],
-          wholeText: wholeAnswerText(rowById, places.parts[messages[i].id]),
+          wholeText: wholeAnswerText(answerRows, places.parts[messages[i].id]),
           regenerateFrom: places.from[messages[i].id],
           timeLine: times[messages[i].id],
           carriedHere: carriedByMessage[i],
@@ -3458,6 +3501,8 @@ final class ChatsService {
           ],
         ),
     ];
+    _readToolLine |= read.any((message) => nameTools(message.blocks));
+    return read;
   }
 
   Map<String, Model>? _lookup(List<Model> catalog) => chatModelLookup(
@@ -3470,7 +3515,6 @@ final class ChatsService {
   AnswerPlaces _answerPlaces(
     List<core.ChatMessage> messages, {
     required String? botTitle,
-    List<core.ChatMessage>? within,
   }) {
     final catalog = _catalog();
     return answerPlacesOf(
@@ -3478,7 +3522,6 @@ final class ChatsService {
       models: catalog,
       lookup: _lookup(catalog),
       botTitle: botTitle,
-      within: within,
     );
   }
 

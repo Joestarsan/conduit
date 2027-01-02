@@ -488,6 +488,45 @@
           "icon": "direct"
         }
       ]
+    },
+    {
+      "version": "4.5.0",
+      "title": "Co nowego",
+      "intro": "Cześć! Odpowiedzi pojawiają się teraz słowo po słowie w równym tempie, a strona zostaje tam, gdzie czytasz, także po zakończeniu odpowiedzi. Większość tego, co naciskasz, widać od razu, nawet przy wolnym serwerze. To, czego jeszcze nie wysłano, jest po ponownym uruchomieniu znów na miejscu, razem z plikami. Możesz przytrzymać przycisk mikrofonu, gdy mówisz, a nowe czaty mogą trafiać do wybranego folderu.",
+      "bullets": [
+        {
+          "text": "Przeczytaj, jeśli używasz Hermes: w wersji 4.4.0 po otwarciu czatu Hermes i powrocie następna wiadomość w poprzednim czacie trafiała do Hermes, a wraz z nią cała wcześniejsza rozmowa z tego czatu. To już naprawione.",
+          "icon": "hermes"
+        },
+        {
+          "text": "Inaczej niż dotąd: czat trwa dalej z modelem, którego ostatnio w nim użyto, także po ponownym uruchomieniu. Może to być Hermes albo płatne połączenie, więc przed wysłaniem spójrz na górę czatu. Karta Notatki nazywa się Biblioteka, jeśli twoje konto może używać artefaktów, a notatki nadal w niej są. Z Open WebUI 0.13.4 lub nowszym czat otwiera się z terminalem, z którym był ostatnio w przeglądarce. Nowe czaty zaczynają się od Domyślnego modelu z Ustawień, bez względu na wybór przy konfiguracji Conduit. Jeśli powiadomienia są włączone na twoim koncie, Conduit może raz zapytać, czy to urządzenie może je pokazywać.",
+          "icon": "polish"
+        },
+        {
+          "text": "Odpowiedzi: słowa pojawiają się równo, a nie skokami, z każdym serwerem i modelem. Po ostatnim słowie nic się już nie przesuwa, a wcześniejsze wiadomości nie znikają na chwilę, gdy pytasz ponownie lub edytujesz pytanie. Odpowiedź rozpoczęta na innym urządzeniu toczy się dalej w otwartym czacie. Wzory są rysowane także w myśleniu modelu, a Kopiuj z myśleniem jest w menu Więcej odpowiedzi.",
+          "icon": "polish"
+        },
+        {
+          "text": "Od razu: gdy naciskasz Wyślij, wiadomość jest już w czacie, a pole wiadomości jest puste. Przypinanie, przenoszenie, zmiana nazwy, archiwizowanie i usuwanie czatów, zmiany w folderach oraz reakcje, edycje i wiadomości w kanałach widać natychmiast. Jeśli serwer coś odrzuci, zmiana się cofa, a aplikacja o tym mówi.",
+          "icon": "direct"
+        },
+        {
+          "text": "Niewysłane wiadomości: pliki, strony, notatki i wiedza dodane do wiadomości są po ponownym uruchomieniu nadal przy niej, razem z tekstem. Wiadomości, które czekały za odpowiedzią lub których LibreChat albo Hermes jeszcze nie dostał, wracają do pola wiadomości swojego czatu i wychodzą, gdy je wyślesz. Czaty tymczasowe i czaty udostępnione ci przez kogoś ich nie zachowują.",
+          "icon": "direct"
+        },
+        {
+          "text": "Głos i kolory: włącz opcję Przytrzymaj, aby mówić w Ustawieniach › Głos i trzymaj przycisk mikrofonu, gdy mówisz. Puszczenie przycisku w połączeniu typu Standardowe wysyła to, co mówisz, a przy dyktowaniu wstawia to do pola wiadomości. Gdy puścisz obok przycisku, wypowiedź zostanie odrzucona. Na Androidzie 12 i nowszym opcja Kolory urządzenia w Ustawieniach › Wygląd nadaje Conduit kolory twojej tapety.",
+          "icon": "polish"
+        },
+        {
+          "text": "Open WebUI i konta: miejsce dla nowych czatów wybierzesz w Ustawieniach › Czaty › Folder nowych czatów. Z Open WebUI 0.13.4 lub nowszym możesz pisać w czacie, który ktoś ci udostępnił, jeśli zezwala na odpowiedzi. Gdy twój serwer LibreChat przejdzie na https, zaloguj się tam, a konto przeniesie się razem z tobą. Serwer, z którym łączysz się przez Tailscale wbudowany w Conduit, znów odpowiada po tym, jak Conduit był w tle. Wylogowanie najpierw mówi, czy zostaną usunięte czaty lub notatki, które są tylko na tym urządzeniu.",
+          "icon": "direct"
+        },
+        {
+          "text": "Hermes: odpowiedź trwa dalej, gdy zamkniesz aplikację, i jest na miejscu, gdy wrócisz, z przyciskiem zatrzymania i z tym, o co Hermes pyta. To, co mówi przed użyciem narzędzia, zostaje w odpowiedzi, a jego myślenie także, jeśli twój Hermes je pokazuje. Pokoje z czymś nowym mają kropkę. Gdy skończy się twoje logowanie w Hermes ze stroną logowania, aplikacja proponuje Zaloguj się ponownie. Gdy wybierzesz inne połączenie Hermes, odpowiedź trwa dalej na poprzednim i może tam zużywać tokeny.",
+          "icon": "hermes"
+        }
+      ]
     }
   ]
 }

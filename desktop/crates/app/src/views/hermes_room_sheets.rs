@@ -16,7 +16,7 @@ use conduit_components::ActiveConduitTheme as _;
 use conduit_components::views::kit::{Button, Segment, Segmented, grouped_section};
 use conduit_protocol::{
     HermesRoomContextDto, HermesRoomContextEdit, HermesRoomCreate, HermesRoomMemberState,
-    HermesRoomRename, HermesRoomRouting, HermesRoomView, NoticeLevel, methods,
+    HermesRoomRename, HermesRoomRouting, HermesRoomView, methods,
 };
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::*;
@@ -28,13 +28,16 @@ use gpui_kit::{
 use crate::l10n::{ActiveL10n as _, L10n};
 use crate::shell::sheet::{SheetSpec, present_sheet};
 use crate::stores::Stores;
+use crate::stores::hermes_admin::follow::tell;
 use crate::stores::navigation::AreaItem;
 use crate::views::forms;
 use crate::views::hermes_faces;
 use crate::views::hermes_room::format_elapsed;
-use crate::views::hermes_rooms::{self, failure_text};
+use crate::views::hermes_rooms;
 use crate::views::settings::controls::checkbox;
 use crate::views::sheet::{self, SheetBody};
+
+mod renaming;
 
 /// The sheets' width.
 pub const WIDTH: f32 = 480.;
@@ -143,7 +146,7 @@ impl CreateRoomSheet {
             }),
         ];
         let mut subscriptions = subscriptions;
-        subscriptions.push(sheet::close_with_account(&stores, cx));
+        subscriptions.push(sheet::close_with_open_web_ui(&stores, cx));
         let connection = stores.hermes_rooms.read(cx).connection();
         let bound = stores.hermes_rooms.read(cx).generation();
         Self {
@@ -199,6 +202,7 @@ impl CreateRoomSheet {
     }
 
     pub fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::views::sheet::asked(cx);
         if !self.ready(cx) {
             return;
         }
@@ -514,6 +518,8 @@ pub struct RoomInfoSheet {
     pub notes: Entity<TextareaState>,
     pub edit: RoomEdit,
     initial: Option<RoomEdit>,
+    /// What was typed before, to fill in once the settings are there.
+    typed: Option<RoomEdit>,
     /// The Hermes connection the room's settings were read on: saved there
     /// or not at all.
     connection: Option<String>,
@@ -577,7 +583,7 @@ impl RoomInfoSheet {
                 }
                 cx.notify()
             }),
-            sheet::close_with_account(&stores, cx),
+            sheet::close_with_open_web_ui(&stores, cx),
         ];
         let bound = stores.hermes_rooms.read(cx).generation();
         let mut this = Self {
@@ -588,6 +594,7 @@ impl RoomInfoSheet {
             notes,
             edit: RoomEdit::default(),
             initial: None,
+            typed: None,
             connection: None,
             bound,
             saving: false,
@@ -632,6 +639,7 @@ impl RoomInfoSheet {
         };
         self.connection = connection;
         self.adopt(edit, window, cx);
+        self.fill_in_typed(window, cx);
     }
 
     /// Shows `edit` as saved; edits made since are replaced.
@@ -693,132 +701,15 @@ impl RoomInfoSheet {
         cx.notify();
     }
 
-    /// Types into a field, as the user would (the E2E).
-    pub fn type_into(
-        &mut self,
-        field: &str,
-        text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let value = text.to_string();
-        match field {
-            "name" => {
-                self.name.update(cx, |s, cx| s.set_value(value, window, cx));
-                self.edit.name = text.to_string();
-            }
-            "purpose" => {
-                self.purpose
-                    .update(cx, |s, cx| s.set_value(value, window, cx));
-                self.edit.purpose = text.to_string();
-            }
-            _ => {
-                self.notes
-                    .update(cx, |s, cx| s.set_value(value, window, cx));
-                self.edit.notes = text.to_string();
-            }
-        }
-        cx.notify();
-    }
-
     /// Saves the name (`hermes.rooms.rename`) and the purpose, notes and
-    /// who answers (`hermes.rooms.saveContext`), each only when changed.
-    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// who answers (`hermes.rooms.saveContext`), each only when changed. The sheet is
+    /// gone with the press ([`Self::send`]).
+    pub fn save(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        crate::views::sheet::asked(cx);
         if self.refuse_if_stale(cx) || !self.can_save(cx) {
             return;
         }
-        let Some(rpc) = self.stores.hermes_rooms.read(cx).rpc() else {
-            return;
-        };
-        let Some(initial) = self.initial.clone() else {
-            return;
-        };
-        self.saving = true;
-        self.failure = None;
-        cx.notify();
-        let edit = self.edit.clone();
-        let asked_in = self.bound;
-        let rename = (edit.name.trim() != initial.name.trim()).then(|| {
-            rpc.call::<methods::HermesRoomsRename>(&HermesRoomRename {
-                room_id: self.room_id.clone(),
-                name: edit.name.trim().to_string(),
-                connection: self.connection.clone(),
-            })
-        });
-        let context = (edit.context() != initial.context()).then(|| {
-            rpc.call::<methods::HermesRoomsSaveContext>(&HermesRoomContextEdit {
-                room_id: self.room_id.clone(),
-                context: edit.context(),
-                connection: self.connection.clone(),
-            })
-        });
-        let handle = window.window_handle();
-        let stores = self.stores.clone();
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let renamed = match rename {
-                Some(call) => Some(call.await),
-                None => None,
-            };
-            let saved = match context {
-                Some(call) => Some(call.await),
-                None => None,
-            };
-            let _ = handle.update(cx, |_, _, cx| {
-                let _ = this.update(cx, |s, cx| {
-                    s.saving = false;
-                    let l = cx.l10n().clone();
-                    // What went through is saved, whatever else failed: the
-                    // next Save compares with it.
-                    if let Some(initial) = &mut s.initial {
-                        if matches!(renamed, Some(Ok(_))) {
-                            initial.name = edit.name.clone();
-                        }
-                        if matches!(saved, Some(Ok(_))) {
-                            let context = edit.clone();
-                            initial.purpose = context.purpose;
-                            initial.notes = context.notes;
-                            initial.routing = context.routing;
-                            initial.lead = context.lead;
-                        }
-                    }
-                    let error = renamed
-                        .as_ref()
-                        .and_then(|r| r.as_ref().err())
-                        .or_else(|| saved.as_ref().and_then(|r| r.as_ref().err()));
-                    if let Some(e) = error {
-                        log::warn!("hermes room save: {e}");
-                        s.failure = Some(failure_text(e, &l));
-                        if let Some(Ok(room)) = renamed {
-                            stores
-                                .hermes_rooms
-                                .update(cx, |h, cx| h.patch_listed(room, asked_in, cx));
-                        }
-                        cx.notify();
-                        return;
-                    }
-                    if let Some(Ok(room)) = renamed {
-                        stores
-                            .hermes_rooms
-                            .update(cx, |h, cx| h.patch_listed(room, asked_in, cx));
-                    }
-                    // Words typed while it saved are still to save: the
-                    // sheet stays, with what was saved as its baseline. Nor
-                    // does it close once the store moved on meanwhile.
-                    if s.edit != edit || stores.hermes_rooms.read(cx).generation() != asked_in {
-                        cx.notify();
-                        return;
-                    }
-                    stores
-                        .toasts
-                        .update(cx, |t, cx| t.show(NoticeLevel::Info, l.saved(), cx));
-                    let this = cx.entity();
-                    if sheet::current::<Self>(cx).is_some_and(|open| open == this) {
-                        sheet::dismiss(cx);
-                    }
-                });
-            });
-        })
-        .detach();
+        self.send(cx);
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
@@ -829,8 +720,8 @@ impl RoomInfoSheet {
         hermes_rooms::stop(&self.stores, &self.room_id, cx);
     }
 
-    /// Disband, asked over the sheet: it stays (with its edits) until the
-    /// room is disbanded, and closes only then.
+    /// Disband, asked over the sheet: it stays (with its edits) until that is
+    /// answered with yes.
     fn disband(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.refuse_if_stale(cx) {
             return;
@@ -1280,7 +1171,7 @@ mod tests {
     use crate::stores::rpc::fake::FakeDaemon;
     use crate::views::sheet::SheetBody as _;
 
-    fn room() -> HermesRoomView {
+    pub(super) fn room() -> HermesRoomView {
         serde_json::from_value(json!({
             "roomId": "r1", "loaded": true, "running": true,
             "room": {"id": "r1", "name": "Greenhouse crew", "members": [
@@ -1323,72 +1214,51 @@ mod tests {
         sheet.read_with(vcx, |s, cx| assert!(s.unsaved(cx)));
     }
 
+    /// A name that went through and a purpose that didn't: the notice brings all of it
+    /// back, and the next Save sends the purpose alone.
     #[gpui_kit::test]
-    fn a_save_that_half_failed_keeps_what_was_saved_as_saved(cx: &mut TestAppContext) {
-        let daemon = FakeDaemon::new();
-        daemon.returns::<methods::HermesRoomsRename>(
-            serde_json::from_value::<HermesRoomDto>(json!({"id": "r1", "name": "Seed swap"}))
-                .unwrap(),
-        );
+    fn a_save_that_half_failed_sends_the_rest_again(cx: &mut TestAppContext) {
+        let (daemon, stores, vcx) = crate::views::sheet::bench::bench(cx);
+        let sheet = info_sheet(&daemon, &stores, vcx);
         daemon.once::<methods::HermesRoomsSaveContext>(Err(RpcError::internal("no context")));
         daemon.returns::<methods::HermesRoomsSaveContext>(Default::default());
-        let (sheet, vcx) = open(cx, &daemon);
         sheet.update_in(vcx, |s, window, cx| {
             s.type_into("name", "Seed swap", window, cx);
             s.type_into("purpose", "Seed trays", window, cx);
             s.save(window, cx);
         });
-        vcx.run_until_parked();
-        sheet.read_with(vcx, |s, _| assert!(s.failure.is_some()));
-        // The rename went through; the name typed back is a rename of its own.
-        sheet.update_in(vcx, |s, window, cx| {
-            s.type_into("name", "Greenhouse crew", window, cx);
-            s.save(window, cx);
-        });
-        vcx.run_until_parked();
-        let renames = daemon.calls::<methods::HermesRoomsRename>();
-        assert_eq!(renames.len(), 2);
-        assert_eq!(renames[1]["name"], "Greenhouse crew");
-    }
-
-    #[gpui_kit::test]
-    fn words_typed_while_room_info_saves_stay_to_save(cx: &mut TestAppContext) {
-        let (daemon, stores, vcx) = crate::views::sheet::bench::bench(cx);
-        daemon.returns::<methods::HermesRoomsWatch>(room());
-        daemon.returns::<methods::HermesRoomsRename>(
-            serde_json::from_value::<HermesRoomDto>(json!({"id": "r1", "name": "Seed swap"}))
-                .unwrap(),
-        );
-        stores.hermes_rooms.update(vcx, |h, cx| {
-            h.show(Some("r1"), cx);
-            h.on_event(&Event::HermesRoomsChanged(room()), cx);
-        });
-        let sheet = vcx
-            .update(|window, cx| {
-                crate::views::sheet::open(window, super::WIDTH, cx, move |w, cx| {
-                    RoomInfoSheet::new(stores, "r1".into(), true, w, cx)
-                })
-            })
-            .unwrap();
-        vcx.run_until_parked();
-        let held = daemon.hold::<methods::HermesRoomsRename>();
-        sheet.update_in(vcx, |s, window, cx| {
-            s.type_into("name", "Seed swap", window, cx);
-            s.save(window, cx);
-            // Typed while the rename is out.
-            s.type_into("name", "Seed swap crew", window, cx);
-        });
-        drop(held);
-        vcx.run_until_parked();
-        assert!(
+        let open = |vcx: &mut VisualTestContext| {
             vcx.update(|_, cx| crate::views::sheet::current::<RoomInfoSheet>(cx))
-                .is_some(),
-            "the sheet closed over words typed during its save"
-        );
-        sheet.read_with(vcx, |s, cx| {
-            assert_eq!(s.edit.name, "Seed swap crew");
-            assert!(s.unsaved(cx), "the words typed meanwhile are still to save");
+        };
+        vcx.run_until_parked();
+        assert!(open(vcx).is_none());
+        let mut named = room();
+        named.room.as_mut().unwrap().name = "Seed swap".into();
+        daemon.returns::<methods::HermesRoomsWatch>(named.clone());
+        stores.hermes_rooms.update(vcx, |h, cx| {
+            h.on_event(&Event::HermesRoomsChanged(named), cx)
         });
+        let toast = (stores.toasts)
+            .read_with(vcx, |t, _| t.toasts.last().cloned())
+            .expect("a notice");
+        stores.toasts.update(vcx, |t, cx| t.dismiss(toast.id, cx));
+        vcx.update(|window, cx| {
+            window.activate_window();
+            (toast.retry.expect("a button").0)(cx)
+        });
+        vcx.run_until_parked();
+        let sheet = open(vcx).expect("Room Info again");
+        sheet.update_in(vcx, |s, window, cx| {
+            assert_eq!(
+                (&*s.edit.name, &*s.edit.purpose),
+                ("Seed swap", "Seed trays")
+            );
+            assert!(s.unsaved(cx));
+            s.save(window, cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(daemon.calls::<methods::HermesRoomsRename>().len(), 1);
+        assert_eq!(daemon.calls::<methods::HermesRoomsSaveContext>().len(), 2);
     }
 
     fn creatable(daemon: &FakeDaemon) {

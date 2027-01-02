@@ -2,13 +2,18 @@ import 'dart:async';
 
 import 'package:checks/checks.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
+import 'package:conduit_core/features/hermes/models/hermes_config.dart';
+import 'package:conduit_core/features/hermes/models/hermes_model.dart';
+import 'package:conduit_core/features/hermes/providers/hermes_providers.dart';
 import 'package:conduit_core/features/settings_pages/chat_model_settings_pages.dart';
 import 'package:conduit_core/features/settings_pages/settings_page_parts.dart';
 import 'package:conduit_core/features/settings_pages/settings_pages.dart';
+import 'package:conduit_core/features/tools/providers/tools_providers.dart';
 import 'package:conduit_core/l10n/core_strings.dart';
 import 'package:conduit_core/l10n/core_strings_locale.dart';
 import 'package:conduit_core/models/model.dart';
 import 'package:conduit_core/models/server_config.dart';
+import 'package:conduit_core/models/tool.dart';
 import 'package:conduit_core/models/user.dart';
 import 'package:conduit_core/persistence/preferences_store.dart';
 import 'package:conduit_core/ports/key_value_store.dart';
@@ -18,6 +23,7 @@ import 'package:conduit_core/services/api_service.dart';
 import 'package:conduit_core/services/optimized_storage_service.dart';
 import 'package:conduit_core/services/settings_service.dart';
 import 'package:conduit_core/services/worker_manager.dart';
+import 'package:riverpod/misc.dart' show Override;
 import 'package:riverpod/riverpod.dart';
 import 'package:test/test.dart';
 
@@ -152,6 +158,21 @@ final class _Storage implements OptimizedStorageService {
       throw UnimplementedError(invocation.memberName.toString());
 }
 
+final class _NoTools extends ToolsList {
+  @override
+  Future<List<Tool>> build() async => const [];
+}
+
+final class _Hermes extends HermesConfigController {
+  @override
+  HermesConfig build() => const HermesConfig(
+    enabled: true,
+    mode: HermesBackendMode.desktopGateway,
+    baseUrl: 'https://hermes.example.test',
+    desktopProfile: 'default',
+  );
+}
+
 final _api = NotifierProvider<_ApiInUse, ApiService?>(_ApiInUse.new);
 
 final class _ApiInUse extends Notifier<ApiService?> {
@@ -186,6 +207,7 @@ void main() {
         _s,
         settings: const AppSettings(),
         load: SettingsLoad.loading,
+        openWebUiAccount: true,
       );
       check(_ids(loading)).deepEquals([
         ['default-model-loading'],
@@ -196,6 +218,7 @@ void main() {
         _s,
         settings: const AppSettings(),
         load: SettingsLoad.failed,
+        openWebUiAccount: true,
       );
       check(_only(failed))
         ..has((row) => row.id, 'id').equals('default-model-error')
@@ -210,6 +233,7 @@ void main() {
           _s,
           settings: AppSettings(defaultModel: chosen),
           load: SettingsLoad.ready,
+          openWebUiAccount: true,
           models: _models,
         ),
       );
@@ -228,12 +252,37 @@ void main() {
           ]);
       check(row('reader').value)
           .equals(const SettingsValue.text('model:reader'));
-      // A model no longer listed stays the saved choice, with no option.
+      // A model that isn't there now stays the saved choice, under no id.
       check(row('retired').value)
           .equals(const SettingsValue.text('model:retired'));
+      check(
+        row('retired').options
+            .singleWhere((o) => o.id == 'model:retired')
+            .label,
+      ).equals(_s.directConnectionUnavailableLabel);
+      check(row('reader').options).length.equals(3);
       // Not even a model named as the server's choice is taken for it.
       check(row('server-choice').value)
           .equals(const SettingsValue.text('model:server-choice'));
+    });
+
+    test('speaks of no server without an Open WebUI account', () {
+      for (final load in [SettingsLoad.loading, SettingsLoad.ready]) {
+        final page = buildDefaultModelPage(
+          _s,
+          settings: const AppSettings(),
+          load: load,
+          openWebUiAccount: false,
+          models: _models,
+        );
+        check(page.sections.single.footer).isNull();
+        check(_only(page).subtitle)
+            .not((it) => it.equals(_s.autoSelectDescription));
+        if (load == SettingsLoad.ready) {
+          check(_only(page).options.first.label)
+              .equals(_s.ollamaThinkingAutomatic);
+        }
+      }
     });
   });
 
@@ -419,6 +468,7 @@ void main() {
       List<Future<List<Model>>>? models,
       Models Function()? accountModels,
       ApiService? api,
+      List<Override> more = const [],
     }) {
       final answers = models ?? [Future.value(_models)];
       final container = ProviderContainer(
@@ -442,12 +492,14 @@ void main() {
                   );
           }),
           optimizedStorageServiceProvider.overrideWithValue(storage),
+          reviewerModeProvider.overrideWithValue(false),
           defaultModelProvider.overrideWith((ref) async {
             defaultResolved++;
             return null;
           }),
           appLanguageTagProvider.overrideWithValue('en'),
           systemLanguageTagsProvider.overrideWithValue(const ['en-US']),
+          ...more,
         ],
       );
       addTearDown(container.dispose);
@@ -471,6 +523,60 @@ void main() {
       String rowId,
       SettingsValue? value,
     ) => container.read(settingsPagesProvider).act(pageId, rowId, value);
+
+    for (final account in [false, true]) {
+      test('a default whose connection is on is not said to be gone before its '
+          'list is read, ${account ? 'with' : 'without'} an account', () async {
+        final listed = Completer<List<Model>>();
+        final chosen = hermesDesktopModel(
+          modelId: 'harbour-large',
+          name: 'Harbour Large',
+          provider: 'harbour',
+        ).id;
+        final container = containerWith(
+          settings: AppSettings(defaultModel: chosen),
+          api: account ? server({}) : null,
+          more: [
+            isAuthenticatedProvider2.overrideWithValue(account),
+            isAuthLoadingProvider2.overrideWithValue(false),
+            toolsListProvider.overrideWith(_NoTools.new),
+            hermesConfigProvider.overrideWith(_Hermes.new),
+            hermesDesktopModelsProvider.overrideWith((ref) => listed.future),
+            foldersAvailableProvider.overrideWithValue(false),
+          ],
+        );
+        final page = follow(container, settingsDefaultModelPageId);
+        final chats = follow(container, settingsChatsPageId);
+        await pumpEventQueue();
+        String? row() =>
+            [for (final section in chats.last!.sections) ...section.rows]
+                .singleWhere((row) => row.id == settingsDefaultModelPageId)
+                .subtitle;
+        List<String> labels() => [
+          for (final option in _only(page.last!).options) option.label,
+        ];
+
+        check(row()).equals(settingsWordToCome);
+        check(_only(page.last!))
+          ..has(
+            (it) => it.value,
+            'value',
+          ).equals(SettingsValue.text('model:$chosen'))
+          ..has((it) => it.options.map((option) => option.id), 'options')
+              .contains('model:$chosen');
+        check(labels()).deepEquals([
+          automaticModelLabel(_s, openWebUiAccount: account),
+          settingsWordToCome,
+          'Writer',
+          'Reader',
+        ]);
+
+        listed.complete(const []);
+        await pumpEventQueue();
+        check(row()).equals(_s.directConnectionUnavailableLabel);
+        check(labels()).contains(_s.directConnectionUnavailableLabel);
+      });
+    }
 
     test('the pages that list models wait for them, and say when they '
         'cannot be read', () async {
@@ -668,7 +774,7 @@ void main() {
           'value',
         ).equals(const SettingsValue.text('Be brief.'));
 
-      // A save that fails puts back the prompt the server still has.
+      // One that fails keeps what was typed in the field, and says so. Retry saves it.
       api.updateFails = true;
       await act(
         container,
@@ -677,11 +783,29 @@ void main() {
         const SettingsValue.text('Be curt.'),
       );
       await pumpEventQueue();
-      check(_only(seen.last!).value)
-          .equals(const SettingsValue.text('Be brief.'));
+      List<(String, SettingsValue?)> rows() => [
+        for (final row in seen.last!.sections.single.rows)
+          (row.title, row.value),
+      ];
+      check(rows()).deepEquals([
+        (_s.errorMessage, null),
+        (_s.retry, null),
+        (_s.enterSystemPrompt, const SettingsValue.text('Be curt.')),
+      ]);
+      check(seen.last!.edited).isTrue();
+      check(
+        container.read(modelOwnPromptProvider('sample/writer')).value?.prompt,
+      ).equals('Be brief.');
       api
         ..updateFails = false
         ..saved.clear();
+      await act(container, pageId, 'model-prompt-retry:sample%2Fwriter', null);
+      await pumpEventQueue();
+      check(api.saved).deepEquals([('sample/writer', 'Be curt.')]);
+      check(_only(seen.last!).value)
+          .equals(const SettingsValue.text('Be curt.'));
+      api.saved.clear();
+      modelsRefreshed = 0;
 
       // From the moment the save starts, the page holds the text as it will
       // be kept, so what is typed after it is not taken for a change.
@@ -849,7 +973,7 @@ void main() {
       });
       final container = containerWith(api: api);
       final pageId = settingsModelPromptPageId('sample/writer');
-      final seen = follow(container, pageId);
+      follow(container, pageId);
       await pumpEventQueue();
 
       api
@@ -867,14 +991,16 @@ void main() {
       api.records['sample/writer']!['params'] = {'system': 'Changed.'};
       container.read(settingsPagesProvider).opened(pageId);
       await pumpEventQueue();
-      check(_only(seen.last!).value)
-          .equals(const SettingsValue.text('Changed.'));
+      check(
+        container.read(modelOwnPromptProvider('sample/writer')).value?.prompt,
+      ).equals('Changed.');
 
       api.updating!.complete();
       await saving;
       await pumpEventQueue();
-      check(_only(seen.last!).value)
-          .equals(const SettingsValue.text('Changed.'));
+      check(
+        container.read(modelOwnPromptProvider('sample/writer')).value?.prompt,
+      ).equals('Changed.');
     });
 
     test('a save that fails puts back the prompt when a read meanwhile '
@@ -888,7 +1014,7 @@ void main() {
       });
       final container = containerWith(api: api);
       final pageId = settingsModelPromptPageId('sample/writer');
-      final seen = follow(container, pageId);
+      follow(container, pageId);
       await pumpEventQueue();
 
       api
@@ -911,8 +1037,9 @@ void main() {
       api.updating!.complete();
       await saving;
       await pumpEventQueue();
-      check(_only(seen.last!).value)
-          .equals(const SettingsValue.text('Be brief.'));
+      check(
+        container.read(modelOwnPromptProvider('sample/writer')).value?.prompt,
+      ).equals('Be brief.');
     });
 
     test('a read still on its way when a save fails is shown when it '
@@ -926,7 +1053,7 @@ void main() {
       });
       final container = containerWith(api: api);
       final pageId = settingsModelPromptPageId('sample/writer');
-      final seen = follow(container, pageId);
+      follow(container, pageId);
       await pumpEventQueue();
 
       api
@@ -955,8 +1082,51 @@ void main() {
         read.complete();
       }
       await pumpEventQueue();
+      check(
+        container.read(modelOwnPromptProvider('sample/writer')).value?.prompt,
+      ).equals('Changed.');
+    });
+
+    test('of two prompts asked for one after the other, the page has the '
+        'last, whatever becomes of the first', () async {
+      final api = server({
+        'sample/writer': {
+          'id': 'sample/writer',
+          'write_access': true,
+          'params': {'system': 'Be brief.'},
+        },
+      });
+      final container = containerWith(api: api);
+      final pageId = settingsModelPromptPageId('sample/writer');
+      final seen = follow(container, pageId);
+      await pumpEventQueue();
+      api
+        ..updating = Completer<void>()
+        ..updateFails = true;
+      Future<void> ask(String text) => act(
+        container,
+        pageId,
+        'model-system-prompt:sample%2Fwriter',
+        SettingsValue.text(text),
+      );
+      final first = ask('Be curt.');
+      await pumpEventQueue();
+      final second = ask('Be kind.');
+      await pumpEventQueue();
       check(_only(seen.last!).value)
-          .equals(const SettingsValue.text('Changed.'));
+          .equals(const SettingsValue.text('Be kind.'));
+      seen.clear();
+      api.updating!.complete();
+      await first;
+      api
+        ..updating = null
+        ..updateFails = false;
+      await second;
+      await pumpEventQueue();
+      for (final page in seen) {
+        check(_only(page!).value).equals(const SettingsValue.text('Be kind.'));
+      }
+      check(api.saved.last).equals(('sample/writer', 'Be kind.'));
     });
 
     test('a renewed sign-in keeps the field on the page, and the save '
@@ -1073,6 +1243,42 @@ void main() {
 
       check(mine.saved).isEmpty();
       check(theirs.saved).isEmpty();
+    });
+
+    test('a prompt that was written is not refused, though another account took '
+        'over before the answer', () async {
+      Map<String, Map<String, dynamic>> records(String prompt) => {
+        'reader': {
+          'id': 'reader',
+          'write_access': true,
+          'params': {'system': prompt},
+        },
+      };
+      final mine = server(records('Before.'));
+      final container = containerWith(api: mine);
+      final pageId = settingsModelPromptPageId('reader');
+      final seen = follow(container, pageId);
+      await container.read(modelOwnPromptProvider('reader').future);
+
+      mine.updating = Completer<void>();
+      final save = act(
+        container,
+        pageId,
+        'model-system-prompt:reader',
+        const SettingsValue.text('Be curt.'),
+      );
+      await pumpEventQueue();
+      container.read(_account.notifier).becomes('user-2');
+      container.read(_api.notifier).becomes(server(records('Theirs.')));
+      mine.updating!.complete();
+      await save;
+      check(mine.saved).deepEquals([('reader', 'Be curt.')]);
+
+      container.read(_account.notifier).becomes('user-1');
+      container.read(_api.notifier).becomes(mine);
+      await pumpEventQueue();
+      check([for (final row in seen.last!.sections.single.rows) row.title])
+          .deepEquals([_s.enterSystemPrompt]);
     });
 
     test('a model\'s page is not titled from the last account\'s list while '

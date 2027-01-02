@@ -35,6 +35,26 @@ fn a_waiting_answer_leaves_send_to_queue_with(cx: &mut TestAppContext) {
     assert_eq!(state(cx).0, RoundButton::Stop);
 }
 
+/// An answer of another device's that is only told of has its Stop, in the place of Send
+/// and of a call; words that are typed keep their Send.
+#[gpui_kit::test]
+fn an_answer_only_told_of_leaves_send_to_words(cx: &mut TestAppContext) {
+    let (view, cx, seen) = composer(cx);
+    view.update(cx, |c, _| {
+        (c.told, c.call_offer, c.call_ready) = (true, true, true)
+    });
+    let button =
+        |cx: &mut gpui_kit::VisualTestContext| view.read_with(cx, |c, cx| c.round_button(cx));
+    assert_eq!(button(cx), RoundButton::Stop);
+    cx.simulate_input("And the south side?");
+    assert_eq!(button(cx), RoundButton::Send);
+    cx.simulate_keystrokes("enter");
+    assert!(matches!(
+        seen.borrow().as_slice(),
+        [ChatComposerEvent::Submit { .. }]
+    ));
+}
+
 const FILES: &str = "only words are queued, once their files are uploaded";
 
 /// The core's shared cases (`chat_page/busy_composer.json`) against what the
@@ -135,27 +155,15 @@ fn the_cores_shared_busy_cases(cx: &mut TestAppContext) {
     );
 }
 
-/// A file held on this computer for a Direct model is not queued: the words
-/// stay with it, and Enter says why.
+/// A file held on this computer for a Direct model waits with its words.
 #[gpui_kit::test]
-fn a_message_with_a_held_file_waits_in_the_box(cx: &mut TestAppContext) {
-    use crate::stores::composer::ComposerEvent;
+fn a_message_with_a_held_file_is_queued(cx: &mut TestAppContext) {
     let daemon = FakeDaemon::new();
     daemon.returns::<conduit_protocol::methods::ComposerOptions>(
         serde_json::from_value(serde_json::json!({"attachmentRoute": {"destination": "device"}}))
             .unwrap(),
     );
     let (view, cx, seen) = composer_on(daemon, cx);
-    let said = Rc::new(RefCell::new(0));
-    let store = view.read_with(cx, |c, _| c.composer.clone());
-    let _said = cx.update(|_, cx| {
-        let said = said.clone();
-        cx.subscribe(&store, move |_, event: &ComposerEvent, _| {
-            if matches!(event, ComposerEvent::KeptForAnswer { waits: false }) {
-                *said.borrow_mut() += 1;
-            }
-        })
-    });
     view.update(cx, |c, cx| {
         (c.streaming, c.queue_offer) = (true, true);
         c.composer.update(cx, |s, _| {
@@ -164,18 +172,17 @@ fn a_message_with_a_held_file_waits_in_the_box(cx: &mut TestAppContext) {
     });
     cx.simulate_input("What do the notes say?");
     cx.simulate_keystrokes("enter");
-    assert_eq!(*said.borrow(), 1);
-    assert!(seen.borrow().is_empty(), "queued: {:?}", seen.borrow());
-    view.read_with(cx, |c, cx| {
-        assert_eq!(c.text(cx).trim(), "What do the notes say?");
-        assert_eq!(c.composer.read(cx).attachments.len(), 1);
-    });
+    assert!(matches!(
+        seen.borrow().as_slice(),
+        [ChatComposerEvent::Queue { .. }]
+    ));
 }
 
-/// Files without words are nothing for a running Hermes turn: they stay in the
-/// box, and Enter says why, also while the chat is still being made.
+/// Files without words are nothing for a running Hermes turn, nor for the
+/// queue: they stay in the box, and Enter says why, also while the chat is still
+/// being made.
 #[gpui_kit::test]
-fn files_alone_for_a_hermes_turn_wait_in_the_box(cx: &mut TestAppContext) {
+fn files_alone_wait_in_the_box(cx: &mut TestAppContext) {
     use crate::stores::composer::{Attachment, ComposerEvent};
     let daemon = FakeDaemon::new();
     daemon.returns::<conduit_protocol::methods::ComposerOptions>(
@@ -195,18 +202,25 @@ fn files_alone_for_a_hermes_turn_wait_in_the_box(cx: &mut TestAppContext) {
             }
         })
     });
-    view.update(cx, |c, cx| {
-        c.streaming = true;
-        let file = Attachment::uploaded_for_test(1, "tides.txt", "hermes-local:held-1");
-        c.composer.update(cx, |s, _| s.attachments.push(file));
-        assert!(c.steers(cx) && c.has_message(cx));
-    });
-    cx.simulate_keystrokes("enter");
-    assert_eq!(*said.borrow(), 1);
-    assert!(seen.borrow().is_empty());
-    view.read_with(cx, |c, cx| {
-        assert_eq!(c.composer.read(cx).attachments.len(), 1);
-    });
+    for (queue, id) in [
+        (false, "hermes-local:held-1"),
+        (true, "direct-local:held-1"),
+    ] {
+        view.update(cx, |c, cx| {
+            (c.streaming, c.queue_offer) = (true, queue);
+            c.composer.update(cx, |s, _| {
+                s.options.steer = !queue;
+                s.attachments = vec![Attachment::uploaded_for_test(1, "tides.txt", id)];
+            });
+            assert!(c.steers(cx) != queue && c.has_message(cx));
+        });
+        cx.simulate_keystrokes("enter");
+        assert_eq!(std::mem::take(&mut *said.borrow_mut()), 1, "queue: {queue}");
+        assert!(seen.borrow().is_empty());
+        view.read_with(cx, |c, cx| {
+            assert_eq!(c.composer.read(cx).attachments.len(), 1);
+        });
+    }
 }
 
 /// A model picked for this message alone.

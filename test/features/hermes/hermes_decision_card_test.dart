@@ -13,12 +13,15 @@ import 'package:conduit_core/features/hermes/providers/hermes_providers.dart';
 import 'package:conduit_core/features/hermes/services/hermes_desktop_api_service.dart';
 import 'package:conduit_core/features/hermes/services/hermes_desktop_transport.dart';
 import 'package:conduit_core/features/hermes/services/hermes_run_transport.dart';
+import 'package:conduit_core/features/hermes/services/hermes_session_provenance.dart'
+    show markNativeHermesConversation;
 import 'package:conduit/features/hermes/widgets/hermes_decision_card.dart';
 import 'package:conduit/features/hermes/widgets/hermes_message_interactions.dart';
 import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit/l10n/conduit_localizations.dart';
 import 'package:conduit/shared/theme/app_theme.dart';
 import 'package:conduit/shared/theme/tweakcn_themes.dart';
+import 'package:conduit/shared/widgets/conduit_components.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:conduit_core/persistence/preferences_store.dart';
 import 'package:conduit_core/ports/key_value_store.dart';
@@ -31,13 +34,13 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 class _DecisionConversation extends ActiveConversationNotifier {
   @override
-  Conversation? build() => Conversation(
+  Conversation? build() => markNativeHermesConversation(Conversation(
     id: 'conversation',
     title: 'Conversation',
     createdAt: DateTime(2026),
     updatedAt: DateTime(2026),
     metadata: const {'hermesSessionId': 'session'},
-  );
+  ));
 }
 
 class _DecisionMessages extends ChatMessagesNotifier {
@@ -440,6 +443,35 @@ void main() {
     expect(find.text('Short-lived prompt'), findsNothing);
   });
 
+  testWidgets('words sent by the keyboard are what the folded card shows, over '
+      'a choice picked before', (tester) async {
+    final sent = <String>[];
+    await tester.pumpWidget(
+      CupertinoApp(
+        localizationsDelegates: conduitLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Theme(
+          data: AppTheme.light(TweakcnThemes.t3Chat),
+          child: HermesDecisionCard(
+            kind: HermesDecisionKind.clarification,
+            choices: const ['Teal', 'Amber'],
+            onSubmit: (value) async {
+              sent.add(value);
+              return HermesDecisionAnswerOutcome.unsure;
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Teal'));
+    await tester.enterText(find.byType(TextField), 'A light grey');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(sent, ['A light grey']);
+    expect(find.text('A light grey'), findsOneWidget);
+    expect(find.text('Teal'), findsNothing);
+  });
+
   testWidgets('renders its response field in a Cupertino tree', (tester) async {
     await tester.pumpWidget(
       CupertinoApp(
@@ -449,7 +481,8 @@ void main() {
           data: AppTheme.light(TweakcnThemes.t3Chat),
           child: HermesDecisionCard(
             kind: HermesDecisionKind.clarification,
-            onSubmit: (_) async => true,
+            onSubmit: (_) async =>
+                HermesDecisionAnswerOutcome.answered,
           ),
         ),
       ),
@@ -481,7 +514,7 @@ void main() {
               mcpAction: action,
               onSubmit: (answer) async {
                 answers.add(answer);
-                return true;
+                return HermesDecisionAnswerOutcome.answered;
               },
             ),
           ),
@@ -585,6 +618,83 @@ void main() {
     });
   }
 
+  for (final (kind, question) in [
+    (HermesDecisionKind.clarification, null),
+    (HermesDecisionKind.clarification, 'Which colour?'),
+    (HermesDecisionKind.secret, null),
+    (HermesDecisionKind.sudo, null),
+  ]) {
+    final kept = kind == HermesDecisionKind.clarification;
+    testWidgets('what is typed in a ${kind.name}'
+        "${question == null ? '' : "'s form"} is ${kept ? '' : 'not '}there "
+        'again once its chat was left', (tester) async {
+      PreferencesStore.debugOverride(InMemoryKeyValueStore());
+      addTearDown(PreferencesStore.debugReset);
+      final gateway = _Gateway()..refuses = true;
+      addTearDown(gateway.service.close);
+      // A session opened anew asks again under ids of its own.
+      ChatMessage asks(String run) => ChatMessage(
+        id: 'decision',
+        role: 'assistant',
+        content: '',
+        timestamp: DateTime(2026),
+        metadata: {
+          'transport': kHermesTransport,
+          kHermesDecisionMeta: {
+            'state': 'pending',
+            'kind': kind.name,
+            'prompt': ?question,
+            'requestId': 'request-$run',
+            'runtimeId': 'runtime-$run',
+            'storedSessionId': 'session',
+            'expiresAt': DateTime.now()
+                .add(const Duration(hours: 1))
+                .toUtc()
+                .toIso8601String(),
+          },
+        },
+      );
+      final shown = ValueNotifier<ChatMessage?>(asks('1'));
+      addTearDown(shown.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            activeConversationProvider.overrideWith(_DecisionConversation.new),
+            chatMessagesProvider.overrideWith(
+              () => _DecisionMessages(const []),
+            ),
+            hermesApiServiceProvider.overrideWithValue(gateway.service),
+          ],
+          child: CupertinoApp(
+            localizationsDelegates: conduitLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Theme(
+              data: AppTheme.light(TweakcnThemes.t3Chat),
+              child: ValueListenableBuilder(
+                valueListenable: shown,
+                builder: (_, message, _) => message == null
+                    ? const SizedBox.shrink()
+                    : HermesComposerPromptOverlay(message: message),
+              ),
+            ),
+          ),
+        ),
+      );
+      String typed() => tester
+          .widget<EditableText>(find.byType(EditableText))
+          .controller
+          .text;
+      await tester.enterText(find.byType(EditableText), 'blue paint');
+      await tester.pump();
+      shown.value = null;
+      await tester.pump();
+      shown.value = asks('2');
+      await tester.pump();
+      expect(typed(), kept ? 'blue paint' : '');
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('a question has no Skip', (tester) async {
     await tester.pumpWidget(
       CupertinoApp(
@@ -594,7 +704,8 @@ void main() {
           data: AppTheme.light(TweakcnThemes.t3Chat),
           child: HermesDecisionCard(
             kind: HermesDecisionKind.clarification,
-            onSubmit: (_) async => true,
+            onSubmit: (_) async =>
+                HermesDecisionAnswerOutcome.answered,
           ),
         ),
       ),
@@ -603,26 +714,73 @@ void main() {
     expect(find.text('Skip'), findsNothing);
   });
 
-  testWidgets('keeps the answer when submission fails', (tester) async {
-    await tester.pumpWidget(
-      CupertinoApp(
-        localizationsDelegates: conduitLocalizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: Theme(
-          data: AppTheme.light(TweakcnThemes.t3Chat),
-          child: HermesDecisionCard(
-            kind: HermesDecisionKind.clarification,
-            onSubmit: (_) async => false,
+  for (final kind in [
+    HermesDecisionKind.clarification,
+    HermesDecisionKind.secret,
+  ]) {
+    testWidgets('folds to a ${kind.name} at once, is back with what was typed '
+        'where that failed, and sends only the same again where nobody knows', (
+      tester,
+    ) async {
+      final sent = <String>[];
+      late Completer<HermesDecisionAnswerOutcome> answer;
+      await tester.pumpWidget(
+        CupertinoApp(
+          localizationsDelegates: conduitLocalizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Theme(
+            data: AppTheme.light(TweakcnThemes.t3Chat),
+            child: HermesDecisionCard(
+              kind: kind,
+              onSubmit: (value) {
+                sent.add(value);
+                return (answer = Completer()).future;
+              },
+            ),
           ),
         ),
-      ),
-    );
+      );
+      final shown = kind == HermesDecisionKind.secret
+          ? findsNothing
+          : findsOneWidget;
+      Future<void> comes(HermesDecisionAnswerOutcome outcome) async {
+        answer.complete(outcome);
+        await tester.pump();
+        await tester.pump();
+      }
 
-    await tester.enterText(find.byType(TextField), 'keep this');
-    await tester.tap(find.text('Send Response'));
-    await tester.pump();
-    expect(find.text('keep this'), findsOneWidget);
-  });
+      await tester.enterText(find.byType(TextField), 'blue paint');
+      await tester.tap(find.text('Send Response'));
+      await tester.pump();
+      expect(find.text('blue paint'), shown);
+      expect(find.text('Sending your answer…'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(ConduitButton), findsNothing);
+
+      await comes(HermesDecisionAnswerOutcome.failed);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'blue paint',
+      );
+
+      await tester.tap(find.text('Send Response'));
+      await tester.pump();
+      await comes(HermesDecisionAnswerOutcome.unsure);
+      expect(find.textContaining('may or may not'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      await tester.tap(find.byType(ConduitButton));
+      await tester.pump();
+      expect(find.text('Sending your answer…'), findsOneWidget);
+      // That it failed then says nothing of the first.
+      await comes(HermesDecisionAnswerOutcome.failed);
+      expect(find.textContaining('may or may not'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      await tester.tap(find.byType(ConduitButton));
+      await tester.pump();
+      await comes(HermesDecisionAnswerOutcome.answered);
+      expect(sent, List.filled(4, 'blue paint'));
+    });
+  }
 
   testWidgets('submits the selected clarification choices', (tester) async {
     String? answer;
@@ -638,7 +796,7 @@ void main() {
             multiSelect: true,
             onSubmit: (value) async {
               answer = value;
-              return true;
+              return HermesDecisionAnswerOutcome.answered;
             },
           ),
         ),
@@ -652,5 +810,40 @@ void main() {
     await tester.tap(find.text('Send Response'));
     await tester.pump();
     expect(answer, '["alpha","beta"]');
+  });
+
+  testWidgets('a long question scrolls above the keyboard, its buttons and why '
+      'it was not sent in sight', (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(402, 874)
+      ..viewInsets = const FakeViewPadding(bottom: 336);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(TweakcnThemes.t3Chat),
+        localizationsDelegates: conduitLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: HermesDecisionCard(
+              kind: HermesDecisionKind.clarification,
+              prompt: [for (var i = 0; i < 60; i++) 'Berth $i'].join('\n'),
+              held: 'Not sent.',
+              onSubmit: (_) async => HermesDecisionAnswerOutcome.answered,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSize(find.byType(HermesDecisionCard)).height,
+      lessThan(874 - 336),
+    );
+    for (final text in ['Send Response', 'Not sent.']) {
+      expect(find.text(text).hitTestable(), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
   });
 }

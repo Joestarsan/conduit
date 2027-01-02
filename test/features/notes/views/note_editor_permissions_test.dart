@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:conduit/features/chat/services/voice_input_service.dart';
 import 'package:conduit/features/navigation/providers/conversation_selection_provider.dart';
@@ -6,6 +7,7 @@ import 'package:conduit/features/notes/utils/note_file_download.dart';
 import 'package:conduit/features/notes/views/note_editor_page.dart';
 import 'package:conduit/features/notes/widgets/audio_player_dialog.dart';
 import 'package:conduit/features/notes/widgets/note_file_attachment.dart';
+import 'package:conduit_core/features/navigation/providers/chat_opening.dart';
 import 'package:conduit_core/features/notes/utils/note_file_cards.dart';
 import 'package:conduit_core/features/notes/utils/note_page_data.dart';
 import 'package:conduit/features/workspace/models/workspace_capabilities.dart';
@@ -61,6 +63,7 @@ import '../../../support/test_fonts.dart';
 import '../../../support/attached_router.dart';
 
 part 'note_editor_fakes.dart';
+part 'note_editor_still_cases.dart';
 part 'note_editor_voice_fakes.dart';
 
 const _alice = User(
@@ -247,6 +250,8 @@ void main() {
     await tester.tap(find.text(l10n(tester).dictation).last);
     await tester.pumpAndSettle();
   }
+
+  _stillCases(db: () => db, store: storeLocally, pump: pumpEditor);
 
   testWidgets('a read-only note opens for reading and cannot be edited', (
     tester,
@@ -1822,8 +1827,8 @@ void main() {
 
       await openEditor(tester, container);
       expect(
-        find.byType(FleatherEditor),
-        findsNothing,
+        contentController(tester).document.toPlainText(),
+        contains('Saved reopen proof'),
         reason: 'the retained pre-save note is not what the page opened with',
       );
 

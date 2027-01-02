@@ -241,6 +241,9 @@ abstract class HermesSideTaskStart with _$HermesSideTaskStart {
     /// `btw` or `background`.
     required String kind,
     required String text,
+
+    /// The command as it stood in the message box (`/bg Which tide?`).
+    String? typed,
   }) = _HermesSideTaskStart;
 
   factory HermesSideTaskStart.fromJson(Map<String, dynamic> json) =>
@@ -324,6 +327,21 @@ abstract class HermesQueuedTurnRef with _$HermesQueuedTurnRef {
 
   factory HermesQueuedTurnRef.fromJson(Map<String, dynamic> json) =>
       _$HermesQueuedTurnRefFromJson(json);
+}
+
+/// Params for `hermes.work.queueAgain`: the words of a turn just removed.
+@freezed
+abstract class HermesQueuedAgain with _$HermesQueuedAgain {
+  const factory HermesQueuedAgain({
+    required String chatId,
+    required String text,
+
+    /// [HermesWork.connection] as the turn was removed.
+    String? connection,
+  }) = _HermesQueuedAgain;
+
+  factory HermesQueuedAgain.fromJson(Map<String, dynamic> json) =>
+      _$HermesQueuedAgainFromJson(json);
 }
 
 /// What became of an edit or a removal of a queued turn.
@@ -611,6 +629,10 @@ abstract class HermesCompact with _$HermesCompact {
 
     /// What the summary should keep in view.
     String? focus,
+
+    /// The command as it stood in the message box. Null for a compaction asked for
+    /// elsewhere, whose [focus] is none of the chat's draft.
+    String? typed,
   }) = _HermesCompact;
 
   factory HermesCompact.fromJson(Map<String, dynamic> json) =>

@@ -9,7 +9,11 @@ import 'package:conduit_core/features/hermes/models/hermes_room.dart';
 import 'package:conduit_core/features/hermes/models/hermes_room_log.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_providers.dart'
     show hermesApiServiceProvider;
+import 'package:conduit_core/features/hermes/providers/hermes_gone_drafts.dart'
+    show hermesDraftOwnerProvider;
+import 'package:conduit_core/features/hermes/providers/hermes_room_drafts.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_room_providers.dart';
+import 'package:conduit_core/features/hermes/providers/hermes_room_sends.dart';
 import 'package:conduit_core/features/hermes/services/hermes_room_projection.dart';
 import 'package:conduit_core/features/tailscale/services/tailscale_route_refused.dart'
     show refusingAlways;
@@ -58,7 +62,9 @@ class _HermesRoomPageState extends ConsumerState<HermesRoomPage>
 
   List<HermesRoomEvent>? _projectedEvents;
   String? _projectedShape;
+  List<HermesRoomUnsent> _projectedUnsent = const [];
   List<HermesRoomTimelineItem> _items = const [];
+  final _scroll = ScrollController();
 
   HermesRoomController get _room =>
       ref.read(hermesRoomProvider(widget.roomId).notifier);
@@ -79,6 +85,7 @@ class _HermesRoomPageState extends ConsumerState<HermesRoomPage>
     WidgetsBinding.instance.removeObserver(this);
     _poll?.cancel();
     _tick?.cancel();
+    _scroll.dispose();
     final openRoom = _openRoom;
     final roomId = widget.roomId;
     // Providers may not change while the tree is being torn down.
@@ -155,13 +162,17 @@ class _HermesRoomPageState extends ConsumerState<HermesRoomPage>
       view.driver?.maxContinues,
       for (final member in room.members) '${member.memberId}=${member.name}',
     ].join('|');
-    if (!identical(view.events, _projectedEvents) || shape != _projectedShape) {
+    if (!identical(view.events, _projectedEvents) ||
+        !identical(view.unsent, _projectedUnsent) ||
+        shape != _projectedShape) {
       _projectedEvents = view.events;
+      _projectedUnsent = view.unsent;
       _projectedShape = shape;
       _items = projectHermesRoomTimeline(
         view.events,
         room,
         maxContinues: view.driver?.maxContinues,
+        unsent: view.unsent,
       );
     }
     return _items;
@@ -180,19 +191,50 @@ class _HermesRoomPageState extends ConsumerState<HermesRoomPage>
     );
   }
 
-  Future<bool> _send(String text) async {
+  /// Where a room is not disbanded after all, it is in the list again.
+  static Future<void> _tellRefusedDisband(
+    ProviderContainer container,
+    Object? owner,
+    String name,
+    Future<void> sent,
+  ) async {
     try {
-      await _room.send(text);
-      return true;
+      await sent;
     } catch (error) {
-      // An unclear answer keeps the words and says so above the composer;
-      // a refusal gives them back with Hermes' reason.
-      if (hermesRoomSendAdmittedNothing(error) ||
-          hermesRoomRefusalDetail(error) != null) {
-        _showError(error);
-      }
-      return false;
+      bool stillIn() =>
+          identical(owner, container.read(hermesApiServiceProvider));
+      final context = NavigationService.context;
+      if (context == null || !context.mounted || !stillIn()) return;
+      final l10n = AppLocalizations.of(context)!;
+      final detail = hermesRoomRefusalDetail(error);
+      UiUtils.showMessage(
+        context,
+        [
+          l10n.deleteRefused(name),
+          if (detail != null) l10n.hermesRoomRefused(detail),
+        ].join('\n'),
+        isError: true,
+        foreignWords: true,
+        whileMeant: stillIn,
+      );
     }
+  }
+
+  /// The message stands in the room from the press on, and says itself that it
+  /// wasn't sent, and why.
+  Future<void> _following(Future<void> sent) async {
+    try {
+      await sent;
+    } catch (error) {
+      if (!mounted) return;
+      final held = tailscaleHeldAnswerText(AppLocalizations.of(context)!, error);
+      if (held != null) UiUtils.showMessage(context, held, isError: true);
+    }
+  }
+
+  void _send(String text) {
+    unawaited(_following(_room.send(text)));
+    if (_scroll.hasClients) _scroll.jumpTo(0);
   }
 
   Future<void> _act(Future<void> Function() action) async {
@@ -234,16 +276,16 @@ class _HermesRoomPageState extends ConsumerState<HermesRoomPage>
         if (actions.discuss) await _stop();
       case HermesRoomInfoAction.disband:
         if (!actions.manage) return;
-        try {
-          await _room.disband();
-          if (mounted) {
-            NavigationService.returnToPreviousPage(
-              fallback: Routes.hermesSessions,
-            );
-          }
-        } catch (error) {
-          _showError(error);
-        }
+        // The page closes with it, and may be another's as it is answered.
+        unawaited(
+          _tellRefusedDisband(
+            ProviderScope.containerOf(context, listen: false),
+            owner,
+            ref.read(hermesRoomProvider(widget.roomId)).room?.name ?? '',
+            _room.disband(),
+          ),
+        );
+        NavigationService.returnToPreviousPage(fallback: Routes.hermesSessions);
       case null:
         break;
     }
@@ -254,6 +296,11 @@ class _HermesRoomPageState extends ConsumerState<HermesRoomPage>
     final theme = context.conduitTheme;
     final l10n = AppLocalizations.of(context)!;
     final view = ref.watch(hermesRoomProvider(widget.roomId));
+    final drafts = ref.watch(hermesRoomDraftsProvider);
+    final HermesRoomPlace place = (
+      owner: ref.watch(hermesDraftOwnerProvider) ?? '',
+      roomId: widget.roomId,
+    );
     final room = view.room;
     final driver = view.driver;
     final statuses = room == null
@@ -330,10 +377,11 @@ class _HermesRoomPageState extends ConsumerState<HermesRoomPage>
                   Spacing.sm,
                 ),
                 child: HermesRoomComposer(
+                  key: ValueKey(place),
+                  words: () => drafts.read(place),
+                  onTyped: (words) => drafts.type(place, words),
                   members: room?.members ?? const [],
                   enabled: roomActions.discuss,
-                  sending: view.sending,
-                  unsentText: view.unsentText,
                   onSend: _send,
                   onStop: roomActions.stop ? _stop : null,
                 ),
@@ -426,6 +474,8 @@ class _HermesRoomPageState extends ConsumerState<HermesRoomPage>
                 // A paused discussion runs no turn, and still ends from its
                 // card.
                 onStop: !discuss ? null : _stop,
+                onRetry: (id) => unawaited(_following(_room.sendAgain(id))),
+                onDrop: (id) => unawaited(_room.dropUnsent(id)),
               ),
             ),
           for (final action in pending)
@@ -443,6 +493,7 @@ class _HermesRoomPageState extends ConsumerState<HermesRoomPage>
         ];
         return ListView.builder(
           key: const ValueKey<String>('hermes-room-timeline'),
+          controller: _scroll,
           reverse: true,
           padding: EdgeInsets.only(
             top: topInset + Spacing.sm,
@@ -462,7 +513,6 @@ class _HermesRoomPageState extends ConsumerState<HermesRoomPage>
         l10n.hermesRoomNotRunning,
       if (!view.gone && view.room != null && view.readError != null)
         l10n.hermesRoomRefreshFailed,
-      if (view.unsentText != null && !view.sending) l10n.hermesRoomSendUnclear,
     ];
     final theme = context.conduitTheme;
     return [

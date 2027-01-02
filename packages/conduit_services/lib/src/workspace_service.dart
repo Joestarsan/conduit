@@ -16,6 +16,7 @@ import 'package:conduit_core/features/workspace/providers/workspace_capabilities
 import 'package:conduit_core/features/workspace/providers/workspace_knowledge_files.dart';
 import 'package:conduit_core/features/workspace/providers/workspace_model_relationships.dart';
 import 'package:conduit_core/features/workspace/providers/workspace_providers.dart';
+import 'package:conduit_core/features/workspace/providers/workspace_switches.dart';
 import 'package:conduit_core/features/workspace/providers/workspace_session.dart';
 import 'package:conduit_core/providers/app_providers.dart';
 import 'package:conduit_core/services/api_service.dart';
@@ -526,19 +527,22 @@ final class WorkspaceService {
     _announce(ref.kind, ref.id);
   });
 
-  Future<WorkspaceItem> toggle(WorkspaceRef ref) => _guard(() async {
+  Future<WorkspaceItem> toggle(WorkspaceToggle ref) => _guard(() async {
+    Future<T> turned<T>(WorkspaceSwitching<T> items) async =>
+        (await items.setActive(ref.id, ref.active)).item ??
+        (throw StateError('Pressed once more, and refused.'));
     final item = switch (ref.kind) {
       WorkspaceKind.models => _modelItem(
-        await _container.read(workspaceModelsProvider.notifier).toggle(ref.id),
+        await turned(_container.read(workspaceModelsProvider.notifier)),
       ),
       WorkspaceKind.prompts => _promptItem(
-        await _container.read(workspacePromptsProvider.notifier).toggle(ref.id),
+        await turned(_container.read(workspacePromptsProvider.notifier)),
       ),
       WorkspaceKind.skills => _skillItem(
-        await _container.read(workspaceSkillsProvider.notifier).toggle(ref.id),
+        await turned(_container.read(workspaceSkillsProvider.notifier)),
       ),
       WorkspaceKind.tools => _toolItem(
-        await _container.read(workspaceToolsProvider.notifier).toggle(ref.id),
+        await turned(_container.read(workspaceToolsProvider.notifier)),
       ),
       WorkspaceKind.knowledge => throw _invalid(
         'knowledge cannot be switched off',
@@ -550,19 +554,18 @@ final class WorkspaceService {
 
   /// Saves who has access, and reads back what the server kept. Not known to
   /// be saved, it says so by the reason a sharing sheet knows.
-  Future<WorkspaceDetail> setAccess(WorkspaceAccessEdit edit) =>
-      _guard(
-        () => saveWorkspaceAccess(
-          _container,
-          edit,
-          modelName: () async =>
-              (await _api().getWorkspaceModel(edit.id) ??
-                      (throw _notFound(edit.kind, edit.id)))
-                  .name,
-          written: () => _announce(edit.kind, edit.id),
-          detail: () => _detail(edit.kind, edit.id),
-        ),
-      );
+  Future<WorkspaceDetail> setAccess(WorkspaceAccessEdit edit) => _guard(
+    () => saveWorkspaceAccess(
+      _container,
+      edit,
+      modelName: () async =>
+          (await _api().getWorkspaceModel(edit.id) ??
+                  (throw _notFound(edit.kind, edit.id)))
+              .name,
+      written: () => _announce(edit.kind, edit.id),
+      detail: () => _detail(edit.kind, edit.id),
+    ),
+  );
 
   Future<WorkspacePrincipals> principals(WorkspacePrincipalQuery query) =>
       _guard(() async {
@@ -759,7 +762,8 @@ final class WorkspaceService {
     ) => value.hasValue ? map(value.requireValue) : const [];
     // Each picker is optional: a section the user may not read leaves its
     // picker empty. One that could not be read fails them all: an empty picker
-    // would say that the server has none.
+    // would say that the server has none. So do the base models in any case:
+    // everybody may read theirs, and no model is made without one.
     Future<AsyncValue<T>> load<T>(ProviderBase<AsyncValue<T>> provider) {
       forgetFailure(_container, provider);
       return AsyncValue.guard(() => readFirstAnswer(_container, provider));
@@ -774,7 +778,7 @@ final class WorkspaceService {
     ).wait;
     for (final read in [base, knowledge, tools, skills, functions]) {
       if (read case AsyncError(:final error, :final stackTrace)
-          when !refusedByServer(error)) {
+          when identical(read, base) || !refusedByServer(error)) {
         Error.throwWithStackTrace(error, stackTrace);
       }
     }
@@ -897,14 +901,13 @@ final class WorkspaceService {
   // Tools
   // ---------------------------------------------------------------------------
 
-  Future<WorkspaceValves> valves(WorkspaceValvesQuery query) => _guard(
-    () async {
-      final tools = _container.read(workspaceToolsProvider.notifier);
-      final id = query.toolId;
-      final (spec, values) = await tools.valvesOf(id, user: query.user);
-      return _valvesOf(query, spec, values);
-    },
-  );
+  Future<WorkspaceValves> valves(WorkspaceValvesQuery query) =>
+      _guard(() async {
+        final tools = _container.read(workspaceToolsProvider.notifier);
+        final id = query.toolId;
+        final (spec, values) = await tools.valvesOf(id, user: query.user);
+        return _valvesOf(query, spec, values);
+      });
 
   WorkspaceValves _valvesOf(
     WorkspaceValvesQuery query,
@@ -933,10 +936,7 @@ final class WorkspaceService {
         if (valves.edits.isNotEmpty) {
           // The form's rows as text: typed by the schema over what the
           // server holds now, as the phone's valve form saves them.
-          final (spec, current) = await tools.valvesOf(
-            id,
-            user: valves.user,
-          );
+          final (spec, current) = await tools.valvesOf(id, user: valves.user);
           if (spec == null) throw _invalid('this tool has no valves');
           known = spec;
           values = Map<String, dynamic>.of(current);
@@ -1080,12 +1080,7 @@ final class WorkspaceService {
       // while that account is still the one signed in.
       sameAccount();
       _announce(request.kind, copyId);
-      final detail = await _afterWrite(
-        session,
-        request.kind,
-        copyId,
-        written,
-      );
+      final detail = await _afterWrite(session, request.kind, copyId, written);
       sameAccount();
       return detail;
     },
@@ -1182,7 +1177,7 @@ final class WorkspaceService {
 
   Future<WorkspaceFiles> files(WorkspaceFilesQuery query) => _guard(() async {
     final provider = workspaceKnowledgeFilesProvider(query.knowledgeId);
-    var state = await _firstFiles(provider);
+    final state = await _firstFiles(provider);
     final notifier = _container.read(provider.notifier);
     if (query.more && state.directoryId == query.directoryId) {
       await notifier.loadMore();
@@ -1191,9 +1186,10 @@ final class WorkspaceService {
     } else {
       await notifier.refresh();
     }
-    state = _container.read(provider).requireValue;
-    if (state.error case final error?) throw error;
-    return _filesOf(query.knowledgeId, state);
+    if (_container.read(provider).requireValue.error case final error?) {
+      throw error;
+    }
+    return _filesOf(query.knowledgeId, notifier.settled);
   });
 
   /// The files, or at once why they can't be read: whoever asked is waiting.
@@ -1233,25 +1229,22 @@ final class WorkspaceService {
     );
   }
 
-  Future<WorkspaceFiles> fileAction(WorkspaceFileAction action) async {
-    final provider = workspaceKnowledgeFilesProvider(action.knowledgeId);
-    final state = await _guard(() => _firstFiles(provider));
-    return _knowledgeFiles(action.knowledgeId, state.directoryId, (n) {
-      final id = action.fileId;
-      return switch (action.op) {
-        WorkspaceFileOp.rename => n.rename(
-          id,
-          (action.filename ?? '').trim().isEmpty
-              ? throw _invalid('a file needs a name')
-              : action.filename!.trim(),
-        ),
-        WorkspaceFileOp.move => n.move(id, action.directoryId),
-        WorkspaceFileOp.reindex => n.reindex(id),
-        WorkspaceFileOp.remove => n.detach(id, deleteUnderlying: false),
-        WorkspaceFileOp.delete => n.detach(id, deleteUnderlying: true),
-      };
-    });
-  }
+  Future<WorkspaceFiles> fileAction(WorkspaceFileAction action) =>
+      _knowledgeFiles(action.knowledgeId, null, (n) {
+        final id = action.fileId;
+        return switch (action.op) {
+          WorkspaceFileOp.rename => n.rename(
+            id,
+            (action.filename ?? '').trim().isEmpty
+                ? throw _invalid('a file needs a name')
+                : action.filename!.trim(),
+          ),
+          WorkspaceFileOp.move => n.move(id, action.directoryId),
+          WorkspaceFileOp.reindex => n.reindex(id),
+          WorkspaceFileOp.remove => n.detach(id, deleteUnderlying: false),
+          WorkspaceFileOp.delete => n.detach(id, deleteUnderlying: true),
+        };
+      });
 
   Future<WorkspaceFiles> directoryAction(WorkspaceDirectoryAction action) {
     final name = action.name.trim();
@@ -1271,14 +1264,23 @@ final class WorkspaceService {
         }
         return _knowledgeFiles(
           action.knowledgeId,
-          action.parentId,
+          null,
           (n) => n.updateDirectory(directoryId, name),
         );
       case WorkspaceDirectoryOp.delete:
         if (directoryId == null) throw _invalid('delete needs a folder');
+        // The folder open stays, unless it goes: then the one it was in is opened.
+        final open = _container
+            .read(workspaceKnowledgeFilesProvider(action.knowledgeId))
+            .asData
+            ?.value;
+        final goes =
+            open != null &&
+            (open.directoryId == directoryId ||
+                open.breadcrumbs.any((folder) => folder.id == directoryId));
         return _knowledgeFiles(
           action.knowledgeId,
-          action.parentId,
+          goes ? action.parentId : null,
           (n) => n.deleteDirectory(directoryId),
         );
     }
@@ -1300,34 +1302,30 @@ final class WorkspaceService {
         );
       });
 
-  Future<WorkspaceFiles> knowledgeCleanup(String knowledgeId) async {
-    final provider = workspaceKnowledgeFilesProvider(knowledgeId);
-    final state = await _guard(() => _firstFiles(provider));
-    return _knowledgeFiles(
-      knowledgeId,
-      state.directoryId,
-      (n) => n.cleanupFailed(),
-    );
-  }
+  Future<WorkspaceFiles> knowledgeCleanup(String knowledgeId) =>
+      _knowledgeFiles(knowledgeId, null, (n) => n.cleanupFailed());
 
   /// Runs [action] on a knowledge base's file browser with [directoryId]
-  /// open, then answers with that folder as it is now.
+  /// open, or with the one that is where null, then answers with the folder
+  /// open as it is now.
   Future<WorkspaceFiles> _knowledgeFiles(
     String knowledgeId,
-    String directoryId,
+    String? directoryId,
     Future<void> Function(WorkspaceKnowledgeFiles notifier) action,
   ) => _guard(() async {
     final provider = workspaceKnowledgeFilesProvider(knowledgeId);
     final state = await _firstFiles(provider);
     final notifier = _container.read(provider.notifier);
-    if (state.directoryId != directoryId) {
+    if (directoryId != null && state.directoryId != directoryId) {
       await notifier.openDirectory(directoryId);
     }
     await action(notifier);
     _announce(WorkspaceKind.knowledge, knowledgeId);
-    return _filesOf(knowledgeId, _container.read(provider).requireValue);
+    return _filesOf(knowledgeId, notifier.settled);
   });
 
+  /// [state] without the changes still on their way: whoever asked for those shows
+  /// them over it, and can take one back.
   WorkspaceFiles _filesOf(
     String knowledgeId,
     WorkspaceKnowledgeBrowserState state,
@@ -1581,7 +1579,8 @@ final class WorkspaceService {
   }
 
   static String _reason(Object error) => switch (error) {
-    DioException() => serverSaid(error)?.words ?? 'HTTP ${error.response?.statusCode}',
+    DioException() =>
+      serverSaid(error)?.words ?? 'HTTP ${error.response?.statusCode}',
     WorkspaceModelBaseRequiredException() => 'needs a base model',
     _ => error.toString(),
   };
@@ -1604,7 +1603,6 @@ final class WorkspaceService {
     final safe = name.trim().replaceAll(RegExp(r'[^A-Za-z0-9._ -]+'), '_');
     return safe.isEmpty ? 'export' : safe;
   }
-
 }
 
 /// A section notifier's filters and paging, by name.

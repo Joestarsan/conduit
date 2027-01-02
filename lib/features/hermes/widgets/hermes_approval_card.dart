@@ -4,13 +4,14 @@ import 'package:conduit_core/features/hermes/models/hermes_approval_cost.dart';
 
 import '../../../l10n/app_localizations.dart';
 import '../../../shared/theme/theme_extensions.dart';
+import '../../../shared/widgets/composer_prompt_column.dart';
 import '../../../shared/widgets/composer_prompt_surface.dart';
 import '../../../shared/widgets/conduit_components.dart';
 import 'hermes_approval_cost_chip.dart';
 
 /// Resolution state of a Hermes approval gate, mirrored from the assistant
 /// message's `metadata['hermesApproval']['state']`.
-enum HermesApprovalState { pending, resolving, approved, denied }
+enum HermesApprovalState { pending, resolving, unsure }
 
 /// Composer prompt shown when a Hermes run pauses for human approval.
 ///
@@ -22,15 +23,26 @@ class HermesApprovalCard extends StatelessWidget {
     required this.state,
     required this.onDecision,
     this.summary,
+    this.summaryHidden = 0,
+    this.summaryPartHidden = false,
     this.kind,
     this.access,
     this.choices = const <String>[],
     this.onChoice,
+    this.given,
+    this.onSendAgain,
+    this.held,
     this.cost,
   });
 
   final HermesApprovalState state;
   final String? summary;
+
+  /// How many characters [summary] leaves out, said above the buttons.
+  final int summaryHidden;
+
+  /// Whether a part of [summary] is hidden, said there too.
+  final bool summaryPartHidden;
 
   /// A sandbox's request for a folder (`access`) or a site (`network`),
   /// which [summary] names; null for a command.
@@ -42,6 +54,15 @@ class HermesApprovalCard extends StatelessWidget {
   final List<String> choices;
   final void Function(String choice)? onChoice;
 
+  /// The choice on its way, or the one nothing is known of.
+  final String? given;
+
+  /// [ComposerPromptAnswered.onSendAgain].
+  final VoidCallback? onSendAgain;
+
+  /// Why the last answer did not go out.
+  final String? held;
+
   /// A paid tool's price and the chat's spend, shown as chips.
   final HermesApprovalCost? cost;
 
@@ -49,19 +70,43 @@ class HermesApprovalCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = context.conduitTheme;
     final l10n = AppLocalizations.of(context)!;
-    final resolved =
-        state == HermesApprovalState.approved ||
-        state == HermesApprovalState.denied;
     final offered = hermesApprovalChoices(
       choices,
       overLimit: cost?.overLimit == true,
     );
 
+    String label(String choice) => switch (choice) {
+      'once' when offered.isEmpty => l10n.hermesApprovalApproveAction,
+      'once' when kind != null => l10n.hermesApprovalAllowUntilSandboxOff,
+      'once' => l10n.hermesApprovalAllowOnce,
+      'session' => l10n.hermesApprovalAllowSession,
+      'always' => l10n.hermesApprovalAlwaysAllow,
+      'deny' => l10n.hermesApprovalDenyAction,
+      _ => choice,
+    };
+    if (given case final given? when state != HermesApprovalState.pending) {
+      return ComposerPromptAnswered(
+        title: l10n.hermesApprovalRequired,
+        answer: [label(given), ?summary].join('\n'),
+        unsure: state == HermesApprovalState.unsure,
+        failed: held,
+        onSendAgain: onSendAgain,
+      );
+    }
+
+    final text = [
+      summary ?? l10n.hermesApprovalFallback,
+      if (access == 'read') l10n.hermesApprovalAccessReadOnly,
+      if (access == 'read_write') l10n.hermesApprovalAccessReadWrite,
+    ].join('\n');
+    final notes = [
+      if (summaryPartHidden) l10n.hermesApprovalPartHidden,
+      if (summaryHidden > 0) l10n.hermesApprovalRestNotShown(summaryHidden),
+    ];
+
     return ComposerPromptSurface(
-      semanticsLabel: l10n.hermesApprovalRequired,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+      child: ComposerPromptColumn(
+        header: [
           Row(
             children: [
               Icon(
@@ -74,24 +119,24 @@ class HermesApprovalCard extends StatelessWidget {
                 color: theme.accentGraphic,
               ),
               const SizedBox(width: Spacing.sm),
-              Text(
-                l10n.hermesApprovalRequired,
-                style: AppTypography.standard.copyWith(
-                  fontWeight: FontWeight.w600,
-                  color: theme.textPrimary,
-                ),
+              Expanded(
+                child: ComposerPromptHeading(l10n.hermesApprovalRequired),
               ),
             ],
           ),
           const SizedBox(height: Spacing.xs),
-          Text(
-            [
-              summary ?? l10n.hermesApprovalFallback,
-              if (access == 'read') l10n.hermesApprovalAccessReadOnly,
-              if (access == 'read_write') l10n.hermesApprovalAccessReadWrite,
-            ].join('\n'),
-            style: AppTypography.bodySmallStyle.copyWith(
-              color: theme.textSecondary,
+        ],
+        body: [
+          ComposerPromptQuestion(
+            child: Text(
+              text,
+              // What is left out is heard before a long text.
+              semanticsLabel: notes.isEmpty
+                  ? null
+                  : [...notes, text].join('\n'),
+              style: AppTypography.bodySmallStyle.copyWith(
+                color: theme.textSecondary,
+              ),
             ),
           ),
           // A sandbox's folder or site: Always Allow saves it for good.
@@ -110,34 +155,28 @@ class HermesApprovalCard extends StatelessWidget {
             const SizedBox(height: Spacing.sm),
             HermesApprovalCostChips(cost: cost),
           ],
-          const SizedBox(height: Spacing.md),
-          if (resolved)
-            Text(
-              state == HermesApprovalState.approved
-                  ? l10n.hermesApprovalApproved
-                  : l10n.hermesApprovalDenied,
-              style: AppTypography.standard.copyWith(
-                color: state == HermesApprovalState.approved
-                    ? theme.success
-                    : theme.error,
+        ],
+        footer: [
+          for (final note in notes) ...[
+            const SizedBox(height: Spacing.sm),
+            ExcludeSemantics(
+              child: Text(
+                note,
+                style: AppTypography.bodySmallStyle.copyWith(
+                  color: theme.textPrimary,
+                ),
               ),
-            )
-          else if (offered.isNotEmpty && onChoice != null)
+            ),
+          ],
+          const SizedBox(height: Spacing.md),
+          if (offered.isNotEmpty && onChoice != null)
             Wrap(
               spacing: Spacing.sm,
               runSpacing: Spacing.sm,
               children: [
                 for (final choice in offered)
                   ConduitButton(
-                    text: switch (choice) {
-                      'once' when kind != null =>
-                        l10n.hermesApprovalAllowUntilSandboxOff,
-                      'once' => l10n.hermesApprovalAllowOnce,
-                      'session' => l10n.hermesApprovalAllowSession,
-                      'always' => l10n.hermesApprovalAlwaysAllow,
-                      'deny' => l10n.hermesApprovalDenyAction,
-                      _ => choice,
-                    },
+                    text: label(choice),
                     isCompact: true,
                     isSecondary: choice == 'deny',
                     onPressed: state == HermesApprovalState.pending
@@ -147,7 +186,8 @@ class HermesApprovalCard extends StatelessWidget {
               ],
             )
           else
-            Row(
+            ConduitButtonRow(
+              atStart: true,
               children: [
                 ConduitButton(
                   text: l10n.hermesApprovalApproveAction,
@@ -157,7 +197,6 @@ class HermesApprovalCard extends StatelessWidget {
                       ? () => onDecision(true)
                       : null,
                 ),
-                const SizedBox(width: Spacing.sm),
                 ConduitButton(
                   text: l10n.hermesApprovalDenyAction,
                   isCompact: true,
@@ -169,6 +208,10 @@ class HermesApprovalCard extends StatelessWidget {
                 ),
               ],
             ),
+          if (held case final held?) ...[
+            const SizedBox(height: Spacing.sm),
+            ComposerPromptError(held),
+          ],
         ],
       ),
     );

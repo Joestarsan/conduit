@@ -6,6 +6,7 @@ import 'package:conduit_core/features/chat/providers/chat_providers.dart'
     show
         folderDefaultModelCandidates,
         openWebUiChatSettingsAccessProvider,
+        kFolderModelWait,
         resolveFolderDefaultModels;
 import 'package:conduit_core/features/chat/services/openwebui_session_request.dart'
     show OpenWebUiNotConnectedException, openWebUiAccountGone;
@@ -18,13 +19,14 @@ import 'package:conduit_core/models/folder_overview.dart';
 import 'package:conduit_core/models/folder_icons.dart';
 import 'package:conduit_core/models/model.dart' as core;
 import 'package:conduit_core/providers/app_providers.dart';
-import 'package:conduit_core/sync/sync_engine.dart';
 import 'package:conduit_core/utils/debug_logger.dart';
 import 'package:conduit_core/utils/first_failure.dart';
 import 'package:conduit_protocol/conduit_protocol.dart';
 import 'package:riverpod/riverpod.dart';
 
 import 'event_bus.dart';
+import 'folder_action_refusal.dart';
+import 'models_service.dart' show folderChatsModel;
 import 'openwebui_answers.dart';
 import 'settled.dart';
 
@@ -202,44 +204,30 @@ final class FolderSettingsService {
       await _requirePromptAccess();
     }
     final name = request.name?.trim();
-    final icon = request.icon == null
+    final chosen = request.icon == null
         ? null
         : normalizeFolderIconAlias(request.icon) ?? '';
-    if ((name != null && name != folder.name) ||
-        (icon != null && icon != (_icon(folder) ?? ''))) {
-      if (!folder.canRenameFolder) {
-        throw const RpcError(
-          code: ConduitErrorCodes.unsupported,
-          debugMessage: "only a folder's owner may rename it",
-        );
-      }
-      if (name != null && name.isEmpty) {
-        throw const RpcError(
-          code: ConduitErrorCodes.invalidParams,
-          debugMessage: 'a folder name must not be empty',
-        );
-      }
-      if (name != null) await _refuseTakenName(folder, name);
-      final meta = <String, dynamic>{...?folder.meta, 'icon': ?icon};
+    // An emoji the folder has already stays as it was saved.
+    final iconChanged = chosen != null && chosen != (_icon(folder) ?? '');
+    final icon = chosen != null && iconChanged && lastEmojiIn(chosen) == chosen
+        ? folderIconForEmoji(chosen)
+        : chosen;
+    if ((name != null && name != folder.name) || iconChanged) {
       if (api == null) _throwNoClient();
       ensureOwner();
-      // An icon-only change sends no name: one read before a rename still
-      // on its way would put the old name back on the server.
-      await api.updateFolder(
-        folder.id,
-        name: name,
-        meta: icon == null ? null : meta,
-      );
+      try {
+        await notifier.editFolder(folder.id, name: name, icon: icon);
+      } on FolderActionException catch (error) {
+        throw folderActionRefusal(error);
+      } on Object catch (error) {
+        if (!refusedByServer(error)) rethrow;
+        throw const RpcError(
+          code: ConduitErrorCodes.serverError,
+          debugMessage: 'the server refused the change',
+        );
+      }
       // Answered after a switch: the next account's folders keep theirs.
       ensureOwner();
-      notifier.updateFolderFromRemote(
-        folder.id,
-        (current) => current.copyWith(
-          name: name ?? current.name,
-          meta: icon == null ? current.meta : meta,
-          updatedAt: DateTime.now(),
-        ),
-      );
     }
     final edits =
         promptChanged ||
@@ -267,13 +255,6 @@ final class FolderSettingsService {
       } on FolderProjectWriteException catch (error) {
         throw _failure(error.reason);
       }
-      // Pushed now, so the next chat in the folder already gets it; a
-      // failure leaves it queued for the next drain.
-      try {
-        await _container.read(syncEngineProvider.notifier).drainNow();
-      } on Object {
-        // Queued.
-      }
     }
     refreshConversationsCache(_container, includeFolders: true);
     _events?.emit(ConduitEventSpecs.chatsChanged, const ChatsChanged());
@@ -281,15 +262,31 @@ final class FolderSettingsService {
   }
 
   /// What a new chat in the folder starts on: the core's own resolution, so
-  /// the window shows the model the first turn will run on.
+  /// the window shows the model the first turn will run on. A message waits for this, so
+  /// it waits no longer for a list of models than on the phones.
   Future<FolderDraftModel> draftModel(String folderId) async {
     final resolved = await asOpenWebUiSession(
       "the folder's models were read",
-      () => resolveFolderDefaultModels(_container, folderId),
+      () => resolveFolderDefaultModels(
+        _container,
+        folderId,
+        patience: kFolderModelWait,
+      ),
     );
+    // Named here, or the window goes by what was picked last in any chat.
+    final instead = resolved.usable.isEmpty
+        ? await asOpenWebUiSession(
+            "the account's model was read",
+            () => folderChatsModel(_container),
+          )
+        : null;
     return FolderDraftModel(
       folderId: folderId,
-      modelIds: <String>[for (final model in resolved.usable) model.id],
+      modelIds: <String>[
+        for (final model in resolved.usable) model.id,
+        ?instead?.id,
+      ],
+      fromAccount: resolved.usable.isEmpty,
       missing: resolved.missing,
       compare: resolved.compare,
       comparisonFallback: resolved.comparisonFallback,
@@ -433,25 +430,6 @@ final class FolderSettingsService {
       );
     }
     return folder;
-  }
-
-  /// Open WebUI keeps one folder of a name (in any case) per parent.
-  Future<void> _refuseTakenName(Folder folder, String name) async {
-    final folders = await readSettled(_container, foldersProvider.future);
-    final lower = name.toLowerCase();
-    final taken = folders.any(
-      (f) =>
-          f.id != folder.id &&
-          !f.shared &&
-          f.parentId == folder.parentId &&
-          f.name.toLowerCase() == lower,
-    );
-    if (taken) {
-      throw RpcError(
-        code: ConduitErrorCodes.conflict,
-        debugMessage: 'a folder named "$name" is already there',
-      );
-    }
   }
 
   Future<void> _requirePromptAccess() async {

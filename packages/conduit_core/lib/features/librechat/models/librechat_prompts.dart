@@ -236,6 +236,46 @@ final class LibreChatMemories {
   /// The server's cap on all memories, in tokens; null when uncapped.
   final int? tokenLimit;
 
+  /// The list with [these] in place of its own, and the budget as they fill it.
+  LibreChatMemories having(List<LibreChatMemory> these) {
+    int tokens(List<LibreChatMemory> all) =>
+        all.fold(0, (sum, memory) => sum + (memory.tokenCount ?? 0));
+    return LibreChatMemories(
+      memories: these,
+      totalTokens: totalTokens - tokens(memories) + tokens(these),
+      tokenLimit: tokenLimit,
+    );
+  }
+
+  /// The list once [draft] is saved: on top, as the server lists them. As it is
+  /// where the server would refuse that, for a key that is taken or a memory gone.
+  LibreChatMemories saving(LibreChatMemoryDraft draft) {
+    final edited = memories
+        .where((memory) => memory.key == draft.originalKey)
+        .firstOrNull;
+    if (draft.originalKey != null && edited == null ||
+        memories.any(
+          (memory) => memory.key == draft.key && !identical(memory, edited),
+        )) {
+      return this;
+    }
+    return having([
+      LibreChatMemory(
+        key: draft.key,
+        value: draft.value,
+        // The server counts anew.
+        tokenCount: edited?.tokenCount,
+        updatedAt: edited?.updatedAt,
+      ),
+      for (final memory in memories)
+        if (!identical(memory, edited)) memory,
+    ]);
+  }
+
+  /// Whether [draft] shows while it is saved ([saving]): only then is the memory under
+  /// its key the one that is saved.
+  bool canSave(LibreChatMemoryDraft draft) => !identical(saving(draft), this);
+
   /// How full the budget is, 0 to 1; null when uncapped.
   double? get usage => tokenLimit == null || tokenLimit! <= 0
       ? null

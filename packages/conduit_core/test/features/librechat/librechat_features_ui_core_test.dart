@@ -17,6 +17,7 @@ import 'package:conduit_core/features/librechat/providers/librechat_providers.da
 import 'package:conduit_core/features/librechat/providers/librechat_sync_providers.dart';
 import 'package:conduit_core/features/librechat/services/librechat_auth_service.dart';
 import 'package:conduit_core/models/conversation.dart';
+import 'package:conduit_core/models/rights_unread.dart';
 import 'package:conduit_core/persistence/preferences_store.dart';
 import 'package:conduit_core/ports/app_lifecycle.dart';
 import 'package:conduit_core/ports/key_value_store.dart';
@@ -33,6 +34,8 @@ import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:riverpod/riverpod.dart';
 import 'package:test/test.dart';
+
+import '../../support/on_fake_time.dart';
 
 const _root = '00000000-0000-0000-0000-000000000000';
 
@@ -239,6 +242,29 @@ void main() {
   }
 
   group('share links', () {
+    /// The role's shared-link permissions, as LibreChat serves them.
+    void rolePermits({required bool links, bool? public}) => fake
+      ..on(
+        'GET',
+        '/api/roles/(.+)',
+        (request, match) => FakeLibreChatResponse.json({
+          'permissions': {
+            'SHARED_LINKS': {
+              'CREATE': links,
+              'SHARE': links,
+              'SHARE_PUBLIC': public ?? links,
+            },
+          },
+        }),
+      )
+      ..on(
+        'GET',
+        '/api/endpoints',
+        (request, match) => FakeLibreChatResponse.json(<String, Object>{}),
+      );
+
+    setUp(() => rolePermits(links: true));
+
     test('create, re-snapshot and delete a LibreChat link', () async {
       String? linked;
       Object? patch;
@@ -482,27 +508,6 @@ void main() {
       check(stored.shareId).equals('s1');
     });
 
-    /// The role's shared-link permissions, as LibreChat serves them.
-    void rolePermits({required bool links}) => fake
-      ..on(
-        'GET',
-        '/api/roles/(.+)',
-        (request, match) => FakeLibreChatResponse.json({
-          'permissions': {
-            'SHARED_LINKS': {
-              'CREATE': links,
-              'SHARE': links,
-              'SHARE_PUBLIC': links,
-            },
-          },
-        }),
-      )
-      ..on(
-        'GET',
-        '/api/endpoints',
-        (request, match) => FakeLibreChatResponse.json(<String, Object>{}),
-      );
-
     test('a share sheet learns of a link made elsewhere before it shows',
         () async {
       rolePermits(links: true);
@@ -558,6 +563,169 @@ void main() {
       check(state.shareId).equals('');
       check(state.confirmed).isFalse();
       check(state.canPublish).isTrue();
+    });
+
+    for (final (what, role) in <(String, FutureOr<FakeLibreChatResponse> Function())>[
+      (
+        'cannot be read',
+        () => FakeLibreChatResponse.text('unavailable', statusCode: 503),
+      ),
+      (
+        'is not read in time',
+        () => Completer<FakeLibreChatResponse>().future,
+      ),
+    ]) {
+      fakeTimeTest('a role that $what may make a link', () async {
+        fake
+          ..on(
+            'GET',
+            '/api/share/link/lc-1',
+            (request, match) => FakeLibreChatResponse.json({'success': false}),
+          )
+          ..on('GET', '/api/roles/(.+)', (request, match) => role());
+        final state = await lookUpChatShareLink(
+          container,
+          await listedChat('lc-1'),
+        );
+        check(state.canPublish).isTrue();
+      });
+    }
+
+    for (final linked in [false, true]) {
+      test('a role that may not is told as that when the server refuses to '
+          '${linked ? 'update' : 'make'} the link', () async {
+        // May still, when the press asks; not by the time the link is made.
+        await container.read(libreChatCapabilitiesProvider.future);
+        rolePermits(links: false);
+        fake.on(
+          'GET',
+          '/api/share/link/lc-1',
+          (request, match) => FakeLibreChatResponse.json({
+            'success': linked,
+            if (linked) 'shareId': 'web',
+          }),
+        );
+        for (final method in ['POST', 'PATCH']) {
+          fake.on(
+            method,
+            '/api/share/(.+)',
+            (request, match) => FakeLibreChatResponse.json(
+              {'message': 'Forbidden: Insufficient permissions'},
+              statusCode: 403,
+            ),
+          );
+        }
+        final chat = conversationScopedId(await listedChat('lc-1'));
+        await check(
+          shareConversationLink(
+            container,
+            chat,
+            unconfirmedShareId: linked ? 'web' : '',
+          ),
+        ).throws<ChatShareForbiddenException>();
+        final now = await container.read(libreChatCapabilitiesProvider.future);
+        check(now.sharedLinks).isFalse();
+      });
+    }
+
+    for (final linked in [false, true]) {
+      final change = linked ? 'updated' : 'made';
+
+      /// Presses Share while the role is not known, [read] being what asking
+      /// for it once more gives; what was sent to change a link.
+      Future<List<String>> pressed(
+        Future<void> Function(Future<ChatShareLink> link) expected, {
+        required void Function() read,
+      }) async {
+        final sent = <String>[];
+        fake
+          ..on(
+            'GET',
+            '/api/share/link/lc-1',
+            (request, match) => FakeLibreChatResponse.json({
+              'success': linked,
+              if (linked) 'shareId': 'web',
+            }),
+          )
+          ..on(
+            'GET',
+            '/api/roles/(.+)',
+            (request, match) =>
+                FakeLibreChatResponse.text('broken', statusCode: 500),
+          );
+        // LibreChat makes the link all the same, for its owner alone.
+        for (final method in ['POST', 'PATCH']) {
+          fake.on(method, '/api/share/(.+)', (request, match) {
+            sent.add(method);
+            return FakeLibreChatResponse.json({'shareId': 'web'});
+          });
+        }
+        final chat = await listedChat('lc-1');
+        final shown = await lookUpChatShareLink(container, chat);
+        check(shown.canPublish).isTrue();
+        read();
+        await expected(
+          shareConversationLink(
+            container,
+            conversationScopedId(chat),
+            unconfirmedShareId: linked ? 'web' : '',
+          ),
+        );
+        return sent;
+      }
+
+      fakeTimeTest('no link is $change that only its owner could open', () async {
+        final sent = await pressed(
+          (link) => check(link).throws<ChatShareForbiddenException>(),
+          read: () => rolePermits(links: true, public: false),
+        );
+        check(sent).isEmpty();
+      });
+
+      fakeTimeTest('no link is $change while the role can\'t be read', () async {
+        final sent = await pressed(
+          (link) => check(link).throws<RightsUnread>(
+            (it) => it
+                .has((error) => error.cause, 'cause')
+                .isA<LibreChatApiException>()
+                .has((error) => error.statusCode, 'statusCode')
+                .equals(500),
+          ),
+          read: () {},
+        );
+        check(sent).isEmpty();
+      });
+
+      fakeTimeTest('a link is $change once the role is read at the press', () async {
+        final sent = await pressed(
+          (link) async => check((await link).shareId).equals('web'),
+          read: () => rolePermits(links: true),
+        );
+        check(sent).deepEquals([linked ? 'PATCH' : 'POST']);
+      });
+    }
+
+    test('a link there is, never shown, is handed out whatever the role',
+        () async {
+      fake
+        ..on(
+          'GET',
+          '/api/share/link/lc-1',
+          (request, match) =>
+              FakeLibreChatResponse.json({'success': true, 'shareId': 'web'}),
+        )
+        ..on(
+          'GET',
+          '/api/roles/(.+)',
+          (request, match) =>
+              FakeLibreChatResponse.text('broken', statusCode: 500),
+        );
+      final link = await shareConversationLink(
+        container,
+        conversationScopedId(await listedChat('lc-1')),
+        unconfirmedShareId: '',
+      );
+      check(link.shareId).equals('web');
     });
 
     test('the role is asked beside the link, not after it', () async {
@@ -799,6 +967,10 @@ void main() {
   test('memories: list, add, edit, delete and the switch', () async {
     final memories = <String, String>{'work': 'Engineer'};
     var enabled = true;
+    Completer<void>? held;
+    var refuses = false;
+    var refusesSaves = false;
+    final asked = <bool>[];
     fake
       ..on(
         'GET',
@@ -812,8 +984,12 @@ void main() {
           'tokenLimit': 100,
         }),
       )
-      ..on('POST', '/api/memories', (request, match) {
+      ..on('POST', '/api/memories', (request, match) async {
         final body = request.data as Map;
+        await held?.future;
+        if (refusesSaves) {
+          return FakeLibreChatResponse.json({'error': 'no'}, statusCode: 403);
+        }
         if (memories.containsKey(body['key'])) {
           return FakeLibreChatResponse.json({
             'error': 'Memory with this key already exists.',
@@ -822,21 +998,34 @@ void main() {
         memories[body['key'] as String] = body['value'] as String;
         return FakeLibreChatResponse.json({'created': true}, statusCode: 201);
       })
-      ..on('PATCH', '/api/memories/([^/]+)', (request, match) {
+      ..on('PATCH', '/api/memories/([^/]+)', (request, match) async {
         final body = request.data as Map;
+        await held?.future;
+        if (refuses || refusesSaves) {
+          return FakeLibreChatResponse.json({'error': 'no'}, statusCode: 403);
+        }
         final key = Uri.decodeComponent(match.group(1)!);
         memories.remove(key);
         memories[(body['key'] ?? key) as String] = body['value'] as String;
         return FakeLibreChatResponse.json({'updated': true});
       })
-      ..on('DELETE', '/api/memories/([^/]+)', (request, match) {
+      ..on('DELETE', '/api/memories/([^/]+)', (request, match) async {
+        await held?.future;
+        if (refuses) {
+          return FakeLibreChatResponse.json({'error': 'no'}, statusCode: 403);
+        }
         memories.remove(Uri.decodeComponent(match.group(1)!));
         return FakeLibreChatResponse.json({'deleted': true});
       })
       // Registered last so it wins over the key route, as the server's own
       // route does.
-      ..on('PATCH', '/api/memories/preferences', (request, match) {
-        enabled = (request.data as Map)['memories'] as bool;
+      ..on('PATCH', '/api/memories/preferences', (request, match) async {
+        asked.add((request.data as Map)['memories'] as bool);
+        await held?.future;
+        if (refuses) {
+          return FakeLibreChatResponse.json({'error': 'no'}, statusCode: 403);
+        }
+        enabled = asked.last;
         return FakeLibreChatResponse.json({'updated': true});
       })
       // The setting is read back from the user's personalization.
@@ -876,8 +1065,121 @@ void main() {
       'message',
     ).equals('Memory with this key already exists.');
 
-    await notifier.delete('tone');
-    await notifier.setEnabled(false);
+    // A delete shows at once, over a list read before the answer, too, and what is
+    // refused is back in its place.
+    (String, int) left() {
+      final now = container.read(libreChatMemoriesProvider).value!.memories;
+      return (now.memories.map((it) => it.key).join(' '), now.totalTokens);
+    }
+
+    refuses = true;
+    final kept = check(notifier.delete('tone')).throws<LibreChatApiException>();
+    check(left()).equals(('job', 4));
+    await kept;
+    check(left()).equals(('tone job', 8));
+    refuses = false;
+    held = Completer<void>();
+    final gone = notifier.delete('tone');
+    container.invalidate(libreChatMemoriesProvider);
+    await container.read(libreChatMemoriesProvider.future);
+    check(left()).equals(('job', 4));
+    held.complete();
+    await gone;
+    await container.read(libreChatMemoriesProvider.future);
+    check(left()).equals(('job', 4));
+
+    // So does one that is saved, on top, and a delete of it waits for that.
+    String rows() => [
+      for (final memory
+          in container.read(libreChatMemoriesProvider).value!.memories.memories)
+        '${memory.key}=${memory.value}',
+    ].join(' ');
+    final was = rows();
+    refuses = true;
+    final over = check(
+      notifier.save(originalKey: 'job', key: 'craft', value: 'Potter'),
+    ).throws<LibreChatApiException>();
+    check(rows()).equals('craft=Potter');
+    await over;
+    check(rows()).equals(was);
+    refuses = false;
+    final taken = check(
+      notifier.save(key: 'job', value: 'Other'),
+    ).throws<LibreChatApiException>();
+    check(rows(), because: 'its key is taken').equals(was);
+    await taken;
+    held = Completer<void>();
+    final adding = notifier.save(key: 'tone', value: 'Dry');
+    check(rows()).equals('tone=Dry $was');
+    container.invalidate(libreChatMemoriesProvider);
+    await container.read(libreChatMemoriesProvider.future);
+    check(rows()).equals('tone=Dry $was');
+    final leaving = notifier.delete('tone');
+    check(rows()).equals(was);
+    held.complete();
+    await Future.wait([adding, leaving]);
+    await container.read(libreChatMemoriesProvider.future);
+    check(rows()).equals(was);
+
+    // One that is deleted while its new name, or itself, is still to be taken goes
+    // whatever becomes of that.
+    for (final (original, no) in [('reef', true), ('reef', false), (null, true)]) {
+      if (original != null) memories[original] = 'Coral';
+      container.invalidate(libreChatMemoriesProvider);
+      await container.read(libreChatMemoriesProvider.future);
+      held = Completer<void>();
+      refusesSaves = no;
+      final saving = notifier.save(
+        originalKey: original,
+        key: 'kelp',
+        value: 'Coral',
+      )..ignore();
+      final leaving = notifier.delete('kelp');
+      check(rows()).equals(was);
+      held.complete();
+      await leaving;
+      await saving.then((_) {}, onError: (Object _) {});
+      await container.read(libreChatMemoriesProvider.future);
+      check(rows(), because: '$original, $no').equals(was);
+      refusesSaves = false;
+    }
+
+    // A memory that is there already goes itself, whatever is tried over its key.
+    for (final original in ['reef', null]) {
+      memories.addAll({'reef': 'Coral', 'kelp': 'Forest'});
+      container.invalidate(libreChatMemoriesProvider);
+      await container.read(libreChatMemoriesProvider.future);
+      held = Completer<void>();
+      refusesSaves = true;
+      notifier.save(originalKey: original, key: 'kelp', value: 'Other').ignore();
+      final leaving = notifier.delete('kelp');
+      held.complete();
+      await leaving;
+      refusesSaves = false;
+      check(because: '$original', memories.keys)
+          .unorderedEquals(['job', 'reef']);
+      memories.remove('reef');
+    }
+    container.invalidate(libreChatMemoriesProvider);
+    await container.read(libreChatMemoriesProvider.future);
+
+    // The switch shows at once, over a list read before the answer, too.
+    bool? shown() => container.read(libreChatMemoriesProvider).value?.enabled;
+    held = Completer<void>();
+    final presses = [
+      for (final on in [false, true, false]) notifier.setEnabled(on),
+    ];
+    check(shown()).equals(false);
+    container.invalidate(libreChatMemoriesProvider);
+    await container.read(libreChatMemoriesProvider.future);
+    check(shown()).equals(false);
+    held.complete();
+    check(await Future.wait(presses)).deepEquals([false, false, true]);
+    check(asked).deepEquals([false]);
+    refuses = true;
+    await check(notifier.setEnabled(true)).throws<LibreChatApiException>();
+    check(shown()).equals(false);
+    refuses = false;
     state = await container.read(libreChatMemoriesProvider.future);
     check(state.memories.memories.single.key).equals('job');
     check(enabled).isFalse();

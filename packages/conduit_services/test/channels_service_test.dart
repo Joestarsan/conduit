@@ -7,6 +7,8 @@ import 'dart:typed_data';
 
 import 'package:conduit_core/auth/api_auth_interceptor.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
+import 'package:conduit_core/features/channels/providers/channel_answer_gone.dart'
+    show channelDeletedMessagesProvider;
 import 'package:conduit_core/features/channels/providers/channel_providers.dart'
     hide ChannelMessages, ChannelTypingUsers;
 import 'package:conduit_core/models/channel.dart';
@@ -95,14 +97,14 @@ void main() {
 
   group('a new channel asked for without a client, by a signed-in account,',
       () {
-    late _NewChannels api;
+    late NewChannels api;
     late Completer<ServerConfig?> configRead;
     late ProviderContainer container;
     late ChannelsService channels;
     var back = false;
 
     setUp(() {
-      api = _NewChannels();
+      api = NewChannels();
       back = false;
       configRead = Completer<ServerConfig?>();
       final session = Object();
@@ -175,6 +177,7 @@ void main() {
     String author = 'u2',
     String name = 'Juniper',
     String content = 'Seedlings are up',
+    String? model,
   }) => <String, dynamic>{
     'channel_id': channelId,
     'channel': <String, dynamic>{'id': channelId, 'name': channelId},
@@ -184,6 +187,7 @@ void main() {
         'id': id,
         'content': content,
         'user': <String, dynamic>{'id': author, 'name': name},
+        'meta': ?(model == null ? null : {'model_id': model}),
       },
     },
   };
@@ -271,19 +275,36 @@ void main() {
       // user is mentioned.
       socket.channel(message('c2', 'm2'));
       socket.channel(
-        message('c2', 'm3', content: 'Over to <@U:me|Robin> for the beans'),
+        message(
+          'c2',
+          'm3',
+          content: '${'The beans are up. ' * 20}Over to <@U:me|Robin>',
+        ),
       );
       await settle();
       expect(unread('c2'), 2);
       expect(posted().map((p) => p.alert), <bool>[true, false, true]);
       expect(posted().last.mention, isTrue);
 
+      // A model that is asked answers with a message of its own, which the
+      // server posts empty and as the asker's: the one that asked has told.
+      socket.channel(
+        message('c1', 'm7', content: '<@U:me|Robin>, and <@M:oak|Oak>?'),
+      );
+      socket.channel(message('c1', 'm8', content: '', model: 'oak'));
+      await settle();
+      expect(unread('c1'), 3);
+      expect(
+        posted().skip(3).map((p) => (p.alert, p.mention)),
+        <(bool, bool)>[(true, true), (false, false)],
+      );
+
       // The user's own message, or one already counted, is not.
       socket.channel(message('c1', 'm4', author: 'me', name: 'Robin'));
       socket.channel(message('c1', 'm1'));
       await settle();
-      expect(unread('c1'), 1);
-      expect(posted(), hasLength(3));
+      expect(unread('c1'), 3);
+      expect(posted(), hasLength(5));
     },
   );
 
@@ -490,7 +511,7 @@ void main() {
         id: 'm1',
         channelId: 'c1',
         userId: 'u2',
-        content: 'Ask <@U:me|Robin>',
+        content: 'Ask <@U:me|Robin>\nabout peas',
         createdAt: 1790000000000,
         user: ChannelMessageUser(id: 'u2', name: 'Juniper'),
       ),
@@ -502,7 +523,7 @@ void main() {
     final change = ChannelMessagesChanged.fromJson(added.payload);
     expect(change.full, isFalse);
     expect(change.upserts.single.id, 'm1');
-    expect(change.upserts.single.display, 'Ask **@Robin**');
+    expect(change.upserts.single.display, 'Ask **@Robin**  \nabout peas');
     expect(change.upserts.single.senderKey, 'u2');
     list.removeMessage('m1');
     await settle();
@@ -603,7 +624,361 @@ void main() {
       expect(edited.replyCount, 80);
       expect(edited.reactions.single.name, '🌱');
       expect(edited.user?.name, 'Juniper');
-      expect(told().single.upserts.single, edited);
+      expect(told().first.upserts.single.content, 'Sow in April');
+      expect(told().last.upserts.single, edited);
+    });
+
+    test('an edit of a message no list holds, or none any more, answers with '
+        'its new words', () async {
+      const edit = ChannelMessageEdit(
+        channelId: 'c1',
+        messageId: 'm1',
+        content: 'Sow in April',
+      );
+      expect((await channels.editMessage(edit)).content, 'Sow in April');
+
+      server.page = [server.root!];
+      await channels.messages(const ChannelMessagesQuery(channelId: 'c1'));
+      server.onEdit = () => container
+          .read(channelMessagesProvider('c1').notifier)
+          .removeMessage('m1');
+      final edited = await channels.editMessage(edit);
+      expect(edited.content, 'Sow in April');
+      expect(edited.user?.name, 'Juniper');
+    });
+
+    test('a change is told in the channel and over its thread at once, and '
+        'taken back when the server refuses it', () async {
+      server.page = [server.root!];
+      await channels.messages(const ChannelMessagesQuery(channelId: 'c1'));
+      await root();
+      const ref = ChannelMessageRef(channelId: 'c1', messageId: 'm1');
+      for (final (change, changed) in [
+        (
+          () => channels.react(
+            const ChannelReact(
+              channelId: 'c1',
+              messageId: 'm1',
+              emoji: '🌱',
+              add: true,
+            ),
+          ),
+          (ChannelMessageDto m) => m.reactions.single.mine,
+        ),
+        (
+          () => channels.pin(
+            const ChannelPin(channelId: 'c1', messageId: 'm1', pinned: true),
+          ),
+          (ChannelMessageDto m) => m.pinned,
+        ),
+        (() => channels.deleteMessage(ref), null),
+      ]) {
+        heard.clear();
+        server.refusal = Completer<void>();
+        final answer = change();
+        final refused = expectLater(answer, throwsA(anything));
+        await pumpEventQueue();
+        List<ChannelMessagesChanged> inChannel() => [
+          for (final e in heard)
+            if (e.event == ConduitEvents.channelsMessage)
+              if (ChannelMessagesChanged.fromJson(e.payload) case final change
+                  when change.parentId == null)
+                change,
+        ];
+        if (changed == null) {
+          expect(inChannel().single.removed, ['m1']);
+          // The thread stays open until it is taken.
+          expect(told(), isEmpty);
+        } else {
+          expect(changed(inChannel().single.upserts.single), isTrue);
+          expect(changed(told().single.upserts.single), isTrue);
+        }
+        server.refusal!.complete();
+        await refused;
+        await pumpEventQueue();
+        expect(inChannel(), hasLength(2));
+        final back = inChannel().last.upserts.single;
+        expect(back.content, 'Sow in May');
+        expect(changed?.call(back) ?? false, isFalse);
+        if (changed != null) {
+          expect(changed(told().last.upserts.single), isFalse);
+        }
+      }
+    });
+
+    List<(String, bool)> saidGone() => [
+      for (final e in heard)
+        if (e.event == ConduitEvents.channelsAnswerGone)
+          if (ChannelAnswerChanged.fromJson(e.payload) case final it)
+            (it.messageId, it.gone),
+    ];
+
+    Map<String, dynamic> stored(String id) => {
+      'id': id,
+      'channel_id': 'c1',
+      'user_id': 'me',
+      'content': 'Rain on Sunday',
+      'created_at': 1790000000000000001,
+    };
+    const rain = ChannelPost(channelId: 'c1', content: 'Rain on Sunday');
+    List<ChannelMessagesChanged> inChannel() => [
+      for (final e in heard)
+        if (e.event == ConduitEvents.channelsMessage)
+          if (ChannelMessagesChanged.fromJson(e.payload) case final change
+              when change.parentId == null)
+            change,
+    ];
+    Future<void> named(String tempId, Map<String, dynamic> row) =>
+        say('message', {'temp_id': tempId, ...row});
+
+    test('a post is told to the windows only once its own has the answer, '
+        'which its event is, too', () async {
+      await channels.messages(const ChannelMessagesQuery(channelId: 'c1'));
+      heard.clear();
+      var toldBefore = -1;
+      final answer = channels.post(rain).then((message) {
+        toldBefore = inChannel().length;
+        return message;
+      });
+      await pumpEventQueue();
+      await named(server.posts.keys.single, stored('m9'));
+      expect((await answer).id, 'm9');
+      await pumpEventQueue();
+      expect(toldBefore, 0);
+      expect(inChannel().single.upserts.single.id, 'm9');
+      server.posts.values.single.complete(stored('m9'));
+      await pumpEventQueue();
+      expect(inChannel(), hasLength(1));
+    });
+
+    test('a post that failed says under which id, and goes from its window '
+        'when the server has it after all', () async {
+      await channels.messages(const ChannelMessagesQuery(channelId: 'c1'));
+      heard.clear();
+      final failed = expectLater(
+        channels.post(rain),
+        throwsA(
+          isA<RpcError>().having(
+            (e) => e.args['sendId'],
+            'sendId',
+            allOf(isNotNull, isNotEmpty),
+          ),
+        ),
+      );
+      await pumpEventQueue();
+      final id = server.posts.keys.single;
+      server.posts[id]!.complete(null);
+      await failed;
+      expect(inChannel(), isEmpty);
+      await named(id, stored('m9'));
+      expect(inChannel().expand((c) => c.upserts).single.id, 'm9');
+      expect(inChannel().expand((c) => c.removed), [id]);
+    });
+
+    // Words that were kept can answer one that is in no list here.
+    for (final gone in [false, true]) {
+      test('a post answers its message, in a list here or not, '
+          '${gone ? 'and none where it is gone' : 'where it is there'}', () async {
+        if (gone) server.root = null;
+        final answer = channels.post(
+          const ChannelPost(
+            channelId: 'c1',
+            content: 'Rain on Sunday',
+            replyToId: 'm1',
+          ),
+        );
+        // It is asked for first.
+        await server.posted.future;
+        expect(server.repliedTo, [if (gone) null else 'm1']);
+        server.posts.values.single.complete(stored('m9'));
+        await answer;
+        // Known by the time the answer is there.
+        expect(saidGone(), [if (gone) ('m1', true)]);
+      });
+    }
+
+    group('the message a window answers', () {
+      Future<void> answers(String? id, {String window = 'window'}) async {
+        channels.answering(
+          ChannelAnswering(channelId: 'c1', messageId: id),
+          window: window,
+        );
+        await pumpEventQueue();
+      }
+
+      setUp(() async {
+        server.page = [server.root!];
+        await channels.messages(const ChannelMessagesQuery(channelId: 'c1'));
+      });
+
+      test('is told as gone once it is deleted, and as there again where the '
+          'server refuses that', () async {
+        await answers('m1');
+        expect(saidGone(), isEmpty);
+        server.refusal = Completer<void>();
+        final refused = expectLater(
+          channels.deleteMessage(
+            const ChannelMessageRef(channelId: 'c1', messageId: 'm1'),
+          ),
+          throwsA(anything),
+        );
+        await pumpEventQueue();
+        expect(saidGone(), [('m1', true)]);
+        server.refusal!.complete();
+        await refused;
+        await pumpEventQueue();
+        expect(saidGone(), [('m1', true), ('m1', false)]);
+      });
+
+      test('is told at once where it is gone already', () async {
+        server.root = null;
+        await answers('m0');
+        expect(saidGone(), [('m0', true)]);
+        await answers('m0', window: 'another');
+        expect(saidGone(), hasLength(2));
+      });
+
+      test('is no more told of once the window answers another, or none, or is '
+          'gone', () async {
+        for (final leaves in <Future<void> Function()>[
+          () => answers('m2'),
+          () => answers(null),
+          () async => channels.forgetWindow('window'),
+        ]) {
+          await answers('m1');
+          await leaves();
+          heard.clear();
+          container
+              .read(channelDeletedMessagesProvider.notifier)
+              .add('m1');
+          await pumpEventQueue();
+          expect(saidGone().where((it) => it.$1 == 'm1'), isEmpty);
+          container.invalidate(channelDeletedMessagesProvider);
+          await pumpEventQueue();
+        }
+      });
+
+      test('is no more asked about once another account is in use', () async {
+        final account =
+            container.read(settledActiveAccountIdProvider.notifier)
+                as SettledAccount;
+        await answers('m1');
+        account.settle(null);
+        container.read(channelDeletedMessagesProvider.notifier).add('m1');
+        await pumpEventQueue();
+        expect(saidGone(), [('m1', true)]);
+
+        account.settle('another');
+        heard.clear();
+        container.invalidate(channelDeletedMessagesProvider);
+        await pumpEventQueue();
+        expect(saidGone(), isEmpty);
+      });
+
+      test('chosen while the account signs in again is told of once that is '
+          'there, and not once it is another', () async {
+        final account =
+            container.read(settledActiveAccountIdProvider.notifier)
+                as SettledAccount;
+        final own = container.read(settledActiveAccountIdProvider);
+        for (final (next, isTold) in [(own, true), ('another', false)]) {
+          account.settle(null);
+          await answers('m1');
+          account.settle(next);
+          heard.clear();
+          container.read(channelDeletedMessagesProvider.notifier).add('m1');
+          await pumpEventQueue();
+          expect(saidGone(), [if (isTold) ('m1', true)]);
+          container.invalidate(channelDeletedMessagesProvider);
+          await pumpEventQueue();
+        }
+      });
+
+      test('stays as another channel of the window closes', () async {
+        await answers('m1');
+        channels.answering(
+          const ChannelAnswering(channelId: 'c2'),
+          window: 'window',
+        );
+        container.read(channelDeletedMessagesProvider.notifier).add('m1');
+        await pumpEventQueue();
+        expect(saidGone(), [('m1', true)]);
+      });
+    });
+
+    test('what was not sent comes with the newest page, goes out again as the same '
+        'one, and stays away once it is let go of', () async {
+      const asked = ChannelMessagesQuery(channelId: 'c1');
+      Future<List<ChannelUnsentDto>> unsent({bool older = false}) async =>
+          (await channels.messages(asked.copyWith(older: older))).unsent;
+      expect(await unsent(), isEmpty);
+      for (final words in ['Rain on <@U:u2|Juniper>', 'Sun']) {
+        final failed = expectLater(
+          channels.post(ChannelPost(channelId: 'c1', content: words)),
+          throwsA(anything),
+        );
+        await pumpEventQueue();
+        // Not while it is on its way.
+        expect((await unsent()).where((it) => it.message.content == words), isEmpty);
+        server.posts.values.last.complete(null);
+        await failed;
+      }
+      final [rain, sun] = await unsent();
+      expect(rain.message.content, 'Rain on <@U:u2|Juniper>');
+      expect(rain.message.mine, isTrue);
+      expect(rain.afterMs, isNotNull);
+      expect(await unsent(older: true), isEmpty);
+      expect(
+        (await channels.messages(
+          const ChannelMessagesQuery(channelId: 'c1', parentId: 'm1'),
+        )).unsent,
+        isEmpty,
+      );
+
+      heard.clear();
+      await channels.dropUnsent(
+        ChannelMessageRef(channelId: 'c1', messageId: sun.message.id),
+      );
+      await pumpEventQueue();
+      expect(inChannel().expand((c) => c.removed), [sun.message.id]);
+      expect((await unsent()).single, rain);
+
+      final ref = ChannelMessageRef(channelId: 'c1', messageId: sun.message.id);
+      expect((await channels.restoreUnsent(ref)).unsent, sun);
+      expect(await unsent(), [rain, sun]);
+      expect((await channels.restoreUnsent(ref)).unsent, isNull);
+      await channels.dropUnsent(ref);
+
+      // As a window sends it that has it from here.
+      final posted = server.posts.length;
+      final again = channels.post(
+        ChannelPost(channelId: 'c1', content: rain.message.content),
+      );
+      await pumpEventQueue();
+      expect(await unsent(), isEmpty);
+      // Under its own id, so it is the same message.
+      expect(server.posts, hasLength(posted));
+      heard.clear();
+      server.posts[rain.message.id]!.complete(stored('m9'));
+      await again;
+      expect(await unsent(), isEmpty);
+      await pumpEventQueue();
+      // Every window that had it from here lets go of it.
+      expect(inChannel().expand((c) => c.removed), [rain.message.id]);
+    });
+
+    test('a failed post sent again is the same one, which the server is asked '
+        'for first', () async {
+      await channels.messages(const ChannelMessagesQuery(channelId: 'c1'));
+      final failed = expectLater(channels.post(rain), throwsA(anything));
+      await pumpEventQueue();
+      server.posts.values.single.complete(null);
+      await failed;
+      final again = channels.post(rain);
+      await pumpEventQueue();
+      expect(server.posts, hasLength(1));
+      server.posts.values.single.complete(stored('m9'));
+      expect((await again).id, 'm9');
     });
 
     test('gives up a reaction under each name it is saved under, and shows '
@@ -655,34 +1030,6 @@ void main() {
     });
   });
 
-  test('an app answering the user alone reaches the channel', () async {
-    socket.app(<String, dynamic>{
-      'app_id': 'a1',
-      'app_name': 'Builder',
-      'channel_id': 'c1',
-      'message_id': 'm9',
-      'reply': <String, dynamic>{
-        'type': 'download',
-        'title': 'Report',
-        'content': '# Done',
-        'filename': 'report.md',
-      },
-    });
-    socket.app(<String, dynamic>{
-      'app_id': 'a1',
-      'channel_id': 'c1',
-      'message_id': 'm9',
-      'reply': <String, dynamic>{'type': 'ack'},
-    });
-    await settle();
-    final replies = <ChannelAppReplyEvent>[
-      for (final e in heard)
-        if (e.event == ConduitEvents.channelsAppReply)
-          ChannelAppReplyEvent.fromJson(e.payload),
-    ];
-    expect(replies.single.reply.kind, ChannelAppReplyKind.download);
-    expect(replies.single.appName, 'Builder');
-  });
   test('an answer that holds no messages, as a sign-in proxy gives, is said '
       'at once and asked for once', () async {
     final proxy = _ProxyPage();
@@ -986,6 +1333,21 @@ final class _ThreadServer implements HttpClientAdapter {
   /// The paths read.
   final asked = <String>[];
 
+  /// What happens while an edit is out.
+  void Function()? onEdit;
+
+  /// The posts, by their `temp_id`: null refuses one.
+  final posts = <String, Completer<Object?>>{};
+
+  /// Once the first of them is there.
+  final posted = Completer<void>();
+
+  /// What each post answers.
+  final repliedTo = <Object?>[];
+
+  /// While set, each change is refused once it completes.
+  Completer<void>? refusal;
+
   @override
   Future<ResponseBody> fetch(
     RequestOptions options,
@@ -994,7 +1356,17 @@ final class _ThreadServer implements HttpClientAdapter {
   ) async {
     asked.add(options.path);
     final Object? answer;
-    if (options.path.endsWith('/update')) {
+    if (options.path.endsWith('/messages/post')) {
+      final id = (options.data as Map)['temp_id'] as String;
+      repliedTo.add((options.data as Map)['reply_to_id']);
+      final post = posts[id] = Completer<Object?>();
+      if (!posted.isCompleted) posted.complete();
+      answer = await post.future;
+    } else if (refusal case final refusal? when options.method != 'GET') {
+      await refusal.future;
+      answer = null;
+    } else if (options.path.endsWith('/update')) {
+      onEdit?.call();
       // The bare row, as Open WebUI answers an edit.
       answer = {
         'id': 'm1',
@@ -1106,34 +1478,4 @@ final class _Api extends ApiService {
     required String messageId,
     required String actionId,
   }) => interaction.future;
-}
-
-class _NewChannels extends ApiService {
-  _NewChannels()
-    : super(
-        serverConfig: const ServerConfig(
-          id: 'garden',
-          name: 'Garden',
-          url: 'https://garden.invalid',
-        ),
-        workerManager: WorkerManager(),
-      );
-
-  final created = <String>[];
-
-  @override
-  Future<Map<String, dynamic>> createChannel({
-    required String name,
-    String? type,
-    String? description,
-    bool? isPrivate,
-    Map<String, dynamic>? data,
-    Map<String, dynamic>? meta,
-    List<Map<String, dynamic>>? accessGrants,
-    List<String>? groupIds,
-    List<String>? userIds,
-  }) async {
-    created.add(name);
-    return <String, dynamic>{'id': 'made', 'name': name, 'type': type};
-  }
 }

@@ -1,3 +1,5 @@
+use conduit_protocol::{MessageStatusDto, StatusPhrase};
+
 use super::*;
 use crate::stores::chat::empty_block;
 use crate::views::words::apple_error_text;
@@ -120,6 +122,9 @@ fn the_core_shared_error_wording_cases() {
                     Some("tailscaleAlwaysNoRoute"),
                     l10n.tailscale_always_no_route(),
                 ),
+                "tailscaleNotAllowed" => {
+                    (Some("tailscaleNotAllowed"), l10n.tailscale_not_allowed())
+                }
                 "savedServersUnread" => (Some("savedServersUnread"), l10n.saved_servers_unread()),
                 // Read back by its English sentence, so that is held here too.
                 "fileRefused" => [
@@ -401,6 +406,39 @@ fn data_pictures_are_decoded_once_each() {
     );
 }
 
+/// A picture that the chat holds is read from it, for that chat alone, and any
+/// other file from the account's server.
+#[test]
+fn a_file_is_read_from_whoever_holds_it() {
+    let file = |id: Option<&str>, picture: Option<&str>| ChatFileDto {
+        id: id.map(Into::into),
+        name: "heron.png".into(),
+        image: true,
+        content_type: None,
+        data_url: None,
+        in_chat: picture.map(|name| conduit_protocol::ChatPictureDto {
+            name: name.into(),
+            size: 9,
+        }),
+        library_kind: None,
+        terminal: None,
+    };
+    let of = FilesOf {
+        server: Some("harbour"),
+        chat: Some("pier"),
+        store: None,
+    };
+    let held = of.file(&file(None, Some("9-0a"))).unwrap();
+    assert_eq!(held, FileRef::in_chat("pier", "9-0a"));
+    assert_eq!(held.chat(), Some("pier"));
+    let on_server = of.file(&file(Some("f1"), None)).unwrap();
+    assert_eq!(on_server.chat(), None);
+    assert_eq!(on_server.server_id, "harbour");
+    let nowhere = FilesOf::default();
+    assert_eq!(nowhere.file(&file(None, Some("9-0a"))), None);
+    assert_eq!(nowhere.file(&file(Some("f1"), None)), None);
+}
+
 /// A compaction inside an answer reads by where it stands, as its
 /// header and its spoken label.
 #[test]
@@ -578,6 +616,18 @@ fn core_words_read_in_every_language() {
     // No phrase, or one without what it needs, keeps the server's words.
     let no_query = status(StatusPhrase::KnowledgeSearch, None, None);
     assert_eq!(status_text(&no_query, &L10n::new("de")), "server words");
+    let tool = MessageStatusDto {
+        tool: Some("Ferry desk".into()),
+        ..status(StatusPhrase::ToolLeftOut, None, None)
+    };
+    let without = L10n::new("de").tool_sign_in_message_sent_without("Ferry desk");
+    assert_eq!(status_text(&tool, &L10n::new("de")), without);
+    let signed_in = MessageStatusDto {
+        phrase: Some(StatusPhrase::SentWithoutTool),
+        ..tool
+    };
+    let without = L10n::new("de").tool_message_sent_without("Ferry desk");
+    assert_eq!(status_text(&signed_in, &L10n::new("de")), without);
     let bare = MessageStatusDto {
         phrase: None,
         description: "Searched the web".into(),
@@ -751,4 +801,75 @@ fn a_reply_refused_for_a_server_set_to_always_is_worded_here() {
         error_text(&block, &l10n),
         l10n.tailscale_always_not_in_build()
     );
+}
+
+/// A sent picture stays while its stored copy loads, and where that fails: the
+/// failure is only shown where nothing stands in.
+#[gpui_kit::test]
+fn a_sent_picture_stays_where_its_stored_copy_fails(cx: &mut gpui_kit::TestAppContext) {
+    use std::sync::Arc;
+
+    use crate::stores::chat::ChatStore;
+    use crate::stores::files::FileAccess;
+    use crate::stores::held_pictures;
+    use gpui_kit::{Entity, Render, WeakEntity};
+
+    struct Tiles {
+        file: FileRef,
+        store: WeakEntity<ChatStore>,
+        shows: Option<bool>,
+    }
+    impl Render for Tiles {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let of = FilesOf {
+                store: Some(&self.store),
+                ..Default::default()
+            };
+            let shown = pictures::shown_picture(&self.file, of, window, cx);
+            self.shows = shown.map(|tile| tile.is_ok());
+            div()
+        }
+    }
+
+    cx.update(crate::views::test_globals);
+    let access = |http| FileAccess {
+        http,
+        port: Some(1),
+        ..Default::default()
+    };
+    let mut png = std::io::Cursor::new(vec![]);
+    image::DynamicImage::ImageRgb8(image::RgbImage::new(4, 4))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = Arc::new(png.into_inner());
+    let held = held_pictures::file(&held_pictures::named(&bytes).name).unwrap();
+    let daemon = crate::stores::rpc::fake::FakeDaemon::new();
+    let [sent, other] = [(), ()]
+        .map(|()| cx.new(|cx| ChatStore::new(daemon.rpc(), Rc::new(|_, _| {}), "c1".into(), cx)));
+    sent.update(cx, |s, _| s.stands_in("90-0a", held.clone()));
+    // It was drawn as it was sent.
+    let http = conduit_daemon::http::HttpClient::new(1, "token");
+    cx.update(|cx| cx.set_global(access(Some(http))));
+    let store = sent.downgrade();
+    let (tiles, vcx) = cx.add_window_view(move |_, _| Tiles {
+        file: held,
+        store,
+        shows: None,
+    });
+    let shows = |tiles: &Entity<Tiles>, vcx: &mut gpui_kit::VisualTestContext| {
+        tiles.update(vcx, |_, cx| cx.notify());
+        vcx.run_until_parked();
+        tiles.read_with(vcx, |t, _| t.shows)
+    };
+    assert_eq!(shows(&tiles, vcx), Some(true));
+    drop(bytes);
+    vcx.update(|_, cx| cx.set_global(access(None)));
+    for (store, stays) in [(&sent, true), (&other, false)] {
+        tiles.update(vcx, |t, _| {
+            t.file = FileRef::in_chat("c1", "90-0a");
+            t.store = store.downgrade();
+        });
+        shows(&tiles, vcx);
+        assert_eq!(shows(&tiles, vcx), Some(stays));
+    }
 }

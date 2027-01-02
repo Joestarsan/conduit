@@ -20,25 +20,29 @@ import 'package:conduit_core/services/answer_landing.dart';
 import 'package:conduit_core/services/conversation_parsing.dart';
 import 'package:conduit_core/utils/debug_logger.dart';
 
+import 'package:conduit_core/sync/listed_titles.dart';
 import 'package:conduit_core/sync/others_chats.dart';
 import 'package:conduit_core/sync/chat_locks.dart';
 import 'package:conduit_core/sync/chat_merger.dart' show answerAt;
 
 import 'package:conduit_core/models/unlisted_chat.dart';
-import 'package:conduit_core/sync/empty_answers.dart' show answerParts;
+import 'package:conduit_core/services/answer_copies.dart' show answerParts;
 import 'package:conduit_core/sync/id_remapper.dart';
-import 'package:conduit_core/sync/missing_chat_bodies.dart' show UnreadBodies;
 import 'package:conduit_core/sync/sent_chat_lookup.dart';
 import 'package:conduit_core/database/daos/outbox_sent_creates.dart';
 import 'package:conduit_core/sync/pin_archive_sync.dart';
+import 'package:conduit_core/sync/pull_fetch_memo.dart';
 import 'package:conduit_core/sync/read_state_sync.dart';
 import 'package:conduit_core/sync/chat_merger.dart' show MergeOutcome;
 import 'package:conduit_core/sync/server_print.dart';
+import 'package:conduit_core/utils/looped_chats.dart';
 import 'package:meta/meta.dart';
 
 import 'package:conduit_core/sync/sync_api_client.dart';
 
 import 'package:conduit_core/sync/sync_entity_adapter.dart';
+
+export 'package:conduit_core/sync/pull_fetch_memo.dart';
 
 /// Overlap window in server epoch seconds: same-second edits + clock skew
 /// between server processes (CDT-RFC-001 §7.1). Re-merges are idempotent,
@@ -55,16 +59,9 @@ const int kPullFetchConcurrency = kAdapterPullFetchConcurrency;
 /// `get_archived_session_user_chat_list`, `limit = 60` — NOT 50).
 const int kOpenWebUiChatListPageSize = 60;
 
-/// Worker-isolate seam for decomposing a full Open WebUI chat blob into
-/// normalized rows before the database transaction begins.
-typedef ChatRowsParseOffload = Future<ChatRows> Function(
-  Map<String, dynamic> response,
-);
-
-/// Top-level callback used by [WorkerManager] through the injected
-/// [ChatRowsParseOffload]. Keeping this pure also makes it directly testable.
+/// The rows of [response], a chat as the server returns it. For a worker.
 ChatRows parseChatRowsWorker(Map<String, dynamic> response) =>
-    _chatRowsFromResponse(response);
+    _chatRowsFromResponse(chatResponsePutBack(response));
 
 /// The server's copy of a chat as a pull takes it: its rows, and what each of
 /// its messages says there ([messagePrint]), by id.
@@ -76,8 +73,11 @@ typedef PulledChatParseOffload =
 /// [PulledChatParseOffload] for a worker: both take long for a long chat.
 PulledChat parsePulledChatWorker(Map<String, dynamic> response) {
   final rows = _chatRowsFromResponse(response);
+  final putBack = chatResponsePutBack(response);
   return (
-    rows: rows,
+    rows: identical(putBack, response) ? rows : _chatRowsFromResponse(putBack),
+    // As the server has them: a question put back differs from that, and so
+    // goes along with the next save of the chat.
     prints: {
       for (final message in rows.messages)
         message.id: messagePrint(message.payload, message.parentId),
@@ -179,175 +179,6 @@ int? _parseServerEpochSeconds(Object? value) {
   if (value is int) return value;
   if (value is num) return value.toInt();
   return null;
-}
-
-/// Cross-cycle memo of chats already fetched at an exact server stamp, so
-/// overlap-window items stop being re-downloaded on every cycle.
-///
-/// Any chat whose `updatedAt` lies in `(watermark - overlap, watermark]` is
-/// re-listed every cycle by design (same-second edits + clock skew, RFC
-/// §7.1) — and since the newest chat always sits exactly at the watermark,
-/// the most recently updated chat was full-fetched and re-merged on EVERY
-/// pull until some other chat advanced the watermark (observed stuck for
-/// 30+ hours on a quiet server).
-///
-/// Skip rule: an `(id, updatedAt)` pair must be fetched on first sight and
-/// fetched ONCE MORE in a later cycle before it becomes skippable. The
-/// confirming fetch closes the same-second race the overlap window guards
-/// against — a second server write stamped in the same second is confined
-/// to that second, so any later cycle's fetch observes the final state.
-/// The memo is in-memory only (engine-session-scoped): every app start or
-/// session rebind re-fetches once more, an additional self-heal. Callers
-/// must still verify the LOCAL row is clean/synced at the stamp before
-/// honoring a skip.
-///
-/// One memo is for one kind: chats' stamps are seconds, notes' nanoseconds.
-class PullFetchMemo {
-  PullFetchMemo({
-    @visibleForTesting int Function()? elapsedMs,
-    @visibleForTesting this.maxEntries = 32768,
-  }) : _elapsedMs = elapsedMs ?? _monotonicElapsedMs();
-
-  static int Function() _monotonicElapsedMs() {
-    final stopwatch = Stopwatch()..start();
-    return () => stopwatch.elapsedMilliseconds;
-  }
-
-  /// How many are remembered at most, about 6 MB. Between pulls it holds
-  /// only what the next one lists again ([keepAfter]), so only a batch of more
-  /// than this, written at one moment, fills it. Then those it has stay, and
-  /// the rest of the batch is read in each cycle: making room for them would
-  /// leave none of the batch confirmed.
-  final int maxEntries;
-
-  /// Minimum monotonic spacing between the first and the confirming fetch.
-  ///
-  /// Cycle boundaries alone are NOT enough: back-to-back triggers (e.g. a
-  /// folders-warm request debounced right into a refresh) can run two full
-  /// cycles inside the same server second, and updatedAt has one-second
-  /// resolution — both fetches could then predate a third same-second write,
-  /// and a "confirmed" skip would hide that write until the chat changed
-  /// again. Requiring the overlap-window span of LOCAL monotonic time to
-  /// pass guarantees (under the same skew bound the overlap window itself
-  /// assumes, RFC §7.1) that the server's stamped second is over, so the
-  /// confirming fetch observed the final state of that second.
-  static const int _confirmSpacingMs = kPullOverlapSeconds * 1000;
-
-  final int Function() _elapsedMs;
-
-  // id -> (stamp, monotonic time of FIRST fetch at this stamp, confirmed).
-  final Map<String, ({int updatedAt, int firstFetchedAtMs, bool confirmed})>
-  _entries =
-      <String, ({int updatedAt, int firstFetchedAtMs, bool confirmed})>{};
-
-  /// Marks a cycle boundary; call once at the start of each pull cycle.
-  /// (Retained as the API seam; confirmation is time-based, not cycle-based.)
-  void beginCycle() {}
-
-  /// True when [id]@[updatedAt] was re-fetched at least [_confirmSpacingMs]
-  /// after its first fetch and can be skipped, assuming the local row still
-  /// matches.
-  bool isConfirmed(String id, int updatedAt) {
-    final entry = _entries[id];
-    return entry != null && entry.updatedAt == updatedAt && entry.confirmed;
-  }
-
-  /// Records a completed fetch+merge of [id]@[updatedAt]. A record made at
-  /// least [_confirmSpacingMs] of monotonic time after the FIRST record for
-  /// the same stamp confirms it.
-  void recordFetched(String id, int updatedAt) {
-    final now = _elapsedMs();
-    final entry = _entries[id];
-    if (entry == null && _entries.length >= maxEntries) return;
-    final sameStamp = entry != null && entry.updatedAt == updatedAt;
-    final confirmsPrior =
-        sameStamp && now - entry.firstFetchedAtMs >= _confirmSpacingMs;
-    _entries[id] = (
-      updatedAt: updatedAt,
-      firstFetchedAtMs: sameStamp ? entry.firstFetchedAtMs : now,
-      confirmed: confirmsPrior || (sameStamp && entry.confirmed),
-    );
-  }
-
-  /// Forgets what the next pull does not list: all that is not newer than its
-  /// [threshold].
-  void keepAfter(int threshold) =>
-      _entries.removeWhere((_, entry) => entry.updatedAt <= threshold);
-
-  /// The chats the last cycle got a 404 for, by their dates. Open WebUI
-  /// answers 401 for a chat it does not have: a 404 can be a proxy's, for a
-  /// moment, so each is asked for once more.
-  Map<String, int> missing = const {};
-
-  /// The same for notes ([runPullFor]).
-  final Map<String, int> missingNotes = {};
-
-  /// The listed chats `readMissingChatBodies` got no body for.
-  final withoutBody = UnreadBodies();
-
-  /// The listed notes the deletion reconcile got one 404 for.
-  final Set<String> notesGoneOnce = {};
-
-  final Map<String, int> _passes = {};
-
-  /// Whether one of [ids], chats or notes the server lists and this device
-  /// lacks, asks for a full pass. One that a pass left missing asks for no
-  /// other, and one whose pass did not get through once more.
-  bool asksForPass(Set<String> ids) => ids.any((id) => (_passes[id] ?? 0) < 2);
-
-  void notePass(Set<String> ids, {required bool ran}) {
-    for (final id in ids) {
-      _passes[id] = ran ? 2 : (_passes[id] ?? 0) + 1;
-    }
-  }
-
-  ({int server, int local})? _unsettledArchivedCounts;
-
-  /// How many readings in a row left them so without knowing of each chat, and
-  /// when the next is due; null once one knew.
-  int _unsureArchivedReadings = 0;
-  int? _nextArchivedReadingMs;
-
-  /// Whether a complete reading of the archived list left the server's
-  /// archived count at [server] and this device's at [local], and every
-  /// cycle since saw the same: reading it again would find what it did, such
-  /// as a chat deleted while archived, which only the deletion reconcile
-  /// removes here. One that did not know of each chat holds until the next is
-  /// due. Counts seen to differ, or not seen ([server] null), forget it, so
-  /// each cycle asks.
-  bool archivedCountsUnsettled(int? server, int local) {
-    final same =
-        server != null &&
-        _unsettledArchivedCounts == (server: server, local: local);
-    if (!same) {
-      _unsettledArchivedCounts = null;
-      _unsureArchivedReadings = 0;
-      return false;
-    }
-    final next = _nextArchivedReadingMs;
-    return next == null || _elapsedMs() < next;
-  }
-
-  /// Records counts a complete reading of the archived list could not bring
-  /// together. An [unsure] one, which met a chat that only seems gone, is made
-  /// again: in the next cycle, then after 5 minutes, and after twice as long
-  /// each time, up to an hour.
-  void noteArchivedCountsUnsettled(
-    int server,
-    int local, {
-    bool unsure = false,
-  }) {
-    _unsettledArchivedCounts = (server: server, local: local);
-    if (!unsure) {
-      _unsureArchivedReadings = 0;
-      _nextArchivedReadingMs = null;
-      return;
-    }
-    const minute = 60 * 1000;
-    final before = _unsureArchivedReadings++;
-    final wait = before == 0 ? 0 : math.min(5 << math.min(before - 1, 4), 60);
-    _nextArchivedReadingMs = _elapsedMs() + wait * minute;
-  }
 }
 
 /// Thrown instead of storing a server read that began before an account-wide
@@ -502,7 +333,7 @@ class PullSync {
     void Function()? onAnswered,
     PullFetchMemo? fetchMemo,
     String? Function()? readerAccountId,
-    void Function(Map<String, int> lastReadAts)? onListedReads,
+    ListedReads? onListedReads,
   }) : _client = client,
        _db = db,
        _locks = locks,
@@ -530,7 +361,7 @@ class PullSync {
   final String? Function()? _readerAccountId;
 
   /// Told when the server says each chat it listed was last read, by its id.
-  final void Function(Map<String, int> lastReadAts)? _onListedReads;
+  final ListedReads? _onListedReads;
   final _taskVersionsAtFetch = Expando<int>();
 
   /// [ChatsDao.modelListVersion] when each raw response was requested.
@@ -615,12 +446,17 @@ class PullSync {
     var maxSeen = watermark;
     // Before any list page is requested; see applyServerReadStates.
     final readStateSince = _db.chatsDao.localReadStateClock;
+    // The same for the titles; see applyListedTitles.
+    final listedSince = _db.chatsDao.localTitleClock;
+    final heldBefore = await _db.chatsDao.allServerChatReconcileEntries();
+    final listedTitles = <String, String>{};
 
     // Keyed by chat id; first occurrence wins (list order is newest-first).
     final changed = <String, _ChangedItem>{};
     // Every row on the fetched pages, changed or not: a chat read or marked
     // unread elsewhere keeps its updatedAt, so only its list row says so.
     final listedReadStates = <String, int>{};
+    final listedChanges = <String, int>{};
     // Those the watermark says are here already.
     final listedOlder = <String>{};
     final readAt = _db.chatsDao.beginServerRead();
@@ -639,6 +475,10 @@ class PullSync {
           if (parsed == null) continue;
           if (parsed.lastReadAt case final lastReadAt?) {
             listedReadStates.putIfAbsent(parsed.id, () => lastReadAt);
+            listedChanges.putIfAbsent(parsed.id, () => parsed.updatedAt);
+          }
+          if (parsed.title case final title?) {
+            listedTitles.putIfAbsent(parsed.id, () => title);
           }
           if (parsed.updatedAt <= threshold) listedOlder.add(parsed.id);
           if (stop) continue;
@@ -686,6 +526,10 @@ class PullSync {
         for (final item in items) {
           final parsed = _parseListItem(item);
           if (parsed == null) continue;
+          if (parsed.title case final title?) {
+            listedTitles.putIfAbsent(parsed.id, () => title);
+          }
+          if (stop) continue;
           if (parsed.updatedAt > threshold) {
             if (!changed.containsKey(parsed.id) &&
                 archivedChangedIds.add(parsed.id)) {
@@ -694,7 +538,6 @@ class PullSync {
             maxSeen = math.max(maxSeen, parsed.updatedAt);
           } else {
             stop = true;
-            break;
           }
         }
         if (stop || items.length < kOpenWebUiChatListPageSize) break;
@@ -727,7 +570,7 @@ class PullSync {
           changed.putIfAbsent(item.id, () => item);
           foldedArchivedCount++;
         } else {
-          await _locks.runExclusive(item.id, () async {
+          await _locks.runInBackground(item.id, () async {
             if (_locks.generation != cycleGeneration) {
               throw const StaleServerReadException();
             }
@@ -777,6 +620,15 @@ class PullSync {
       );
     }
 
+    // Before the fetches, whose copies are newer. Never holds the watermark.
+    await applyListedTitles(
+      db: _db,
+      locks: _locks,
+      listed: listedTitles,
+      before: heldBefore,
+      since: listedSince,
+    );
+
     // 3b. Pins and archives, which Open WebUI 0.13.4 makes without moving a
     // chat's updated_at, so the lists above never show them. Before the
     // fetches, whose copies are newer. Never holds the watermark.
@@ -825,6 +677,7 @@ class PullSync {
       while (true) {
         if (nextIndex >= toFetch.length) return;
         final item = toFetch[nextIndex++];
+        var read = false;
         try {
           if (await _canSkipOverlapFetch(item)) {
             // Skips count as success for the watermark rule: the local row
@@ -840,13 +693,15 @@ class PullSync {
             listLastReadAt: item.lastReadAt,
             readStateSince: readStateSince,
             hasPendingCreateHashes: hasPendingCreateHashes,
+            onRead: () => read = true,
           );
+          if (fetched != _ChatFetch.stored) _notStored(item.id, fetched.name);
           switch (fetched) {
             case _ChatFetch.stored:
               _fetchMemo?.recordFetched(item.id, item.updatedAt);
             case _ChatFetch.stale:
               if (listed.contains(item.id)) staleFetches++;
-            case _ChatFetch.missing || _ChatFetch.gone:
+            case _ChatFetch.missing || _ChatFetch.gone || _ChatFetch.anothers:
               final memo = _fetchMemo;
               if (fetched == _ChatFetch.missing) {
                 missing[item.id] = item.updatedAt;
@@ -868,7 +723,7 @@ class PullSync {
             scope: 'sync/pull',
             error: error,
             stackTrace: stackTrace,
-            data: {'chatId': item.id},
+            data: {'chatId': item.id, 'reason': read ? 'storing' : 'reading'},
           );
         } finally {
           completedFetches++;
@@ -897,10 +752,17 @@ class PullSync {
       // As this device ends up with them: a chat marked unread here is not
       // read, though the server still lists the read before that.
       final stored = await _db.chatsDao.serverChatLastReadAts();
-      told({
+      final reads = {
         for (final MapEntry(key: id, value: listed) in listedReadStates.entries)
           if (stored[id] case final read?) id: math.min(listed, read),
-      });
+      };
+      told(
+        reads,
+        readSinceChange: {
+          for (final MapEntry(key: id, value: read) in reads.entries)
+            if (read > (listedChanges[id] ?? read)) id,
+        },
+      );
     }
 
     // 6. Watermark advance rule (REQ 5).
@@ -1026,7 +888,7 @@ class PullSync {
     final reader = _readerAccountId?.call();
     for (var read = 1; ; read++) {
       final resp = await fetchChatRaw(chatId);
-      if (resp == null) return null;
+      if (resp == null || _db.isClosing) return null;
       if ((storeIf != null && !storeIf(resp)) ||
           isUnlistedChatResponse(resp) ||
           _readerAccountId != null &&
@@ -1045,13 +907,14 @@ class PullSync {
       final id = resp['id'] is String ? resp['id'] as String : chatId;
       final ({bool readAgain, Conversation? conversation}) pulled;
       try {
-        pulled = await _locks.runExclusive(id, () async {
+        pulled = await _locks.runInBackground(id, () async {
           // Asked for by name, so what the server says now wins over a same-
           // second copy stored a moment ago (see `refreshWhenClean`).
           final merged = await _upsertServerChatUnlocked(
             resp,
             listLastReadAt: null,
             refreshWhenClean: true,
+            untilLeft: true,
           );
           if (merged.staleRead && read < _readsWhenStale) {
             return (readAgain: true, conversation: null);
@@ -1077,11 +940,18 @@ class PullSync {
       } on StaleServerReadException {
         // A bulk change ended while this was in flight: nothing is stored, as
         // for a chat the server no longer has.
+        _notStored(id, 'outdated');
         return null;
       }
       if (!pulled.readAgain) return pulled.conversation;
     }
   }
+
+  static void _notStored(String id, String reason) => DebugLogger.warning(
+    'chat-not-stored',
+    scope: 'sync/pull',
+    data: {'chatId': id, 'reason': reason},
+  );
 
   /// Lets chat [id] go if it is somebody else's, stored as the account's once.
   Future<OthersChat> dropIfOthers(String id) =>
@@ -1137,9 +1007,11 @@ class PullSync {
     required int? listLastReadAt,
     int? readStateSince,
     bool? hasPendingCreateHashes,
+    void Function()? onRead,
   }) async {
     for (var read = 1; read <= _readsWhenStale; read++) {
       final resp = await fetchChatRaw(id);
+      onRead?.call();
       if (resp == null) return _ChatFetch.missing;
       final merged = await _mergeChatResponse(
         resp,
@@ -1147,6 +1019,7 @@ class PullSync {
         readStateSince: readStateSince,
         hasPendingCreateHashes: hasPendingCreateHashes,
       );
+      if (merged.anothers) return _ChatFetch.anothers;
       if (merged.deletedHere) return _ChatFetch.gone;
       if (!merged.staleRead) return _ChatFetch.stored;
       DebugLogger.log(
@@ -1173,9 +1046,14 @@ class PullSync {
     // Not known yet, the account is the one whose lists named the chat.
     if (_readerAccountId?.call() case final reader?
         when await _db.keepsOut(_locks, resp, reader: reader)) {
-      return (mustPush: false, staleRead: false, deletedHere: true);
+      return (
+        mustPush: false,
+        staleRead: false,
+        deletedHere: true,
+        anothers: true,
+      );
     }
-    return _locks.runExclusive(id, () {
+    return _locks.runInBackground(id, () {
       return _upsertServerChatUnlocked(
         resp,
         listLastReadAt: listLastReadAt,
@@ -1198,6 +1076,7 @@ class PullSync {
     int? readStateSince,
     bool? hasPendingCreateHashes,
     bool refreshWhenClean = false,
+    bool untilLeft = false,
   }) async {
     final fetchedGeneration = _generationsAtFetch[resp];
     if (fetchedGeneration != null && fetchedGeneration != _locks.generation) {
@@ -1235,12 +1114,22 @@ class PullSync {
       // crash-heal included. It is not asked for again, as Open WebUI answers
       // 401 for a chat it does not have.
       if (_db.chatsDao.deletedAfterRead(id, _readsAt[resp])) {
-        return (mustPush: false, staleRead: false, deletedHere: true);
+        return (
+          mustPush: false,
+          staleRead: false,
+          deletedHere: true,
+          anothers: false,
+        );
       }
       // Changed here with no row to take it: only the server has the change.
       if (envelopesAtFetch != null &&
           _db.chatsDao.envelopeChangedSince(id, envelopesAtFetch)) {
-        return (mustPush: false, staleRead: true, deletedHere: false);
+        return (
+          mustPush: false,
+          staleRead: true,
+          deletedHere: false,
+          anothers: false,
+        );
       }
     }
     Map<String, dynamic> previous = const {};
@@ -1295,6 +1184,7 @@ class PullSync {
     final turnsAtFetch = _localTurnVersionsAtFetch[resp];
     final titlesAtFetch = _titleClocksAtFetch[resp];
     final answers = savedMessages(resp);
+    if (untilLeft && _db.isClosing) throw const StaleServerReadException();
     final (write, settled) = await _db.transaction(() async {
       final write = await _db.chatsDao.mergeServerChat(
         server: rows,
@@ -1311,7 +1201,7 @@ class PullSync {
             (turnsAtFetch != null &&
                 turnsAtFetch != _db.chatsDao.localTurnVersion(id)) ||
             (titlesAtFetch != null &&
-                _db.chatsDao.titleWrittenSince(id, titlesAtFetch)),
+                _db.chatsDao.titleNewerThanRead(id, titlesAtFetch)),
       );
       if (write.stored) {
         await _db.messagesDao.notePulledCopy(
@@ -1344,6 +1234,7 @@ class PullSync {
       mustPush: write.mustPush,
       staleRead: write.staleRead,
       deletedHere: write.deletedHere,
+      anothers: false,
     );
   }
 
@@ -1479,7 +1370,12 @@ class PullSync {
 }
 
 /// What the merge of one read copy came to.
-typedef _ChatMerge = ({bool mustPush, bool staleRead, bool deletedHere});
+typedef _ChatMerge = ({
+  bool mustPush,
+  bool staleRead,
+  bool deletedHere,
+  bool anothers,
+});
 
 /// What a pull's read of one chat came to.
 enum _ChatFetch {
@@ -1491,6 +1387,9 @@ enum _ChatFetch {
 
   /// The chat was deleted here meanwhile.
   gone,
+
+  /// The chat is another person's, and is kept nowhere here.
+  anothers,
 
   /// Every copy read predated a push of the chat or a turn stored here.
   stale,

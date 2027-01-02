@@ -324,6 +324,16 @@ abstract base class CoreStrings {
   /// Error message shown when model list cannot be retrieved.
   String get failedToLoadModels;
 
+  /// Automatic
+  ///
+  /// Ollama thinking option that lets the model or service choose.
+  String get ollamaThinkingAutomatic;
+
+  /// Unavailable
+  ///
+  /// Status label for a direct connection that Conduit cannot currently use.
+  String get directConnectionUnavailableLabel;
+
   /// Enter an OpenRouter image model ID. Leave blank to use OpenRouter's default.
   ///
   /// Instructions for entering an OpenRouter image model identifier.
@@ -398,6 +408,11 @@ abstract base class CoreStrings {
   ///
   /// Generic error message for unexpected failures.
   String get errorMessage;
+
+  /// “{action}” didn't work. Try again.
+  ///
+  /// Something didn't work, said where it can't be seen what that was: a notice after its menu, sheet or page is gone. {action} is the name of what was pressed, as its button or row has it, such as “Group by Project” or “Delete Memory”.
+  String namedActionFailed(Object action);
 
   /// Retry
   ///
@@ -593,26 +608,6 @@ abstract base class CoreStrings {
   ///
   /// Title of the data and connection preferences page.
   String get settingsData;
-
-  /// Accessibility
-  ///
-  /// Title of the accessibility preferences page.
-  String get settingsAccessibility;
-
-  /// Reduce Motion
-  ///
-  /// Switch for reducing motion in the interface.
-  String get settingsReduceMotion;
-
-  /// Animation Speed
-  ///
-  /// Slider for the animation speed multiplier.
-  String get settingsAnimationSpeed;
-
-  /// High Contrast
-  ///
-  /// Switch for increasing contrast in the interface.
-  String get settingsHighContrast;
 
   /// Sign in to Open WebUI to change the connection mode.
   ///
@@ -1309,6 +1304,11 @@ abstract base class CoreStrings {
   /// Shown where a request to a server whose Tailscale routing is Always was not sent because inbuilt Tailscale is connected but the tailnet has no route to the server's address (a public address, or a name outside the tailnet).
   String get tailscaleAlwaysNoRoute;
 
+  /// Conduit isn't allowed to reach this server over your tailnet. Check the tailnet's access rules.
+  ///
+  /// Shown in place of "Couldn't connect" where the server's device turned Conduit away on the tailnet (Tailscale's private network): the tailnet's access rules don't let Conduit's own device in there, or that device blocks incoming connections. Conduit's inbuilt Tailscale is a device of its own there, so the phone's or computer's Tailscale app may well be let in. Keep 'tailnet' as Tailscale's own word.
+  String get tailscaleNotAllowed;
+
   /// Conduit can't connect because it couldn't read your list of saved servers: restart Conduit, or set this server's Tailscale routing to Direct only.
   ///
   /// Shown where a request was not sent because a list of saved servers could not be read, so Conduit cannot tell whether the address belongs to a server set to Always use Tailscale. Names the way out; use the locale's own words for tailscaleServerRoutingLabel and tailscaleServerRoutingNever.
@@ -1336,7 +1336,7 @@ abstract base class CoreStrings {
 
   /// The list of models couldn't be loaded. Try again.
   ///
-  /// Why a voice call can't start: no model is chosen yet, because the Open WebUI server's list of models could not be loaded. Trying again may help.
+  /// Why a voice call can't start, or on the Mac a message can't be sent: no model is chosen yet, because the server's list of models could not be loaded. Trying again may help.
   String get voiceCallModelsUnread;
 
   /// Your account can't make voice calls on this server.
@@ -1474,6 +1474,11 @@ abstract base class CoreStrings {
   /// Under a message in another person's shared chat: the connection broke as it was sent, and the chat can't be read either, so it isn't known whether it arrived. Copying comes first: a message that did not arrive is only on this page, and gone once the chat is opened again.
   String answerErrorMaybeSent(Object name);
 
+  /// Please check the chat: there is something to approve or answer there. I will wait.
+  ///
+  /// Said aloud once by the voice of a voice call, when the answer waits in the chat for an approval or for an answer from the person. Written to be heard, not read.
+  String get voiceCallChatWaits;
+
   /// Part of the call could not be saved to the chat.
   ///
   /// Toast in a realtime call when what was said could not be saved.
@@ -1483,6 +1488,16 @@ abstract base class CoreStrings {
   ///
   /// Toast when a realtime call was cut off as its account was left or its session ended: what the user said last and is not in the chat waits there as an unsent message, or in its message box. Only Send sends it.
   String get voiceCallNoticeWordsWait;
+
+  /// This question was already answered elsewhere or has expired, so your answer wasn't sent.
+  ///
+  /// Shown when a Hermes question form is answered after Hermes stopped listing it (answered on another surface, or expired); the form closes and the answer was not sent.
+  String get hermesClarifyAlreadySettled;
+
+  /// Sign in to {server} in LibreChat on the web
+  ///
+  /// Heads a tool's step in a LibreChat answer, in place of the tool's name, while that tool's server waits for the person to sign in to it on LibreChat's web page. {server} is the tool server's name.
+  String libreChatToolSignIn(Object server);
 }
 
 final class _CoreStringsEn extends CoreStrings {
@@ -1666,6 +1681,12 @@ final class _CoreStringsEn extends CoreStrings {
   String get failedToLoadModels => 'Failed to load models';
 
   @override
+  String get ollamaThinkingAutomatic => 'Automatic';
+
+  @override
+  String get directConnectionUnavailableLabel => 'Unavailable';
+
+  @override
   String get defaultImageGenerationModelDescription => 'Enter an OpenRouter image model ID. Leave blank to use OpenRouter\'s default.';
 
   @override
@@ -1709,6 +1730,9 @@ final class _CoreStringsEn extends CoreStrings {
 
   @override
   String get errorMessage => 'Something went wrong. Please try again.';
+
+  @override
+  String namedActionFailed(Object action) => '“$action” didn\'t work. Try again.';
 
   @override
   String get retry => 'Retry';
@@ -1826,18 +1850,6 @@ final class _CoreStringsEn extends CoreStrings {
 
   @override
   String get settingsData => 'Data and Connection';
-
-  @override
-  String get settingsAccessibility => 'Accessibility';
-
-  @override
-  String get settingsReduceMotion => 'Reduce Motion';
-
-  @override
-  String get settingsAnimationSpeed => 'Animation Speed';
-
-  @override
-  String get settingsHighContrast => 'High Contrast';
 
   @override
   String get settingsTransportSignIn => 'Sign in to Open WebUI to change the connection mode.';
@@ -2257,6 +2269,9 @@ final class _CoreStringsEn extends CoreStrings {
   String get tailscaleAlwaysNoRoute => 'This server is set to always use Tailscale, but Tailscale has no route to its address.';
 
   @override
+  String get tailscaleNotAllowed => 'Conduit isn\'t allowed to reach this server over your tailnet. Check the tailnet\'s access rules.';
+
+  @override
   String get savedServersUnread => 'Conduit can\'t connect because it couldn\'t read your list of saved servers: restart Conduit, or set this server\'s Tailscale routing to Direct only.';
 
   @override
@@ -2356,10 +2371,19 @@ final class _CoreStringsEn extends CoreStrings {
   String answerErrorMaybeSent(Object name) => '$name may have this message already. Copy it, then open the chat again to see, before you send it once more.';
 
   @override
+  String get voiceCallChatWaits => 'Please check the chat: there is something to approve or answer there. I will wait.';
+
+  @override
   String get voiceCallNoticeTranscriptNotSaved => 'Part of the call could not be saved to the chat.';
 
   @override
   String get voiceCallNoticeWordsWait => 'What you said last waits in the chat. It isn\'t sent until you send it.';
+
+  @override
+  String get hermesClarifyAlreadySettled => 'This question was already answered elsewhere or has expired, so your answer wasn\'t sent.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Sign in to $server in LibreChat on the web';
 }
 
 final class _CoreStringsCs extends CoreStrings {
@@ -2543,6 +2567,12 @@ final class _CoreStringsCs extends CoreStrings {
   String get failedToLoadModels => 'Modely se nepodařilo načíst';
 
   @override
+  String get ollamaThinkingAutomatic => 'Automaticky';
+
+  @override
+  String get directConnectionUnavailableLabel => 'Nedostupné';
+
+  @override
   String get defaultImageGenerationModelDescription => 'Zadejte ID obrázkového modelu OpenRouter. Ponechte prázdné pro použití výchozího modelu OpenRouter.';
 
   @override
@@ -2586,6 +2616,9 @@ final class _CoreStringsCs extends CoreStrings {
 
   @override
   String get errorMessage => 'Něco se pokazilo. Zkuste to prosím znovu.';
+
+  @override
+  String namedActionFailed(Object action) => '„$action“ se nepovedlo. Zkuste to znovu.';
 
   @override
   String get retry => 'Zkusit znovu';
@@ -2703,18 +2736,6 @@ final class _CoreStringsCs extends CoreStrings {
 
   @override
   String get settingsData => 'Data a připojení';
-
-  @override
-  String get settingsAccessibility => 'Zpřístupnění';
-
-  @override
-  String get settingsReduceMotion => 'Omezit pohyb';
-
-  @override
-  String get settingsAnimationSpeed => 'Rychlost animací';
-
-  @override
-  String get settingsHighContrast => 'Vysoký kontrast';
 
   @override
   String get settingsTransportSignIn => 'Chcete-li změnit režim připojení, přihlaste se do Open WebUI.';
@@ -3134,6 +3155,9 @@ final class _CoreStringsCs extends CoreStrings {
   String get tailscaleAlwaysNoRoute => 'Tento server je nastaven tak, aby vždy používal Tailscale, ale Tailscale nemá trasu k jeho adrese.';
 
   @override
+  String get tailscaleNotAllowed => 'Conduit nemá povoleno připojit se k tomuto serveru přes váš tailnet. Zkontrolujte přístupová pravidla tailnetu.';
+
+  @override
   String get savedServersUnread => 'Conduit se nemůže připojit, protože se nepodařilo načíst seznam uložených serverů: restartujte Conduit, nebo u tohoto serveru nastavte Směrování Tailscale na Pouze přímo.';
 
   @override
@@ -3233,10 +3257,19 @@ final class _CoreStringsCs extends CoreStrings {
   String answerErrorMaybeSent(Object name) => '$name už tuto zprávu možná má. Než ji pošlete znovu, zkopírujte si ji a pak otevřete chat ještě jednou a podívejte se.';
 
   @override
+  String get voiceCallChatWaits => 'Podívejte se prosím do chatu: je tam něco ke schválení nebo zodpovězení. Počkám.';
+
+  @override
   String get voiceCallNoticeTranscriptNotSaved => 'Část hovoru se nepodařilo uložit do chatu.';
 
   @override
   String get voiceCallNoticeWordsWait => 'Vaše poslední slova čekají v chatu. Neodešlou se, dokud je neodešlete.';
+
+  @override
+  String get hermesClarifyAlreadySettled => 'Na tuto otázku už bylo odpovězeno jinde nebo vypršela, takže vaše odpověď nebyla odeslána.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Přihlaste se k $server v LibreChatu na webu';
 }
 
 final class _CoreStringsDe extends CoreStrings {
@@ -3420,6 +3453,12 @@ final class _CoreStringsDe extends CoreStrings {
   String get failedToLoadModels => 'Modelle konnten nicht geladen werden';
 
   @override
+  String get ollamaThinkingAutomatic => 'Automatisch';
+
+  @override
+  String get directConnectionUnavailableLabel => 'Nicht verfügbar';
+
+  @override
   String get defaultImageGenerationModelDescription => 'Gib die ID eines OpenRouter-Bildmodells ein. Leer lassen, um den OpenRouter-Standard zu verwenden.';
 
   @override
@@ -3463,6 +3502,9 @@ final class _CoreStringsDe extends CoreStrings {
 
   @override
   String get errorMessage => 'Etwas ist schief gelaufen. Bitte versuche es erneut.';
+
+  @override
+  String namedActionFailed(Object action) => '„$action“ hat nicht geklappt. Versuche es noch einmal.';
 
   @override
   String get retry => 'Erneut versuchen';
@@ -3580,18 +3622,6 @@ final class _CoreStringsDe extends CoreStrings {
 
   @override
   String get settingsData => 'Daten und Verbindung';
-
-  @override
-  String get settingsAccessibility => 'Bedienungshilfen';
-
-  @override
-  String get settingsReduceMotion => 'Bewegung reduzieren';
-
-  @override
-  String get settingsAnimationSpeed => 'Animationsgeschwindigkeit';
-
-  @override
-  String get settingsHighContrast => 'Hoher Kontrast';
 
   @override
   String get settingsTransportSignIn => 'Melde dich bei Open WebUI an, um den Verbindungsmodus zu ändern.';
@@ -4011,6 +4041,9 @@ final class _CoreStringsDe extends CoreStrings {
   String get tailscaleAlwaysNoRoute => 'Dieser Server soll immer Tailscale verwenden, aber Tailscale hat keine Route zu seiner Adresse.';
 
   @override
+  String get tailscaleNotAllowed => 'Conduit darf diesen Server über dein Tailnet nicht erreichen. Prüfe die Zugriffsregeln des Tailnets.';
+
+  @override
   String get savedServersUnread => 'Conduit kann keine Verbindung herstellen, weil die Liste deiner gespeicherten Server nicht gelesen werden konnte: Starte Conduit neu oder stelle das Tailscale-Routing dieses Servers auf „Nur direkt“.';
 
   @override
@@ -4110,10 +4143,19 @@ final class _CoreStringsDe extends CoreStrings {
   String answerErrorMaybeSent(Object name) => '$name hat diese Nachricht vielleicht schon. Kopiere sie, öffne dann den Chat noch einmal und sieh nach, bevor du sie erneut sendest.';
 
   @override
+  String get voiceCallChatWaits => 'Bitte sieh im Chat nach: Dort gibt es etwas zu genehmigen oder zu beantworten. Ich warte.';
+
+  @override
   String get voiceCallNoticeTranscriptNotSaved => 'Ein Teil des Anrufs konnte nicht im Chat gespeichert werden.';
 
   @override
   String get voiceCallNoticeWordsWait => 'Was du zuletzt gesagt hast, wartet im Chat. Es wird erst gesendet, wenn du es sendest.';
+
+  @override
+  String get hermesClarifyAlreadySettled => 'Diese Frage wurde bereits anderswo beantwortet oder ist abgelaufen, daher wurde deine Antwort nicht gesendet.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'In LibreChat im Web bei $server anmelden';
 }
 
 final class _CoreStringsEs extends CoreStrings {
@@ -4297,6 +4339,12 @@ final class _CoreStringsEs extends CoreStrings {
   String get failedToLoadModels => 'No se pudieron cargar los modelos';
 
   @override
+  String get ollamaThinkingAutomatic => 'Automático';
+
+  @override
+  String get directConnectionUnavailableLabel => 'No disponible';
+
+  @override
   String get defaultImageGenerationModelDescription => 'Introduce el ID de un modelo de imágenes de OpenRouter. Déjalo en blanco para usar el predeterminado de OpenRouter.';
 
   @override
@@ -4340,6 +4388,9 @@ final class _CoreStringsEs extends CoreStrings {
 
   @override
   String get errorMessage => 'Algo salió mal. Por favor, inténtalo de nuevo.';
+
+  @override
+  String namedActionFailed(Object action) => '«$action» no ha funcionado. Inténtalo de nuevo.';
 
   @override
   String get retry => 'Reintentar';
@@ -4457,18 +4508,6 @@ final class _CoreStringsEs extends CoreStrings {
 
   @override
   String get settingsData => 'Datos y conexión';
-
-  @override
-  String get settingsAccessibility => 'Accesibilidad';
-
-  @override
-  String get settingsReduceMotion => 'Reducir movimiento';
-
-  @override
-  String get settingsAnimationSpeed => 'Velocidad de animación';
-
-  @override
-  String get settingsHighContrast => 'Alto contraste';
 
   @override
   String get settingsTransportSignIn => 'Inicia sesión en Open WebUI para cambiar el modo de conexión.';
@@ -4888,6 +4927,9 @@ final class _CoreStringsEs extends CoreStrings {
   String get tailscaleAlwaysNoRoute => 'Este servidor está configurado para usar siempre Tailscale, pero Tailscale no tiene ninguna ruta a su dirección.';
 
   @override
+  String get tailscaleNotAllowed => 'Conduit no tiene permiso para acceder a este servidor a través de tu tailnet. Revisa las reglas de acceso del tailnet.';
+
+  @override
   String get savedServersUnread => 'Conduit no puede conectarse porque no pudo leer tu lista de servidores guardados: reinicia Conduit o cambia el Enrutamiento Tailscale de este servidor a Solo directo.';
 
   @override
@@ -4987,10 +5029,19 @@ final class _CoreStringsEs extends CoreStrings {
   String answerErrorMaybeSent(Object name) => 'Puede que $name ya tenga este mensaje. Cópialo y abre el chat de nuevo para comprobarlo antes de volver a enviarlo.';
 
   @override
+  String get voiceCallChatWaits => 'Mira el chat, por favor: hay algo que aprobar o responder. Espero.';
+
+  @override
   String get voiceCallNoticeTranscriptNotSaved => 'No se pudo guardar parte de la llamada en el chat.';
 
   @override
   String get voiceCallNoticeWordsWait => 'Lo último que dijiste espera en el chat. No se envía hasta que lo envíes.';
+
+  @override
+  String get hermesClarifyAlreadySettled => 'Esta pregunta ya se respondió en otro lugar o caducó, así que tu respuesta no se envió.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Inicia sesión en $server desde LibreChat en la web';
 }
 
 final class _CoreStringsFr extends CoreStrings {
@@ -5174,6 +5225,12 @@ final class _CoreStringsFr extends CoreStrings {
   String get failedToLoadModels => 'Échec du chargement des modèles';
 
   @override
+  String get ollamaThinkingAutomatic => 'Automatique';
+
+  @override
+  String get directConnectionUnavailableLabel => 'Indisponible';
+
+  @override
   String get defaultImageGenerationModelDescription => 'Saisissez l’ID d’un modèle d’images OpenRouter. Laissez vide pour utiliser le modèle par défaut d’OpenRouter.';
 
   @override
@@ -5217,6 +5274,9 @@ final class _CoreStringsFr extends CoreStrings {
 
   @override
   String get errorMessage => 'Une erreur s\'est produite. Veuillez réessayer.';
+
+  @override
+  String namedActionFailed(Object action) => '« $action » n\'a pas fonctionné. Réessayez.';
 
   @override
   String get retry => 'Réessayer';
@@ -5334,18 +5394,6 @@ final class _CoreStringsFr extends CoreStrings {
 
   @override
   String get settingsData => 'Données et connexion';
-
-  @override
-  String get settingsAccessibility => 'Accessibilité';
-
-  @override
-  String get settingsReduceMotion => 'Réduire les animations';
-
-  @override
-  String get settingsAnimationSpeed => 'Vitesse des animations';
-
-  @override
-  String get settingsHighContrast => 'Contraste élevé';
 
   @override
   String get settingsTransportSignIn => 'Connectez-vous à Open WebUI pour modifier le mode de connexion.';
@@ -5765,6 +5813,9 @@ final class _CoreStringsFr extends CoreStrings {
   String get tailscaleAlwaysNoRoute => 'Ce serveur est configuré pour toujours utiliser Tailscale, mais Tailscale n\'a aucune route vers son adresse.';
 
   @override
+  String get tailscaleNotAllowed => 'Conduit n\'est pas autorisé à joindre ce serveur via votre tailnet. Vérifiez les règles d\'accès du tailnet.';
+
+  @override
   String get savedServersUnread => 'Conduit ne peut pas se connecter, car il n\'a pas pu lire votre liste de serveurs enregistrés : redémarrez Conduit ou réglez le Routage Tailscale de ce serveur sur Direct uniquement.';
 
   @override
@@ -5864,10 +5915,19 @@ final class _CoreStringsFr extends CoreStrings {
   String answerErrorMaybeSent(Object name) => '$name a peut-être déjà ce message. Copiez-le, puis rouvrez la discussion pour vérifier avant de le renvoyer.';
 
   @override
+  String get voiceCallChatWaits => 'Veuillez regarder le chat : il y a quelque chose à approuver ou à quoi répondre. J\'attends.';
+
+  @override
   String get voiceCallNoticeTranscriptNotSaved => 'Une partie de l\'appel n\'a pas pu être enregistrée dans le chat.';
 
   @override
   String get voiceCallNoticeWordsWait => 'Vos dernières paroles attendent dans le chat. Elles ne partiront que lorsque vous les enverrez.';
+
+  @override
+  String get hermesClarifyAlreadySettled => 'Cette question a déjà reçu une réponse ailleurs ou a expiré : votre réponse n\'a pas été envoyée.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Connectez-vous à $server dans LibreChat sur le web';
 }
 
 final class _CoreStringsIt extends CoreStrings {
@@ -6051,6 +6111,12 @@ final class _CoreStringsIt extends CoreStrings {
   String get failedToLoadModels => 'Impossibile caricare i modelli';
 
   @override
+  String get ollamaThinkingAutomatic => 'Automatico';
+
+  @override
+  String get directConnectionUnavailableLabel => 'Non disponibile';
+
+  @override
   String get defaultImageGenerationModelDescription => 'Inserisci l’ID di un modello di immagini OpenRouter. Lascia vuoto per usare il modello predefinito di OpenRouter.';
 
   @override
@@ -6094,6 +6160,9 @@ final class _CoreStringsIt extends CoreStrings {
 
   @override
   String get errorMessage => 'Qualcosa è andato storto. Riprova.';
+
+  @override
+  String namedActionFailed(Object action) => '“$action” non ha funzionato. Riprova.';
 
   @override
   String get retry => 'Riprova';
@@ -6211,18 +6280,6 @@ final class _CoreStringsIt extends CoreStrings {
 
   @override
   String get settingsData => 'Dati e connessione';
-
-  @override
-  String get settingsAccessibility => 'Accessibilità';
-
-  @override
-  String get settingsReduceMotion => 'Riduci movimento';
-
-  @override
-  String get settingsAnimationSpeed => 'Velocità delle animazioni';
-
-  @override
-  String get settingsHighContrast => 'Contrasto elevato';
 
   @override
   String get settingsTransportSignIn => 'Accedi a Open WebUI per cambiare la modalità di connessione.';
@@ -6642,6 +6699,9 @@ final class _CoreStringsIt extends CoreStrings {
   String get tailscaleAlwaysNoRoute => 'Questo server è impostato per usare sempre Tailscale, ma Tailscale non ha una route verso il suo indirizzo.';
 
   @override
+  String get tailscaleNotAllowed => 'Conduit non è autorizzato a raggiungere questo server tramite la tua tailnet. Controlla le regole di accesso della tailnet.';
+
+  @override
   String get savedServersUnread => 'Conduit non può connettersi perché non è riuscito a leggere l\'elenco dei server salvati: riavvia Conduit o imposta il Routing Tailscale di questo server su Solo diretto.';
 
   @override
@@ -6741,10 +6801,19 @@ final class _CoreStringsIt extends CoreStrings {
   String answerErrorMaybeSent(Object name) => '$name potrebbe avere già questo messaggio. Copialo, poi riapri la chat per controllare prima di inviarlo di nuovo.';
 
   @override
+  String get voiceCallChatWaits => 'Guarda la chat, per favore: c\'è qualcosa da approvare o a cui rispondere. Aspetto.';
+
+  @override
   String get voiceCallNoticeTranscriptNotSaved => 'Non è stato possibile salvare nella chat una parte della chiamata.';
 
   @override
   String get voiceCallNoticeWordsWait => 'Le tue ultime parole aspettano nella chat. Non vengono inviate finché non le invii.';
+
+  @override
+  String get hermesClarifyAlreadySettled => 'A questa domanda è già stata data risposta altrove oppure è scaduta, quindi la tua risposta non è stata inviata.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Accedi a $server in LibreChat sul web';
 }
 
 final class _CoreStringsJa extends CoreStrings {
@@ -6928,6 +6997,12 @@ final class _CoreStringsJa extends CoreStrings {
   String get failedToLoadModels => 'モデルの読み込みに失敗しました';
 
   @override
+  String get ollamaThinkingAutomatic => '自動';
+
+  @override
+  String get directConnectionUnavailableLabel => '利用不可';
+
+  @override
   String get defaultImageGenerationModelDescription => 'OpenRouter の画像モデル ID を入力します。空欄の場合は OpenRouter のデフォルトを使用します。';
 
   @override
@@ -6971,6 +7046,9 @@ final class _CoreStringsJa extends CoreStrings {
 
   @override
   String get errorMessage => '問題が発生しました。もう一度お試しください。';
+
+  @override
+  String namedActionFailed(Object action) => '「$action」はうまくいきませんでした。もう一度お試しください。';
 
   @override
   String get retry => '再試行';
@@ -7088,18 +7166,6 @@ final class _CoreStringsJa extends CoreStrings {
 
   @override
   String get settingsData => 'データと接続';
-
-  @override
-  String get settingsAccessibility => 'アクセシビリティ';
-
-  @override
-  String get settingsReduceMotion => '視差効果を減らす';
-
-  @override
-  String get settingsAnimationSpeed => 'アニメーション速度';
-
-  @override
-  String get settingsHighContrast => 'コントラストを上げる';
 
   @override
   String get settingsTransportSignIn => '接続モードを変更するには、Open WebUI にサインインしてください。';
@@ -7519,6 +7585,9 @@ final class _CoreStringsJa extends CoreStrings {
   String get tailscaleAlwaysNoRoute => 'このサーバーは常に Tailscale を使うよう設定されていますが、Tailscale にはこのアドレスへの経路がありません。';
 
   @override
+  String get tailscaleNotAllowed => 'Conduit は、tailnet 経由でこのサーバーに接続することを許可されていません。tailnet のアクセスルールを確認してください。';
+
+  @override
   String get savedServersUnread => '保存済みサーバーの一覧を読み取れなかったため、Conduit は接続できません。Conduit を再起動するか、このサーバーの「Tailscale ルーティング」を「直接接続のみ」に設定してください。';
 
   @override
@@ -7618,10 +7687,19 @@ final class _CoreStringsJa extends CoreStrings {
   String answerErrorMaybeSent(Object name) => '$name はこのメッセージをすでに受け取っている可能性があります。もう一度送信する前に、メッセージをコピーしてからチャットを開き直して確認してください。';
 
   @override
+  String get voiceCallChatWaits => 'チャットを確認してください。承認または回答が必要なものがあります。お待ちしています。';
+
+  @override
   String get voiceCallNoticeTranscriptNotSaved => '通話の一部をチャットに保存できませんでした。';
 
   @override
   String get voiceCallNoticeWordsWait => '最後の言葉はチャットで待機しています。送信するまで送られません。';
+
+  @override
+  String get hermesClarifyAlreadySettled => 'この質問は別の場所で回答済みか期限切れのため、回答は送信されませんでした。';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Web版LibreChatで$serverにサインインしてください';
 }
 
 final class _CoreStringsKo extends CoreStrings {
@@ -7805,6 +7883,12 @@ final class _CoreStringsKo extends CoreStrings {
   String get failedToLoadModels => '모델을 불러오지 못했습니다';
 
   @override
+  String get ollamaThinkingAutomatic => '자동';
+
+  @override
+  String get directConnectionUnavailableLabel => '사용할 수 없음';
+
+  @override
   String get defaultImageGenerationModelDescription => 'OpenRouter 이미지 모델 ID를 입력하세요. 비워 두면 OpenRouter 기본값을 사용합니다.';
 
   @override
@@ -7848,6 +7932,9 @@ final class _CoreStringsKo extends CoreStrings {
 
   @override
   String get errorMessage => '문제가 발생했습니다. 다시 시도해주세요.';
+
+  @override
+  String namedActionFailed(Object action) => '“$action” 작업을 하지 못했습니다. 다시 시도하세요.';
 
   @override
   String get retry => '다시 시도';
@@ -7965,18 +8052,6 @@ final class _CoreStringsKo extends CoreStrings {
 
   @override
   String get settingsData => '데이터 및 연결';
-
-  @override
-  String get settingsAccessibility => '손쉬운 사용';
-
-  @override
-  String get settingsReduceMotion => '동작 줄이기';
-
-  @override
-  String get settingsAnimationSpeed => '애니메이션 속도';
-
-  @override
-  String get settingsHighContrast => '고대비';
 
   @override
   String get settingsTransportSignIn => '연결 모드를 변경하려면 Open WebUI에 로그인하세요.';
@@ -8396,6 +8471,9 @@ final class _CoreStringsKo extends CoreStrings {
   String get tailscaleAlwaysNoRoute => '이 서버는 항상 Tailscale을 사용하도록 설정되어 있지만 Tailscale에 이 주소로 가는 경로가 없습니다.';
 
   @override
+  String get tailscaleNotAllowed => 'Conduit은 tailnet을 통해 이 서버에 연결할 수 있는 권한이 없습니다. tailnet의 액세스 규칙을 확인하세요.';
+
+  @override
   String get savedServersUnread => '저장된 서버 목록을 읽지 못해 Conduit이 연결할 수 없습니다. Conduit을 다시 시작하거나 이 서버의 Tailscale 라우팅을 \'직접 연결만\'으로 설정하세요.';
 
   @override
@@ -8495,10 +8573,19 @@ final class _CoreStringsKo extends CoreStrings {
   String answerErrorMaybeSent(Object name) => '$name에 이 메시지가 이미 도착했을 수도 있습니다. 다시 보내기 전에 메시지를 복사한 다음 채팅을 다시 열어 확인하세요.';
 
   @override
+  String get voiceCallChatWaits => '채팅을 확인해 주세요. 승인하거나 답변할 내용이 있습니다. 기다리겠습니다.';
+
+  @override
   String get voiceCallNoticeTranscriptNotSaved => '통화 일부를 채팅에 저장하지 못했습니다.';
 
   @override
   String get voiceCallNoticeWordsWait => '마지막으로 한 말이 채팅에서 대기 중입니다. 직접 보낼 때까지 전송되지 않습니다.';
+
+  @override
+  String get hermesClarifyAlreadySettled => '이 질문은 이미 다른 곳에서 답변되었거나 만료되어 답변을 보내지 않았습니다.';
+
+  @override
+  String libreChatToolSignIn(Object server) => '웹의 LibreChat에서 $server에 로그인하세요';
 }
 
 final class _CoreStringsNl extends CoreStrings {
@@ -8682,6 +8769,12 @@ final class _CoreStringsNl extends CoreStrings {
   String get failedToLoadModels => 'Kan modellen niet laden';
 
   @override
+  String get ollamaThinkingAutomatic => 'Automatisch';
+
+  @override
+  String get directConnectionUnavailableLabel => 'Niet beschikbaar';
+
+  @override
   String get defaultImageGenerationModelDescription => 'Voer de ID van een OpenRouter-afbeeldingsmodel in. Laat leeg om de standaard van OpenRouter te gebruiken.';
 
   @override
@@ -8725,6 +8818,9 @@ final class _CoreStringsNl extends CoreStrings {
 
   @override
   String get errorMessage => 'Er is iets misgegaan. Probeer het opnieuw.';
+
+  @override
+  String namedActionFailed(Object action) => '“$action” is niet gelukt. Probeer het opnieuw.';
 
   @override
   String get retry => 'Opnieuw proberen';
@@ -8842,18 +8938,6 @@ final class _CoreStringsNl extends CoreStrings {
 
   @override
   String get settingsData => 'Gegevens en verbinding';
-
-  @override
-  String get settingsAccessibility => 'Toegankelijkheid';
-
-  @override
-  String get settingsReduceMotion => 'Verminder beweging';
-
-  @override
-  String get settingsAnimationSpeed => 'Animatiesnelheid';
-
-  @override
-  String get settingsHighContrast => 'Hoog contrast';
 
   @override
   String get settingsTransportSignIn => 'Meld je aan bij Open WebUI om de verbindingsmodus te wijzigen.';
@@ -9273,6 +9357,9 @@ final class _CoreStringsNl extends CoreStrings {
   String get tailscaleAlwaysNoRoute => 'Deze server is ingesteld om altijd Tailscale te gebruiken, maar Tailscale heeft geen route naar het adres.';
 
   @override
+  String get tailscaleNotAllowed => 'Conduit mag deze server niet bereiken via je tailnet. Controleer de toegangsregels van het tailnet.';
+
+  @override
   String get savedServersUnread => 'Conduit kan geen verbinding maken omdat de lijst met opgeslagen servers niet kon worden gelezen: start Conduit opnieuw of zet de Tailscale-routering van deze server op Alleen direct.';
 
   @override
@@ -9372,10 +9459,19 @@ final class _CoreStringsNl extends CoreStrings {
   String answerErrorMaybeSent(Object name) => '$name heeft dit bericht misschien al. Kopieer het en open de chat dan opnieuw om te kijken voordat je het nog eens verstuurt.';
 
   @override
+  String get voiceCallChatWaits => 'Kijk even in de chat: daar is iets om goed te keuren of te beantwoorden. Ik wacht.';
+
+  @override
   String get voiceCallNoticeTranscriptNotSaved => 'Een deel van de oproep kon niet in de chat worden opgeslagen.';
 
   @override
   String get voiceCallNoticeWordsWait => 'Wat je het laatst zei, wacht in de chat. Het wordt pas verstuurd als je het verstuurt.';
+
+  @override
+  String get hermesClarifyAlreadySettled => 'Deze vraag is elders al beantwoord of verlopen, dus je antwoord is niet verzonden.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Meld je aan bij $server in LibreChat op het web';
 }
 
 final class _CoreStringsPl extends CoreStrings {
@@ -9559,6 +9655,12 @@ final class _CoreStringsPl extends CoreStrings {
   String get failedToLoadModels => 'Nie udało się wczytać modeli';
 
   @override
+  String get ollamaThinkingAutomatic => 'Automatyczny';
+
+  @override
+  String get directConnectionUnavailableLabel => 'Niedostępne';
+
+  @override
   String get defaultImageGenerationModelDescription => 'Wpisz identyfikator modelu obrazów OpenRouter. Pozostaw puste, aby użyć domyślnego modelu OpenRouter.';
 
   @override
@@ -9602,6 +9704,9 @@ final class _CoreStringsPl extends CoreStrings {
 
   @override
   String get errorMessage => 'Coś poszło nie tak. Spróbuj ponownie.';
+
+  @override
+  String namedActionFailed(Object action) => '„$action”: nie udało się. Spróbuj ponownie.';
 
   @override
   String get retry => 'Ponów';
@@ -9719,18 +9824,6 @@ final class _CoreStringsPl extends CoreStrings {
 
   @override
   String get settingsData => 'Dane i połączenie';
-
-  @override
-  String get settingsAccessibility => 'Dostępność';
-
-  @override
-  String get settingsReduceMotion => 'Ogranicz ruch';
-
-  @override
-  String get settingsAnimationSpeed => 'Szybkość animacji';
-
-  @override
-  String get settingsHighContrast => 'Wysoki kontrast';
 
   @override
   String get settingsTransportSignIn => 'Zaloguj się do Open WebUI, aby zmienić tryb połączenia.';
@@ -10150,6 +10243,9 @@ final class _CoreStringsPl extends CoreStrings {
   String get tailscaleAlwaysNoRoute => 'Ten serwer ma zawsze używać Tailscale, ale Tailscale nie ma trasy do jego adresu.';
 
   @override
+  String get tailscaleNotAllowed => 'Conduit nie ma zezwolenia na łączenie się z tym serwerem przez Twój tailnet. Sprawdź reguły dostępu tailnetu.';
+
+  @override
   String get savedServersUnread => 'Conduit nie może się połączyć, ponieważ nie udało się odczytać listy zapisanych serwerów: uruchom Conduit ponownie albo ustaw Routing Tailscale tego serwera na Tylko bezpośrednio.';
 
   @override
@@ -10249,10 +10345,19 @@ final class _CoreStringsPl extends CoreStrings {
   String answerErrorMaybeSent(Object name) => '$name może już mieć tę wiadomość. Zanim wyślesz ją ponownie, skopiuj ją, a potem otwórz czat jeszcze raz i sprawdź.';
 
   @override
+  String get voiceCallChatWaits => 'Sprawdź, proszę, czat: jest tam coś do zatwierdzenia lub odpowiedzi. Poczekam.';
+
+  @override
   String get voiceCallNoticeTranscriptNotSaved => 'Części rozmowy nie udało się zapisać w czacie.';
 
   @override
   String get voiceCallNoticeWordsWait => 'Twoje ostatnie słowa czekają na czacie. Nie zostaną wysłane, dopóki ich nie wyślesz.';
+
+  @override
+  String get hermesClarifyAlreadySettled => 'Na to pytanie już odpowiedziano gdzie indziej lub wygasło, więc Twoja odpowiedź nie została wysłana.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Zaloguj się do $server w LibreChat w przeglądarce';
 }
 
 final class _CoreStringsRu extends CoreStrings {
@@ -10436,6 +10541,12 @@ final class _CoreStringsRu extends CoreStrings {
   String get failedToLoadModels => 'Не удалось загрузить модели';
 
   @override
+  String get ollamaThinkingAutomatic => 'Автоматически';
+
+  @override
+  String get directConnectionUnavailableLabel => 'Недоступно';
+
+  @override
   String get defaultImageGenerationModelDescription => 'Введите ID модели изображений OpenRouter. Оставьте поле пустым, чтобы использовать модель OpenRouter по умолчанию.';
 
   @override
@@ -10479,6 +10590,9 @@ final class _CoreStringsRu extends CoreStrings {
 
   @override
   String get errorMessage => 'Что-то пошло не так. Пожалуйста, попробуйте еще раз.';
+
+  @override
+  String namedActionFailed(Object action) => '«$action»: не получилось. Попробуйте ещё раз.';
 
   @override
   String get retry => 'Повторить';
@@ -10596,18 +10710,6 @@ final class _CoreStringsRu extends CoreStrings {
 
   @override
   String get settingsData => 'Данные и подключение';
-
-  @override
-  String get settingsAccessibility => 'Универсальный доступ';
-
-  @override
-  String get settingsReduceMotion => 'Уменьшение движения';
-
-  @override
-  String get settingsAnimationSpeed => 'Скорость анимации';
-
-  @override
-  String get settingsHighContrast => 'Высокая контрастность';
 
   @override
   String get settingsTransportSignIn => 'Войдите в Open WebUI, чтобы изменить режим подключения.';
@@ -11027,6 +11129,9 @@ final class _CoreStringsRu extends CoreStrings {
   String get tailscaleAlwaysNoRoute => 'Этот сервер настроен всегда использовать Tailscale, но у Tailscale нет маршрута к его адресу.';
 
   @override
+  String get tailscaleNotAllowed => 'Conduit не разрешено подключаться к этому серверу через ваш tailnet. Проверьте правила доступа tailnet.';
+
+  @override
   String get savedServersUnread => 'Conduit не может подключиться, потому что не удалось прочитать список сохранённых серверов: перезапустите Conduit или выберите для этого сервера в «Маршрутизация Tailscale» вариант «Только напрямую».';
 
   @override
@@ -11126,10 +11231,19 @@ final class _CoreStringsRu extends CoreStrings {
   String answerErrorMaybeSent(Object name) => 'Возможно, $name уже получил это сообщение. Прежде чем отправлять его снова, скопируйте его, затем откройте чат ещё раз и проверьте.';
 
   @override
+  String get voiceCallChatWaits => 'Посмотрите, пожалуйста, в чат: там нужно что-то одобрить или на что-то ответить. Я подожду.';
+
+  @override
   String get voiceCallNoticeTranscriptNotSaved => 'Часть звонка не удалось сохранить в чат.';
 
   @override
   String get voiceCallNoticeWordsWait => 'Ваши последние слова ждут в чате. Они не отправятся, пока вы их не отправите.';
+
+  @override
+  String get hermesClarifyAlreadySettled => 'На этот вопрос уже ответили в другом месте, или его срок истёк, поэтому ваш ответ не отправлен.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Войдите в $server в веб-версии LibreChat';
 }
 
 final class _CoreStringsSk extends CoreStrings {
@@ -11313,6 +11427,12 @@ final class _CoreStringsSk extends CoreStrings {
   String get failedToLoadModels => 'Modely sa nepodarilo načítať';
 
   @override
+  String get ollamaThinkingAutomatic => 'Automaticky';
+
+  @override
+  String get directConnectionUnavailableLabel => 'Nedostupné';
+
+  @override
   String get defaultImageGenerationModelDescription => 'Zadajte ID obrázkového modelu OpenRouter. Ak chcete použiť predvolený model OpenRouter, nechajte pole prázdne.';
 
   @override
@@ -11356,6 +11476,9 @@ final class _CoreStringsSk extends CoreStrings {
 
   @override
   String get errorMessage => 'Niečo sa pokazilo. Skúste to, prosím, znova.';
+
+  @override
+  String namedActionFailed(Object action) => '„$action“ sa nepodarilo. Skúste to znova.';
 
   @override
   String get retry => 'Skúsiť znova';
@@ -11473,18 +11596,6 @@ final class _CoreStringsSk extends CoreStrings {
 
   @override
   String get settingsData => 'Dáta a pripojenie';
-
-  @override
-  String get settingsAccessibility => 'Prístupnosť';
-
-  @override
-  String get settingsReduceMotion => 'Obmedziť pohyb';
-
-  @override
-  String get settingsAnimationSpeed => 'Rýchlosť animácií';
-
-  @override
-  String get settingsHighContrast => 'Vysoký kontrast';
 
   @override
   String get settingsTransportSignIn => 'Ak chcete zmeniť režim pripojenia, prihláste sa do Open WebUI.';
@@ -11904,6 +12015,9 @@ final class _CoreStringsSk extends CoreStrings {
   String get tailscaleAlwaysNoRoute => 'Tento server je nastavený tak, aby vždy používal Tailscale, ale Tailscale nemá trasu k jeho adrese.';
 
   @override
+  String get tailscaleNotAllowed => 'Conduit nemá povolené pripojiť sa k tomuto serveru cez váš tailnet. Skontrolujte prístupové pravidlá tailnetu.';
+
+  @override
   String get savedServersUnread => 'Conduit sa nemôže pripojiť, pretože sa nepodarilo načítať zoznam uložených serverov: reštartujte Conduit alebo pri tomto serveri nastavte Smerovanie Tailscale na Len priamo.';
 
   @override
@@ -12003,10 +12117,19 @@ final class _CoreStringsSk extends CoreStrings {
   String answerErrorMaybeSent(Object name) => '$name už túto správu možno má. Skôr než ju pošlete znova, skopírujte si ju a potom otvorte chat ešte raz a pozrite sa.';
 
   @override
+  String get voiceCallChatWaits => 'Pozrite sa, prosím, do četu: je tam niečo na schválenie alebo zodpovedanie. Počkám.';
+
+  @override
   String get voiceCallNoticeTranscriptNotSaved => 'Časť hovoru sa nepodarilo uložiť do chatu.';
 
   @override
   String get voiceCallNoticeWordsWait => 'Vaše posledné slová čakajú v čete. Neodošlú sa, kým ich neodošlete.';
+
+  @override
+  String get hermesClarifyAlreadySettled => 'Na túto otázku už bolo odpovedané inde alebo jej platnosť vypršala, takže vaša odpoveď nebola odoslaná.';
+
+  @override
+  String libreChatToolSignIn(Object server) => 'Prihláste sa do $server v LibreChate na webe';
 }
 
 final class _CoreStringsZh extends CoreStrings {
@@ -12190,6 +12313,12 @@ final class _CoreStringsZh extends CoreStrings {
   String get failedToLoadModels => '无法加载模型';
 
   @override
+  String get ollamaThinkingAutomatic => '自动';
+
+  @override
+  String get directConnectionUnavailableLabel => '不可用';
+
+  @override
   String get defaultImageGenerationModelDescription => '输入 OpenRouter 图像模型 ID。留空则使用 OpenRouter 默认模型。';
 
   @override
@@ -12233,6 +12362,9 @@ final class _CoreStringsZh extends CoreStrings {
 
   @override
   String get errorMessage => '出了点问题。请重试。';
+
+  @override
+  String namedActionFailed(Object action) => '“$action”未成功，请重试。';
 
   @override
   String get retry => '重试';
@@ -12350,18 +12482,6 @@ final class _CoreStringsZh extends CoreStrings {
 
   @override
   String get settingsData => '数据与连接';
-
-  @override
-  String get settingsAccessibility => '辅助功能';
-
-  @override
-  String get settingsReduceMotion => '减弱动态效果';
-
-  @override
-  String get settingsAnimationSpeed => '动画速度';
-
-  @override
-  String get settingsHighContrast => '高对比度';
 
   @override
   String get settingsTransportSignIn => '请登录 Open WebUI 以更改连接模式。';
@@ -12781,6 +12901,9 @@ final class _CoreStringsZh extends CoreStrings {
   String get tailscaleAlwaysNoRoute => '此服务器设置为始终使用 Tailscale，但 Tailscale 没有到其地址的路由。';
 
   @override
+  String get tailscaleNotAllowed => 'Conduit 无权通过你的 tailnet 访问此服务器。请检查 tailnet 的访问规则。';
+
+  @override
   String get savedServersUnread => 'Conduit 无法连接，因为无法读取已保存的服务器列表：请重启 Conduit，或将此服务器的“Tailscale 路由”设为“仅直连”。';
 
   @override
@@ -12880,10 +13003,19 @@ final class _CoreStringsZh extends CoreStrings {
   String answerErrorMaybeSent(Object name) => '$name 可能已经收到这条消息。再次发送前，请先复制它，再重新打开聊天查看。';
 
   @override
+  String get voiceCallChatWaits => '请查看聊天：那里有需要批准或回答的内容。我会等待。';
+
+  @override
   String get voiceCallNoticeTranscriptNotSaved => '部分通话内容未能保存到聊天中。';
 
   @override
   String get voiceCallNoticeWordsWait => '您最后说的话正在聊天中等待，在您发送之前不会发出。';
+
+  @override
+  String get hermesClarifyAlreadySettled => '此问题已在别处回答或已过期，因此你的回答未发送。';
+
+  @override
+  String libreChatToolSignIn(Object server) => '请在网页版 LibreChat 中登录 $server';
 }
 
 final class _CoreStringsZhHant extends CoreStrings {
@@ -13067,6 +13199,12 @@ final class _CoreStringsZhHant extends CoreStrings {
   String get failedToLoadModels => '無法加載模型';
 
   @override
+  String get ollamaThinkingAutomatic => '自動';
+
+  @override
+  String get directConnectionUnavailableLabel => '無法使用';
+
+  @override
   String get defaultImageGenerationModelDescription => '輸入 OpenRouter 圖像模型 ID。留空則使用 OpenRouter 預設模型。';
 
   @override
@@ -13110,6 +13248,9 @@ final class _CoreStringsZhHant extends CoreStrings {
 
   @override
   String get errorMessage => '出了點問題。請重試。';
+
+  @override
+  String namedActionFailed(Object action) => '「$action」未成功，請再試一次。';
 
   @override
   String get retry => '重試';
@@ -13227,18 +13368,6 @@ final class _CoreStringsZhHant extends CoreStrings {
 
   @override
   String get settingsData => '資料與連線';
-
-  @override
-  String get settingsAccessibility => '輔助使用';
-
-  @override
-  String get settingsReduceMotion => '減少動態效果';
-
-  @override
-  String get settingsAnimationSpeed => '動畫速度';
-
-  @override
-  String get settingsHighContrast => '高對比度';
 
   @override
   String get settingsTransportSignIn => '請登入 Open WebUI 以更改連線模式。';
@@ -13658,6 +13787,9 @@ final class _CoreStringsZhHant extends CoreStrings {
   String get tailscaleAlwaysNoRoute => '此伺服器設定為一律使用 Tailscale，但 Tailscale 沒有通往其位址的路由。';
 
   @override
+  String get tailscaleNotAllowed => 'Conduit 無權透過你的 tailnet 存取此伺服器。請檢查 tailnet 的存取規則。';
+
+  @override
   String get savedServersUnread => 'Conduit 無法連線，因為無法讀取已儲存的伺服器清單：請重新啟動 Conduit，或將此伺服器的「Tailscale 路由」設為「僅直連」。';
 
   @override
@@ -13757,8 +13889,17 @@ final class _CoreStringsZhHant extends CoreStrings {
   String answerErrorMaybeSent(Object name) => '$name 可能已經收到這則訊息。再次傳送前，請先複製它，再重新開啟聊天查看。';
 
   @override
+  String get voiceCallChatWaits => '請查看聊天：那裡有需要核准或回答的內容。我會等待。';
+
+  @override
   String get voiceCallNoticeTranscriptNotSaved => '部分通話內容無法儲存到聊天中。';
 
   @override
   String get voiceCallNoticeWordsWait => '您最後說的話正在聊天中等待，在您傳送之前不會送出。';
+
+  @override
+  String get hermesClarifyAlreadySettled => '此問題已在別處回答或已過期，因此你的回答未傳送。';
+
+  @override
+  String libreChatToolSignIn(Object server) => '請在網頁版 LibreChat 中登入 $server';
 }

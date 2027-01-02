@@ -1,5 +1,26 @@
 part of 'hermes_providers.dart';
 
+/// Where [config]'s set-aside chats are kept: its saved connection (none
+/// for one saved before connections had ids), its endpoint, and on the
+/// Desktop Gateway its profile. Session ids belong to one server and
+/// profile, so an endpoint edited or a profile switched looks up none of the
+/// other's chats, and finds them again when switched back.
+String hermesSetAsideScope(HermesConfig config) => jsonEncode([
+  config.connectionId ?? '',
+  HermesConfigController.connectionEndpoint(config.baseUrl) ?? config.baseUrl,
+  if (config.mode == HermesBackendMode.desktopGateway) config.desktopProfile,
+]);
+
+/// Whether set-aside [scope] belongs to saved connection [connectionId].
+bool hermesSetAsideScopeOfConnection(String scope, String connectionId) {
+  try {
+    final parts = jsonDecode(scope);
+    return parts is List && parts.isNotEmpty && parts.first == connectionId;
+  } catch (_) {
+    return false;
+  }
+}
+
 /// The conversations [service] lists (archived and hidden ones left out),
 /// as the sessions list reads them, of that client alone: for work that
 /// must ask one connection and no other, where a provider would read
@@ -57,7 +78,12 @@ final hermesArchivedSessionsProvider =
       ref.onDispose(() => replaced = true);
       final read = _beginListRead(service, archived: true);
       final sessions = await hermesArchivedSessionsListedBy(service);
-      if (!replaced) read();
+      if (!replaced) {
+        read();
+        for (final session in sessions) {
+          _noteHermesSessionTitle(service, session.id, session.title);
+        }
+      }
       return sessions;
     }, retry: doNotRetryHermesListRead);
 
@@ -68,7 +94,13 @@ final hermesHiddenSessionsProvider =
     FutureProvider.autoDispose<List<HermesSessionSummary>>((ref) async {
       final service = ref.watch(hermesApiServiceProvider);
       if (service == null) return const [];
-      return _hermesSetAsideSessions(service, HermesSetAsideKind.hidden);
+      final readAt = _hidingsConfirmed;
+      final rows = await _hermesSetAsideSessions(
+        service,
+        HermesSetAsideKind.hidden,
+      );
+      _hiddenReadAt[rows] = readAt;
+      return rows;
     });
 
 /// The changes the gateway confirmed since a list was read, by session: as it
@@ -78,11 +110,22 @@ final Expando<Map<String, HermesSessionSummary?>> _hermesConfirmedChanges =
     Expando('hermes-confirmed-session-changes');
 
 /// The rows [list] still has for [service] ([hermesStillRead]), with the
-/// changes confirmed since. [archived] says which of the two lists it is.
+/// changes confirmed since, and those asked for ([hermesRowsAsAsked]). [archived]
+/// says which of the two lists it is.
 List<HermesSessionSummary> hermesSessionRowsOf(
   HermesBackendService? service,
   AsyncValue<List<HermesSessionSummary>> list, {
   bool archived = false,
+}) => hermesRowsAsAsked(
+  service,
+  _hermesConfirmedRowsOf(service, list, archived: archived),
+  archived: archived,
+);
+
+List<HermesSessionSummary> _hermesConfirmedRowsOf(
+  HermesBackendService? service,
+  AsyncValue<List<HermesSessionSummary>> list, {
+  required bool archived,
 }) {
   final rows = hermesStillRead(service, list);
   if (rows == null) return const [];
@@ -100,9 +143,7 @@ List<HermesSessionSummary> hermesSessionRowsOf(
 /// client: only for [hermesOpenSession], never for a list. With each, which
 /// lists (archived or not) were read since: once both were, they alone say
 /// what became of it.
-final Expando<
-  Map<String, ({HermesSessionSummary? row, Set<bool> readSince})>
->
+final Expando<Map<String, ({HermesSessionSummary? row, Set<bool> readSince})>>
 _hermesLastConfirmed = Expando('hermes-last-confirmed-sessions');
 
 /// Begins a read of one of the two lists; the answer is to be called once it
@@ -116,7 +157,9 @@ void Function() _beginListRead(
     for (final known in (_hermesLastConfirmed[service] ??= {}).values)
       known.readSince,
   ];
+  final listRead = archived ? null : beginHermesSessionsRead(service);
   return () {
+    listRead?.call();
     for (final readSince in before) {
       readSince.add(archived);
     }
@@ -140,7 +183,12 @@ void _noteConfirmedChange(
   HermesSessionSummary? session,
 }) {
   final row =
-      hermesListedSession(id, service, sessions: sessions, archived: archived) ??
+      _hermesSessionIn(
+        id,
+        _hermesConfirmedRowsOf(service, sessions, archived: false),
+        _hermesConfirmedRowsOf(service, archived, archived: true),
+        archivedFirst: sessions.hasError && !archived.hasError,
+      ) ??
       session;
   final confirmed = _hermesLastConfirmed[service] ??= {};
   if (row ?? confirmed[id]?.row case final known?) {
@@ -165,15 +213,21 @@ HermesSessionSummary? hermesListedSession(
   HermesBackendService? service, {
   required AsyncValue<List<HermesSessionSummary>> sessions,
   required AsyncValue<List<HermesSessionSummary>> archived,
-}) {
-  final active = hermesSessionRowsOf(service, sessions);
-  final setAside = hermesSessionRowsOf(service, archived, archived: true);
-  return (sessions.hasError && !archived.hasError
-          ? [...setAside, ...active]
-          : [...active, ...setAside])
-      .where((session) => session.id == id)
-      .firstOrNull;
-}
+}) => _hermesSessionIn(
+  id,
+  hermesSessionRowsOf(service, sessions),
+  hermesSessionRowsOf(service, archived, archived: true),
+  archivedFirst: sessions.hasError && !archived.hasError,
+);
+
+HermesSessionSummary? _hermesSessionIn(
+  String id,
+  List<HermesSessionSummary> active,
+  List<HermesSessionSummary> setAside, {
+  required bool archivedFirst,
+}) => (archivedFirst ? [...setAside, ...active] : [...active, ...setAside])
+    .where((session) => session.id == id)
+    .firstOrNull;
 
 /// The open chat's session [id], for its own menu: as listed, or, while a
 /// list that may have it could not be read, as the gateway last confirmed a

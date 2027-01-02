@@ -5,6 +5,7 @@ import 'protocol_fixtures_channels.dart';
 import 'protocol_fixtures_chat_files.dart';
 import 'protocol_fixtures_computer.dart';
 import 'protocol_fixtures_diagrams.dart';
+import 'protocol_fixtures_drafts.dart';
 import 'protocol_fixtures_librechat.dart';
 import 'protocol_fixtures_ollama.dart';
 import 'protocol_fixtures_messages.dart';
@@ -21,13 +22,9 @@ export 'protocol_decoders.dart';
 /// DTO, and the handshake's goldens should change only with the handshake.
 const String _protocolVersion = 'wire-0123456789ab';
 
-/// The canonical sample of every DTO that crosses the wire.
-///
-/// One map, consumed by three things: the golden encode/decode test, the
-/// compiled-to-JS variant of that same test, and (later) the daemon and UI
-/// integration fakes. Adding a DTO without adding it here is what "schema
-/// drift" looks like in practice, so [protocolFixtures] is asserted to be
-/// exhaustive in the golden test.
+/// The canonical sample of every DTO that crosses the wire, for the golden test, the
+/// same test compiled to JS, and the fakes of the daemon and the UIs. The golden test
+/// asserts that none is missing: one added without a sample here is schema drift.
 final Map<String, Object> protocolFixtures = <String, Object>{
   'handshakeRequest': const HandshakeRequest(
     protocolVersion: _protocolVersion,
@@ -149,6 +146,18 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     },
     timeoutMs: 120000,
   ),
+  'uiRequestUnconfirmed': const UiRequest(
+    requestId: 'req_11',
+    kind: UiRequestKind.hermesDecision,
+    messageCode: 'hermes.approval',
+    messageArgs: <String, String>{'summary': 'Clean the build folder'},
+    detail: <String, dynamic>{
+      'choices': <String>['once'],
+      UiRequestDetail.unconfirmed: UiRequestDetail.again,
+      UiRequestDetail.given: 'once',
+    },
+    defaultChoice: 'none',
+  ),
   'uiRequestSelect': const UiRequest(
     requestId: 'req_8',
     kind: UiRequestKind.inputPrompt,
@@ -186,9 +195,8 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     sizeBytes: 148213,
   ),
 
-  // Nested inside handshakeResponse, so it is encoded there -- but its own
-  // `fromJson` had never been exercised until the missing-fixture check in
-  // protocol_golden_test.dart went looking.
+  // Nested inside handshakeResponse, so it is encoded there; this exercises
+  // its own `fromJson`, too.
   'daemonPaths': const DaemonPaths(
     userData: '/home/u/.config/Conduit',
     database: '/home/u/.config/Conduit/db',
@@ -197,9 +205,8 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     staging: '/home/u/.config/Conduit/staging',
   ),
 
-  // servers.* and auth.*. Two variants of ServerSummary on purpose:
-  // the redacted-secrets shape is the one that carries the security claim, so
-  // it is golden-checked rather than trusted.
+  // servers.* and auth.*. Two variants of ServerSummary on purpose: the one
+  // with redacted secrets carries the security claim, so it is golden-checked.
   'serverSummaryMinimal': const ServerSummary(
     id: '7c1f0b2a-5e3d-4a9c-8b7e-1d2f3a4b5c6d',
     name: 'Home',
@@ -278,7 +285,11 @@ final Map<String, Object> protocolFixtures = <String, Object>{
       isActive: true,
       hasStoredSession: true,
     ),
-    user: AccountUser(name: 'Ada Lovelace', email: 'ada@example.com'),
+    user: AccountUser(
+      name: 'Ada Lovelace',
+      email: 'ada@example.com',
+      greetingName: 'Ada',
+    ),
     isActive: true,
     hasSession: true,
     lastUsedMs: 1758412800000,
@@ -974,7 +985,12 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     conflictFills: 5,
     unsentDraft: true,
   ),
-  'noteOpen': const NoteOpen(id: 'n2', pageId: 'p2'),
+  'noteOpen': const NoteOpen(
+    id: 'n2',
+    pageId: 'p2',
+    newest: true,
+    accountId: 'account-1',
+  ),
   'notePage': const NotePageDto(id: 'p2', title: 'Beds'),
   'noteRecordingDto': const NoteRecordingDto(
     id: 'r1',
@@ -995,9 +1011,14 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     noteId: 'n2',
     path: '/tmp/conduit/recording.wav',
     pageId: 'p2',
+    accountId: 'account-1',
   ),
-  'noteRecordingRef': const NoteRecordingRef(noteId: 'n2', id: 'r1'),
-  'noteRef': const NoteRef(id: 'n1'),
+  'noteRecordingRef': const NoteRecordingRef(
+    noteId: 'n2',
+    id: 'r1',
+    accountId: 'account-1',
+  ),
+  'noteRef': const NoteRef(id: 'n1', accountId: 'account-1'),
   'notePin': const NotePin(id: 'n1', pinned: true),
   ...channelFixtures,
   'workspaceSectionAccess': const WorkspaceSectionAccess(
@@ -1044,6 +1065,11 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     hasMore: true,
   ),
   'workspaceRef': const WorkspaceRef(kind: WorkspaceKind.skills, id: 's1'),
+  'workspaceToggle': const WorkspaceToggle(
+    kind: WorkspaceKind.skills,
+    id: 's1',
+    active: false,
+  ),
   'workspaceRelation': const WorkspaceRelation(
     id: 'k1',
     name: 'Handbook',
@@ -1372,6 +1398,7 @@ final Map<String, Object> protocolFixtures = <String, Object>{
         chatKind: TerminalShellChat.saved,
       ),
     ],
+    onlyBegunHere: true,
   ),
   'terminalShellRef': const TerminalShellRef(handle: 'h1', shellId: 's-1'),
   'terminalHandleRef': const TerminalHandleRef(handle: 'h1'),
@@ -1441,6 +1468,33 @@ final Map<String, Object> protocolFixtures = <String, Object>{
       HermesSessionDto(id: 's3', chatId: 'local:hermes_s3', archived: true),
     ],
     hiddenScheduledRuns: 4,
+  ),
+  'hermesSessionsByProject': const HermesSessions(
+    sessions: <HermesSessionDto>[
+      HermesSessionDto(id: 's7', chatId: 'local:hermes_s7', unread: true),
+      HermesSessionDto(id: 's8', chatId: 'local:hermes_s8'),
+      HermesSessionDto(id: 's9', chatId: 'local:hermes_s9'),
+    ],
+    projects: <HermesProjectGroupDto>[
+      HermesProjectGroupDto(
+        id: 'p_0f3a',
+        name: 'Harbour site',
+        color: '#3b82f6',
+        unread: true,
+        sessionIds: <String>['s7'],
+      ),
+      HermesProjectGroupDto(sessionIds: <String>['s8']),
+    ],
+    canGroupByProject: true,
+  ),
+  'hermesProjectGroup': const HermesProjectGroupDto(
+    id: '/srv/orchard',
+    name: 'orchard',
+    sessionIds: <String>['s1', 's2'],
+  ),
+  'hermesSessionsGatewayTooOld': const HermesSessions(
+    canGroupByProject: true,
+    projectsTooOld: true,
   ),
   'hermesMarkedAllRead': const HermesMarkedAllRead(
     sessions: HermesSessions(
@@ -1678,10 +1732,10 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     text: '@fern how many seed trays?',
     connection: 'run1:2',
   ),
-  'hermesRoomSendResult': const HermesRoomSendResult(sent: true),
-  'hermesRoomSendRefused': const HermesRoomSendResult(
-    refused: true,
-    detail: 'room is busy',
+  'hermesRoomUnsentRef': const HermesRoomUnsentRef(
+    roomId: 'room-1',
+    key: 'message:user:ab12',
+    connection: 'run1:2',
   ),
   'hermesRoomStopped': const HermesRoomStopped(stopped: 2),
   'hermesRoomContinue': const HermesRoomContinue(
@@ -1715,6 +1769,15 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     seq: 3,
     own: true,
     text: '@fern how many seed trays?',
+  ),
+  'hermesRoomItemUnsent': const HermesRoomItemDto(
+    kind: HermesRoomItemKind.message,
+    key: 'message:user:ab12',
+    seq: 3,
+    own: true,
+    text: '@fern how many seed trays?',
+    send: HermesRoomSendState.failed,
+    detail: 'room is busy',
   ),
   'hermesRoomItemNotice': const HermesRoomItemDto(
     kind: HermesRoomItemKind.notice,
@@ -1763,8 +1826,6 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     readFailed: true,
     running: true,
     working: true,
-    sending: true,
-    unsentText: 'Are the trays in?',
     routingModes: <HermesRoomRouting>[
       HermesRoomRouting.everyone,
       HermesRoomRouting.lead,
@@ -2578,7 +2639,11 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     noteId: 'n1',
     file: NoteFile(id: 'f1', name: 'recording.webm'),
   ),
-  'noteDetach': const NoteDetach(noteId: 'n1', fileId: 'f1'),
+  'noteDetach': const NoteDetach(
+    noteId: 'n1',
+    fileId: 'f1',
+    accountId: 'account-1',
+  ),
   'noteAi': const NoteAi(
     ops: <Map<String, dynamic>>[
       <String, dynamic>{'insert': 'milk, eggs'},
@@ -2685,7 +2750,10 @@ final Map<String, Object> protocolFixtures = <String, Object>{
   ),
   'renderedPrompt': const RenderedPrompt(
     content: 'Notes for {{team}}',
-    inputs: <PromptInput>[PromptInput(name: 'team', label: 'Team')],
+    inputs: <PromptInput>[
+      PromptInput(name: 'team', label: 'Team'),
+      PromptInput(name: 'rows', label: 'Rows', type: 'number', min: 1, max: 12.5),
+    ],
   ),
   'composerOptions': const ComposerOptions(
     accountAutoSend: true,
@@ -2694,6 +2762,7 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     webSearch: true,
     tools: <ToolSummary>[ToolSummary(id: 'weather', name: 'Weather')],
     mcpTools: <ToolSummary>[ToolSummary(id: 'local_mcp:mcp-1', name: 'Docs')],
+    mcpRestsBeside: <String>['webSearch', 'imageGeneration'],
     filters: <ToolSummary>[
       ToolSummary(id: 'tidy', name: 'Tidy Up', description: 'Fix spacing'),
     ],
@@ -2722,7 +2791,10 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     images: false,
     mcpContent: true,
   ),
-  'composerSearch': const ComposerSearch(query: 'ril'),
+  'composerSearch': const ComposerSearch(
+    query: 'ril',
+    onTerminalOf: ComposerOptionsQuery(chatId: 'chat-1', modelId: 'tide'),
+  ),
   'mentionTarget': const MentionTarget(
     id: 'user-1',
     name: 'Riley Example',
@@ -2740,7 +2812,10 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     description: 'Short sentences',
   ),
   'skillList': const SkillList(
-    items: <SkillSummary>[SkillSummary(id: 'skill-1', name: 'Plain English')],
+    items: <SkillSummary>[
+      SkillSummary(id: 'skill-1', name: 'Plain English'),
+      SkillSummary(id: 'terminal:chart', name: 'Chart', onTerminal: true),
+    ],
   ),
   'contextSuggestion': const ContextSuggestion(
     kind: ContextSuggestionKind.knowledgeFile,
@@ -2793,73 +2868,18 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     label: 'Plain English',
     kind: MentionKind.skill,
   ),
-  'draftRef': const DraftRef(folderId: 'folder-1'),
-  'draftSave': const DraftSave(chatId: 'chat-7c1f0b2a', text: 'Half a thought'),
-  'draftSaveItems': const DraftSave(
-    folderId: 'folder-1',
-    items: <DraftItemDto>[
-      DraftItemDto(
-        file: DraftFileDto(
-          name: 'tides.csv',
-          size: 2048,
-          kept: '5b1c-tides.csv',
-          destination: 'openWebUi',
-          account: 'srv-1',
-          failed: true,
-          error: 'No answer',
-        ),
-      ),
-    ],
-    account: 'srv-1',
-  ),
-  'draft': const Draft(text: 'Half a thought'),
-  'draftItems': const Draft(
-    text: 'Half a thought',
-    items: <DraftItemDto>[
-      DraftItemDto(file: DraftFileDto(name: 'tides.csv', fileId: 'file-2')),
-      DraftItemDto(
-        context: ContextAttachmentDto(
-          id: 'note-1',
-          kind: ContextAttachmentKind.note,
-          name: 'Harbour',
-        ),
-      ),
-    ],
-  ),
-  'draftItemDto': const DraftItemDto(
-    file: DraftFileDto(name: 'tides.csv', kept: '5b1c-tides.csv'),
-  ),
-  'draftFileDto': const DraftFileDto(
-    name: 'tides.csv',
-    size: 2048,
-    fileId: 'file-2',
-    destination: 'openWebUi',
-  ),
-  'keptDraftFile': const KeptDraftFile(name: '5b1c-tides.csv'),
-  'draftUnstored': const Draft(stored: false),
-  'draftModel': const Draft(
-    text: 'Half a thought',
-    model: DraftModelDto(
-      id: 'hermes:agent:default',
-      name: 'Harbour',
-      state: 'offered',
-    ),
-  ),
-  'draftModelDto': const DraftModelDto(id: ''),
-  'draftSaveModel': const DraftSave(
-    text: 'Half a thought',
-    model: 'hermes:agent:default',
-  ),
-  'composerInsertText': const ComposerInsertText(
-    chatId: 'chat-7c1f0b2a',
-    text: 'Summarise the packing list',
-  ),
+  ...draftFixtures,
   ...queueFixtures,
   'syncState': const SyncState(running: true, progress: 0.4, online: false),
   'chatsChanged': const ChatsChanged(chatId: 'chat-7c1f0b2a'),
   'chatChangeRefused': const ChatChangeRefused(
-    refusal: ChatRefusalKind.moved,
+    refusal: ChatRefusalKind.changed,
     title: 'Tide tables',
+    settingsOf: 'chat-7c1f0b2a',
+  ),
+  'folderChangeRefused': const FolderChangeRefused(
+    name: 'Work',
+    change: FolderUpdate(id: 'folder-1', systemPrompt: 'Keep answers short.'),
   ),
   'openChat': const OpenChat(chatId: 'chat-7c1f0b2a'),
   'openChatNew': const OpenChat(),
@@ -2980,6 +3000,20 @@ final Map<String, Object> protocolFixtures = <String, Object>{
         details: <ChatSourceDto>[
           ChatSourceDto(label: 'Tide basics', snippet: 'Twice a day.'),
         ],
+      ),
+      MessageStatusDto(
+        description: "Failed to connect to MCP server 'ferry'",
+        action: 'tool_connection',
+        phrase: StatusPhrase.toolLeftOut,
+        tool: 'Ferry desk',
+        done: true,
+      ),
+      MessageStatusDto(
+        description: "Failed to connect to MCP server 'lamp'",
+        action: 'tool_connection',
+        phrase: StatusPhrase.sentWithoutTool,
+        tool: 'Lamp room',
+        done: true,
       ),
     ],
   ),
@@ -3205,6 +3239,7 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     imageGeneration: false,
     codeInterpreter: true,
     toolIds: <String>[],
+    earlierMessages: 'srv-1 local:7c1f 4b',
   ),
   'chatSummary': const ChatSummary(
     id: 'chat-7c1f0b2a',
@@ -3486,6 +3521,7 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     sttLanguageCode: 'de',
     voiceSilenceDuration: 1500,
     voiceBargeInEnabled: true,
+    voiceHoldToTalk: true,
     voiceAutoSendFinal: true,
     ttsEngine: 'server',
     ttsVoice: 'com.apple.voice.compact.en-US.Samantha',
@@ -3515,6 +3551,7 @@ final Map<String, Object> protocolFixtures = <String, Object>{
   ),
   'interfaceSettingsDto': const InterfaceSettingsDto(
     available: true,
+    keptOnly: true,
     autoTags: false,
     chatBubble: false,
     widescreenMode: true,
@@ -3842,6 +3879,7 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     embed: EmbedDto(kind: EmbedKind.html, source: '<p>Tides</p>'),
     reportsHeight: true,
     underServerRule: false,
+    asksToSend: true,
   ),
   'embedDocument': const EmbedDocument(
     html: "<!DOCTYPE html><iframe srcdoc='&lt;p&gt;Tides&lt;/p&gt;'></iframe>",
@@ -4334,10 +4372,12 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     notReached: <String>['user'],
   ),
   'modelListFeatured': const ModelList(
+    defaultUnread: true,
     models: <ModelSummary>[
       ModelSummary(id: 'fake-model', name: 'Kestrel 8B', pinned: true),
     ],
     selectedId: 'fake-model',
+    selectedName: 'Garage agent',
     featuredIds: <String>['fake-model'],
     moreSections: <ModelSection>[
       ModelSection(ids: <String>['fake-other']),
@@ -4346,7 +4386,7 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     defaultId: 'fake-model',
   ),
   'modelSection': const ModelSection(label: 'Agents', ids: <String>['agent-1']),
-  'refreshModels': const RefreshModels(asked: true),
+  'refreshModels': const RefreshModels(asked: true, wait: true),
   'setModelPinned': const SetModelPinned(
     id: 'fake-model',
     pinned: true,
@@ -4451,6 +4491,7 @@ final Map<String, Object> protocolFixtures = <String, Object>{
   ),
   'answerFooterActionDto': _copyAction,
   'answerPresentationDto': _answer,
+  'answerQuestionDto': _question,
   'chatMessageCompared': const ChatMessageDto(
     id: 'msg-a1',
     answer: _answer,
@@ -4737,6 +4778,12 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     chatId: 'chat-9a2e4d1b',
     messageId: 'msg-a1',
     withoutReasoningEffort: true,
+  ),
+  'turnStartedQueuedHere': const TurnStarted(
+    chatId: 'local:hermes_tides',
+    messageId: 'msg-a2',
+    model: 'hermes-agent',
+    queuedHere: true,
   ),
   'turnStartedCompared': const TurnStarted(
     chatId: 'chat-9a2e4d1b',
@@ -5042,6 +5089,11 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     chatId: 'local:hermes_s-4f2a',
     turnId: 'adm-8e2f',
   ),
+  'hermesQueuedAgain': const HermesQueuedAgain(
+    chatId: 'local:hermes_s-4f2a',
+    text: 'Then list the ferry times',
+    connection: 'conn-1',
+  ),
   'hermesQueueResult': const HermesQueueResult(
     outcome: HermesQueueOutcome.unknown,
     editId: 'b6f0e2a4-5d1c-4e8f-9a7b-3c2d1e0f9a8b',
@@ -5061,6 +5113,7 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     chatId: 'local:hermes_s-4f2a',
     kind: 'btw',
     text: 'Which day had the museum?',
+    typed: '/btw Which day had the museum?',
   ),
   'hermesSideTaskRef': const HermesSideTaskRef(
     chatId: 'local:hermes_s-4f2a',
@@ -5191,6 +5244,7 @@ final Map<String, Object> protocolFixtures = <String, Object>{
   'hermesCompact': const HermesCompact(
     chatId: 'local:hermes_s-4f2a',
     focus: 'the pier schedule',
+    typed: '/compress the pier schedule',
   ),
   'hermesCompactResult': const HermesCompactResultDto(
     outcome: HermesCompactOutcome.compacted,
@@ -5347,6 +5401,18 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     startedAtMs: 1767225600000,
     standardReason: CallStandardReason.standardChosen,
   ),
+  'callStateHeld': const CallState(
+    phase: CallPhase.listening,
+    call: 2,
+    mode: CallMode.standard,
+    chatId: 'chat-harbour',
+    transcript: 'When does the tide',
+    holdToTalk: true,
+    held: true,
+    notice: CallNotice.nothingHeard,
+    noticeCount: 1,
+  ),
+  'callEndTalking': const CallEndTalking(end: CallHoldEnd.discard),
   'callStateAnsweredByVoice': const CallState(
     phase: CallPhase.listening,
     call: 4,
@@ -5370,6 +5436,17 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     modelMissedWords: true,
     canStopWork: true,
     workRequest: 3,
+    canPause: true,
+  ),
+  'callStateWaitsInChat': const CallState(
+    phase: CallPhase.sending,
+    call: 4,
+    mode: CallMode.standard,
+    chatId: 'chat-harbour',
+    modelId: 'fake-model',
+    modelName: 'Kestrel 8B',
+    transcript: 'Move the meeting to noon',
+    waitsInChat: true,
     canPause: true,
   ),
   'callStateError': const CallState(
@@ -5407,6 +5484,12 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     listen: 2,
     continuous: true,
     modelId: 'fake-model',
+  ),
+  'callCommandListenThrough': const CallCommand(
+    id: 8,
+    kind: CallCommandKind.listenThrough,
+    listen: 4,
+    throughPauses: true,
   ),
   'callCommandAudio': const CallCommand(
     id: 5,
@@ -6124,7 +6207,14 @@ final Map<String, Object> protocolFixtures = <String, Object>{
   'composerOptionsFolderTerminalUnusable': const ComposerOptions(
     folderTerminal: FolderTerminal(name: 'Kiln box'),
   ),
+  'composerOptionsChatTerminal': const ComposerOptions(
+    chatTerminal: ChatTerminal(id: 'buildbox'),
+  ),
+  'composerOptionsChatTerminalNone': const ComposerOptions(
+    chatTerminal: ChatTerminal(),
+  ),
   'folderTerminal': const FolderTerminal(id: 'buildbox', name: 'Build box'),
+  'chatTerminal': const ChatTerminal(id: 'buildbox'),
   'automationSummaryAgent': const AutomationSummary(
     id: 'task-agent',
     name: 'Nightly tidy',
@@ -6207,4 +6297,10 @@ const _answer = AnswerPresentationDto(
   footerActions: [_copyAction],
   inlineActionIds: ['copy'],
   moreActionIds: [],
+  question: _question,
+);
+const _question = AnswerQuestionDto(
+  options: ['High', 'Low'],
+  danger: true,
+  several: true,
 );

@@ -2,6 +2,7 @@ import 'package:conduit/features/workspace/providers/workspace_capabilities_prov
 
 import 'dart:async';
 import 'dart:io' show File, Platform;
+import 'dart:math' as math;
 
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 import 'package:dio/dio.dart';
@@ -22,6 +23,7 @@ import 'package:conduit_core/database/daos/outbox_https_only.dart'
 import 'package:conduit_core/services/connectivity_service.dart';
 import 'package:conduit_core/database/app_database.dart';
 
+import 'package:conduit_core/auth/sign_in_failure.dart' show isOpenWebUiError;
 import 'package:conduit_core/database/database_provider.dart';
 import 'package:conduit_core/database/mappers/note_mapper.dart';
 
@@ -40,6 +42,7 @@ import 'package:conduit_core/features/notes/services/note_attachments_controller
 import 'package:conduit_core/features/chat/server_speech/own_speech.dart'
     show SpeechAccountChangedException;
 import 'package:conduit_core/features/notes/services/note_dictation.dart';
+import 'package:conduit_core/features/notes/services/note_conflict_copy.dart';
 import 'package:conduit_core/features/notes/services/note_editor_persistence.dart';
 import 'package:conduit/features/notes/utils/note_editor_address.dart';
 import 'package:conduit/features/notes/utils/note_file_download.dart'
@@ -89,10 +92,17 @@ import '../providers/notes_providers.dart';
 import '../services/note_audio_upload_service.dart';
 import '../widgets/audio_player_dialog.dart';
 import '../widgets/audio_recording_overlay.dart';
+import '../widgets/note_access_notice.dart';
 import '../widgets/note_bottom_toolbar.dart';
 import '../widgets/note_editor_theme.dart';
 import '../widgets/note_file_attachment.dart';
 import '../widgets/note_floating_actions.dart';
+
+part 'note_editor_ai.dart';
+part 'note_editor_copy.dart';
+part 'note_editor_opening.dart';
+part 'note_editor_page_formatting.dart';
+part 'note_editor_stored_words.dart';
 
 /// Page for editing a note with OpenWebUI-style layout.
 class NoteEditorPage extends ConsumerStatefulWidget {
@@ -137,7 +147,10 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
   bool _isLoading = true;
   bool get _isSaving => _persistence.isSaving || _removingFile;
   bool _isGeneratingTitle = false;
-  bool _isEnhancing = false;
+
+  /// The enhancement under way: another one, or none, once it was stopped.
+  Object? _enhancement;
+  bool get _isEnhancing => _enhancement != null;
   bool _isRecording = false;
   Note? _note;
 
@@ -169,8 +182,26 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
 
   bool get _unsent => _persistence.dirty || _draftStored;
 
+  var _copy = NoteConflictCopy();
+
+  /// Runs while somebody writes here, or did a moment ago ([kNoteRest]).
+  Timer? _rest;
+
+  /// Whether [_rest] runs for the work on the text alone, and ends with it.
+  bool _restsForWork = false;
+
+  /// The note has another text, which shows once the writing rests.
+  bool _awaitsRest = false;
+
   /// The server refused to show the note (403), which is not a missing note.
   bool _loadForbidden = false;
+
+  /// The note shown when the server refused it: only for the words written in it,
+  /// until these are kept or given up.
+  String? _unreadableId;
+
+  /// Its server is being asked for the note shown as it is stored here.
+  bool _readingBehind = false;
 
   /// The note isn't on the device, and its server was not reached for it.
   bool _loadNotReached = false;
@@ -219,10 +250,22 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
   /// several; every other note has only its main page.
   String _pageId = kNoteMainPageId;
 
-  /// Height of the bars at the foot of the page with the iOS 26 toolbar.
-  /// While the body is edited that is the formatting bar, and the text is
-  /// laid out above it, so it never hides the caret.
+  /// Height of what is docked at the foot of the page. With the iOS 26 toolbar the text
+  /// is laid out above the formatting bar while it is edited, so that never hides the
+  /// caret.
   double _bottomBarsHeight = 0;
+
+  /// Whether a notice lies over the page's lower edge, where it moves no line from under
+  /// the finger. Decided as the page is first shown, whatever a notice says later: above
+  /// the text is only one that was there then and asked nothing.
+  bool? _noticeLow;
+
+  /// How high that notice was at most. The text's end keeps the room for it once it is
+  /// gone, or a page at its end would move.
+  double _noticeHeight = 0;
+
+  /// Whether the last try to keep or to discard its words failed.
+  bool _draftFailed = false;
 
   /// On iOS 26 a native bottom toolbar holds the voice, AI and note actions
   /// that elsewhere sit in floating buttons and the top bar's ⋯ menu.
@@ -291,11 +334,9 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
       resolvedTitle: _resolvedTitle,
       onNoteUpdated: (note) {
         if (!mounted) return;
-        setState(() {
-          _takeStoredNote(note);
-          _showFileLinksOf(note);
-        });
+        setState(() => _takeStoredWords(note));
       },
+      hasOwnWords: () => _hasOwnWords,
       onChanged: () {
         if (mounted) setState(() {});
       },
@@ -330,6 +371,8 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
             setState(() {
               _standing = null;
               _note = note;
+              _endRest();
+              _copy = NoteConflictCopy();
               _pageId = kNoteMainPageId;
               _linkBase = _pageMarkdown(note);
               _persistence.recovered(
@@ -341,10 +384,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
             });
             _address.moveTo(note.id);
           },
-      onFailure: () => _showError(
-        AppLocalizations.of(context)!.errorMessage,
-        whileMeant: () => _isOpenHere,
-      ),
+      onFailure: () => _showDraftFailed(whileMeant: () => _isOpenHere),
       onLeft: _showCopyLeft,
       onGone: () => AdaptiveSnackBar.show(
         context,
@@ -403,8 +443,9 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
   }
 
   /// Out of sight, the note is left: dictation, which writes into the text in
-  /// view, ends, and what was written is saved and sent.
+  /// view, ends, as an enhancement does, and what was written is saved and sent.
   Future<void> _leaveView() async {
+    _stopEnhancing();
     if (_isRecording || _dictationStarting) {
       // A start still under way is called off too.
       _dictation.invalidateStart();
@@ -438,6 +479,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
   void dispose() {
     _address.dispose();
     _persistence.cancel();
+    _rest?.cancel();
     unawaited(sendRestingNotes(_container));
     _voiceSub?.cancel();
     _recovery.dispose();
@@ -489,6 +531,8 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
   bool _settlePage(Note note) {
     if (noteEditorHasPage(note, _pageId)) return false;
     _pageId = kNoteMainPageId;
+    _noticeLow = null;
+    _draftFailed = false;
     _persistence.pageMissing = false;
     return true;
   }
@@ -551,6 +595,8 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
         _titleController.text = copy.title;
       }
       _note = copy;
+      _endRest();
+      _copy = NoteConflictCopy();
       _pageId = kNoteMainPageId;
       _linkBase = stored;
       if (!same) {
@@ -667,6 +713,8 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
       // With none stored, the note is still gone.
       if (stored != null) _setNote(stored);
       _pageId = pageId;
+      _noticeLow = null;
+      _draftFailed = false;
       _settlePage(note);
       // What to do with refused words is offered on the pages that hold them.
       _persistence.writeRefused = _draftStored;
@@ -682,6 +730,8 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
     });
     // Taking the stored title is no edit to save.
     _persistence.cancel();
+    _endRest();
+    await _nameCopy(note.id);
   }
 
   /// The note as stored now, or null without a database (or a stored copy).
@@ -746,7 +796,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
           duration: const Duration(seconds: 2),
         );
       case NoteAudioNotice.error:
-        _showError(l10n.errorMessage);
+        _showError(l10n.recordingDiscardFailed);
     }
   }
 
@@ -763,6 +813,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
       }
     });
     unawaited(_followStanding());
+    unawaited(_followStored());
   }
 
   /// Whether the note shown is closed to edits, though it may be edited by now.
@@ -790,6 +841,8 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
       return;
     }
     if (!_persistence.dirty) {
+      // The answer on its way brings the right, too.
+      if (_readingBehind) return;
       _persistence.writeRefused = false;
       return _loadNote();
     }
@@ -804,136 +857,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
     if (!_persistence.writeRefused) await _saveNote();
   }
 
-  Future<void> _loadNote() async {
-    setState(() {
-      _isLoading = true;
-      _loadNotReached = false;
-      _loadFailed = false;
-    });
-
-    try {
-      // The kept answer may be from before a change made elsewhere. A note the
-      // server doesn't know yet has none but that.
-      if (!widget.noteId.startsWith('local:')) {
-        ref.invalidate(noteByIdProvider(widget.noteId));
-      }
-      final note = await _readNoteById(widget.noteId);
-
-      if (mounted) {
-        // The provider may have rebuilt for another account while loading; its
-        // note is not this page's to show.
-        if (!_isOpenSessionCurrent) {
-          setState(() {
-            _isLoading = false;
-            _sessionChanged = true;
-          });
-          return;
-        }
-        if (note == null) {
-          return _showNoNote(reached: ref.read(isOnlineProvider));
-        }
-        _showNote(note);
-      }
-    } catch (e) {
-      if (mounted) {
-        // A refusal is not a deleted note: say so, and show nothing else.
-        if (e is DioException && e.response?.statusCode == 403) {
-          setState(() {
-            _isLoading = false;
-            _loadForbidden = true;
-          });
-          return;
-        }
-        if (noteServerNotReached(e)) return _showNoNote(reached: false);
-        final gone =
-            e is DioException && e.response?.statusCode == 404 ||
-            await noteDeletedHere(ref.read(appDatabaseProvider), widget.noteId);
-        if (!mounted) return;
-        setState(() {
-          _isLoading = false;
-          _loadFailed = !gone;
-        });
-      }
-    }
-  }
-
-  void _showNote(Note note) {
-    setState(() {
-      _note = note;
-      _titleController.text = note.title;
-      _settlePage(note);
-      _installContentDocument(noteDocumentFromMarkdown(_pageMarkdown(note)));
-      _persistence.tookStored(
-        _contentMarkdown,
-        title: note.title,
-        stored: _pageMarkdown(note),
-      );
-      _linkBase = _pageMarkdown(note);
-      _updateWordCount();
-      _isLoading = false;
-      _persistence.dirty = false;
-    });
-    unawaited(_attachments.loadPending());
-    _standingSub?.close();
-    _standingSub = ref.listenManual(
-      storedNoteStandingProvider(note.id),
-      (_, next) => _onStanding(next.value),
-      fireImmediately: true,
-    );
-  }
-
-  /// There is no note to show. With its server not [reached] it may be there
-  /// all the same, unless it was deleted here.
-  Future<void> _showNoNote({required bool reached}) async {
-    final gone =
-        reached ||
-        await noteDeletedHere(ref.read(appDatabaseProvider), widget.noteId);
-    if (!mounted) return;
-    setState(() {
-      _isLoading = false;
-      _loadNotReached = !gone;
-    });
-  }
-
-  Future<Note?> _readNoteById(String noteId) {
-    final provider = noteByIdProvider(noteId);
-    // An invalidated provider keeps its previous value or error while it
-    // recomputes (e.g. right after this note was saved), so only a state that
-    // is no longer loading is the result for this opening.
-    final current = ref.read(provider);
-    if (!current.isLoading) {
-      if (current.hasValue) {
-        return Future<Note?>.value(current.value);
-      }
-      if (current.hasError) {
-        return Future<Note?>.error(
-          current.error ?? StateError('Failed to load note'),
-        );
-      }
-    }
-
-    final completer = Completer<Note?>();
-    ProviderSubscription<AsyncValue<Note?>>? subscription;
-
-    void completeFromState(AsyncValue<Note?> state) {
-      if (completer.isCompleted || state.isLoading) return;
-      if (state.hasValue) {
-        completer.complete(state.value);
-      } else if (state.hasError) {
-        completer.completeError(
-          state.error ?? StateError('Failed to load note'),
-        );
-      }
-    }
-
-    subscription = ref.listenManual<AsyncValue<Note?>>(
-      provider,
-      (_, next) => completeFromState(next),
-      fireImmediately: true,
-    );
-
-    return completer.future.whenComplete(() => subscription?.close());
-  }
+  void _rebuild(VoidCallback change) => setState(change);
 
   void _onContentChanged() {
     if (!mounted || _isLoading || _note == null || _readOnly) return;
@@ -945,6 +869,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
     if (!_persistence.dirty) {
       setState(() => _persistence.dirty = true);
     }
+    _wroteNow();
     _debounceSave();
     _updateWordCount();
   }
@@ -1010,6 +935,8 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
     final note = _note;
     if (note == null || !mounted) return;
     final write = _writeSnapshot();
+    NoteCopyFill? copy;
+    var wroteText = false;
     try {
       final result = await _persistence.save(
         write: write,
@@ -1024,6 +951,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
         readDraft: _draftSnapshot,
         persist: (edit) {
           if (mounted) setState(() {});
+          wroteText = edit.namesText;
           return persistNoteUpdate(
             ref,
             noteId: widget.noteId,
@@ -1035,6 +963,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
             dataFrom: edit.merge,
             pageId: edit.pageId,
             seen: edit.seen,
+            onCopy: (filled) => copy = filled,
             authEpoch: _openAuthEpoch,
             accountId: _openUserId,
             isStillOpen: () => mounted,
@@ -1043,6 +972,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
         accept: (stored) {
           _takeStoredNote(stored);
           _showFileLinksOf(stored);
+          if (copy case final copy?) _savedBeside(copy, wroteText: wroteText);
         },
         readStored: _readStoredNote,
         missing: (stored) {
@@ -1060,6 +990,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
       if (result == NoteSaveResult.failed) {
         await _recovery.followGone(_recoverySession);
       }
+      await _followStored();
     } catch (error, stackTrace) {
       _logFailure('note-save-failed', error, stackTrace);
       if (mounted) {
@@ -1083,6 +1014,20 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
       type: AdaptiveSnackBarType.error,
       whileMeant: whileMeant,
     );
+  }
+
+  /// The words could not be kept, or not be discarded. The notice that offers both says
+  /// so itself: a message would lie over its buttons.
+  void _showDraftFailed({bool Function()? whileMeant}) {
+    if (!mounted) return;
+    if (_offersDraft) {
+      setState(() => _draftFailed = true);
+    } else {
+      _showError(
+        AppLocalizations.of(context)!.composerDraftSaveFailed,
+        whileMeant: whileMeant,
+      );
+    }
   }
 
   Future<void> _deleteNote() async {
@@ -1166,91 +1111,6 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
     ConduitHaptics.selectionClick();
   }
 
-  // AI title generation
-  Future<void> _generateTitle() async {
-    if (_note == null || _isGeneratingTitle || _readOnly) return;
-    final l10n = AppLocalizations.of(context)!;
-
-    setState(() => _isGeneratingTitle = true);
-    ConduitHaptics.lightImpact();
-    try {
-      final result = await generateNoteTitle(_container, _contentMarkdown);
-      if (!mounted) return;
-      switch (result.outcome) {
-        case NoteAiOutcome.done:
-          _titleController.text = result.text!;
-          ConduitHaptics.mediumImpact();
-        case NoteAiOutcome.noContent:
-          _showError(l10n.noContentToGenerateTitle);
-        case NoteAiOutcome.noModel:
-          _showError(l10n.noModelSelected);
-        case NoteAiOutcome.failed:
-          _showError(l10n.failedToGenerateTitle);
-        case NoteAiOutcome.unavailable:
-        case NoteAiOutcome.empty:
-          break;
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _isGeneratingTitle = false);
-      }
-    }
-  }
-
-  // AI content enhancement
-  Future<void> _enhanceContent() async {
-    if (_note == null || _isEnhancing || _readOnly) return;
-    final l10n = AppLocalizations.of(context)!;
-
-    setState(() => _isEnhancing = true);
-    ConduitHaptics.lightImpact();
-    try {
-      final enhancedPage = _pageId;
-      final result = await enhanceNote(_container, _contentMarkdown);
-      // The result belongs to the page it was made from.
-      if (!mounted || _pageId != enhancedPage || _persistence.pageMissing) {
-        return;
-      }
-      switch (result.outcome) {
-        case NoteAiOutcome.done:
-          // On Open WebUI 0.12.5 files are attached by links in the text; one
-          // the model left out is put back, as enhancing detaches nothing.
-          final before = noteFileLinksInMarkdown(_contentMarkdown);
-          final enhanced = appendNoteFileLinks(result.text!, [
-            for (final link in before) link.toAttachment(),
-          ]);
-          setState(() {
-            _installContentDocument(noteDocumentFromMarkdown(enhanced));
-          });
-          // _installContentDocument deliberately leaves _persistence.savedMarkdown
-          // untouched, so the enhanced content now differs from the saved
-          // baseline; re-run change detection to flag the enhancement for
-          // auto-save.
-          _onContentChanged();
-          ConduitHaptics.mediumImpact();
-          AdaptiveSnackBar.show(
-            context,
-            message: l10n.noteEnhanced,
-            type: AdaptiveSnackBarType.success,
-            duration: const Duration(seconds: 2),
-          );
-        case NoteAiOutcome.noContent:
-          _showError(l10n.noContentToEnhance);
-        case NoteAiOutcome.noModel:
-          _showError(l10n.noModelSelected);
-        case NoteAiOutcome.failed:
-          _showError(l10n.failedToEnhanceNote);
-        case NoteAiOutcome.unavailable:
-        case NoteAiOutcome.empty:
-          break;
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _isEnhancing = false);
-      }
-    }
-  }
-
   // Voice dictation
   Future<void> _toggleDictation() async {
     if (_isRecording) {
@@ -1261,7 +1121,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
   }
 
   Future<void> _startDictation() async {
-    if (_readOnly || _dictationStarting) return;
+    if (_readOnly || _isEnhancing || _dictationStarting) return;
     if (!_isOpenSessionCurrent) {
       _showError(AppLocalizations.of(context)!.noteSessionChangedNotice);
       return;
@@ -1273,7 +1133,9 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
         ref.read(accountVoiceInputServiceProvider),
         page: _pageId,
         editablePage: () =>
-            mounted && !_readOnly && _isOpenSessionCurrent ? _pageId : null,
+            mounted && !_readOnly && !_isEnhancing && _isOpenSessionCurrent
+            ? _pageId
+            : null,
       );
       if (!mounted) return;
       if (result.stream == null && !_isOpenSessionCurrent) {
@@ -1326,11 +1188,13 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
           if (!mounted || !_dictation.finished(stream)) return;
           _dictationRun = null;
           setState(() => _isRecording = false);
+          _workEnded();
         },
         onError: (Object error) {
           if (!mounted || !_dictation.finished(stream)) return;
           _dictationRun = null;
           setState(() => _isRecording = false);
+          _workEnded();
           if (error is SpeechAccountChangedException) {
             _showError(AppLocalizations.of(context)!.noteSessionChangedNotice);
             return;
@@ -1357,6 +1221,8 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
           otherwise: AppLocalizations.of(context)!.failedToStartDictation,
         ),
       );
+    } finally {
+      if (!_isRecording) _workEnded();
     }
   }
 
@@ -1403,6 +1269,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
     if (mounted) {
       setState(() => _isRecording = false);
       ConduitHaptics.selectionClick();
+      _workEnded();
     }
   }
 
@@ -1473,6 +1340,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
 
     ThemedSheets.showSurface<void>(
       context: context,
+      routeSettings: const ClosesForChat(),
       padding: const EdgeInsets.symmetric(vertical: Spacing.md),
       builder: (context) => Column(
         mainAxisSize: MainAxisSize.min,
@@ -1639,6 +1507,9 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
         backgroundColor: context.conduitTheme.surfaceBackground,
         extendBodyBehindAppBar: true,
         appBar: _buildAdaptiveNoteEditorAppBar(context),
+        // The formatting bar's colour goes up to the edge.
+        safeAreaLeft: false,
+        safeAreaRight: false,
         body: Stack(
           children: [
             Positioned(
@@ -1648,7 +1519,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
               bottom: _usesNativeToolbar && _editingContent
                   ? _bottomBarsHeight
                   : 0,
-              child: _buildMainContent(context),
+              child: _besideNotch(_buildMainContent(context)),
             ),
             Positioned(
               left: 0,
@@ -1667,36 +1538,41 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
                     conduitAdaptiveToolbarHeightOf(context),
                 left: 0,
                 right: 0,
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: Spacing.xs),
-                  child: Center(child: _buildFloatingMetadataBar(context)),
+                child: _besideNotch(
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: Spacing.xs),
+                    child: Center(child: _buildFloatingMetadataBar(context)),
+                  ),
                 ),
               ),
             if (_usesNativeToolbar && !_isLoading && _note != null)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: _buildNativeBottomBars(context),
-              ),
+              _docked(_buildNativeBottomBars(context)),
             if (!_usesNativeToolbar &&
                 !_isLoading &&
                 _note != null &&
-                !_readOnly &&
+                (!_readOnly || _isEnhancing) &&
                 !_contentFocusNode.hasFocus)
-              Positioned(
-                left: Spacing.md,
-                right: Spacing.md,
-                bottom: Spacing.md + MediaQuery.of(context).padding.bottom,
-                child: NoteFloatingActions(
-                  isRecording: _isRecording,
-                  isUploadingAudio: _attachments.isUploading,
-                  isEnhancing: _isEnhancing,
-                  onVoicePressed: _isRecording
-                      ? _toggleDictation
-                      : _showRecordingOptions,
-                  onEnhance: _enhanceContent,
-                  onGenerateTitle: _generateTitle,
+              _docked(
+                _besideNotch(
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      Spacing.md,
+                      0,
+                      Spacing.md,
+                      Spacing.md + MediaQuery.paddingOf(context).bottom,
+                    ),
+                    child: NoteFloatingActions(
+                      isRecording: _isRecording,
+                      isUploadingAudio: _attachments.isUploading,
+                      isEnhancing: _isEnhancing,
+                      onVoicePressed: _isRecording
+                          ? _toggleDictation
+                          : _showRecordingOptions,
+                      onEnhance: _enhanceContent,
+                      onStopEnhancing: _stopEnhancing,
+                      onGenerateTitle: _generateTitle,
+                    ),
+                  ),
                 ),
               ),
             // Formatting toolbar — shown above the keyboard while the content
@@ -1710,17 +1586,32 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
                 _note != null &&
                 !_readOnly &&
                 _contentFocusNode.hasFocus)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: _buildFormattingToolbar(context),
-              ),
+              _docked(_buildFormattingToolbar(context)),
+            ?_noticeBelow(context),
           ],
         ),
       ),
     );
   }
+
+  /// [content] clear of a side safe area.
+  Widget _besideNotch(Widget content) =>
+      SafeArea(top: false, bottom: false, child: content);
+
+  /// [bars] at the foot of the page, measured.
+  Widget _docked(Widget bars) => Positioned(
+    left: 0,
+    right: 0,
+    bottom: 0,
+    child: MeasureSize(
+      onChange: (size) {
+        if (mounted && size.height != _bottomBarsHeight) {
+          setState(() => _bottomBarsHeight = size.height);
+        }
+      },
+      child: bars,
+    ),
+  );
 
   /// The iOS 26 toolbar at the foot of the page. While the keyboard is up it
   /// gives way: to the formatting bar when the body is edited, to nothing
@@ -1746,33 +1637,27 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
               canShare: canShareNote(ref, note),
               hasPages: note.isMultiPage,
               onStopDictation: _toggleDictation,
+              onStopEnhancing: _stopEnhancing,
               onShare: () => _handleEditorToolbarMenuSelection('share'),
               onPages: () => _handleEditorToolbarMenuSelection('pages'),
               onAction: _handleNoteToolbarAction,
             ),
           );
-    return MeasureSize(
-      onChange: (size) {
-        if (mounted && size.height != _bottomBarsHeight) {
-          setState(() => _bottomBarsHeight = size.height);
-        }
-      },
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Offstage(
-            offstage: _editingWithKeyboard,
-            child: SafeArea(
-              top: false,
-              // Off the edge on a phone without a home indicator.
-              minimum: const EdgeInsets.only(bottom: Spacing.sm),
-              child: toolbar,
-            ),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Offstage(
+          offstage: _editingWithKeyboard,
+          child: SafeArea(
+            top: false,
+            // Off the edge on a phone without a home indicator.
+            minimum: const EdgeInsets.only(bottom: Spacing.sm),
+            child: toolbar,
           ),
-          if (_editingContent) _buildFormattingToolbar(context),
-        ],
-      ),
+        ),
+        if (_editingContent) _buildFormattingToolbar(context),
+      ],
     );
   }
 
@@ -1795,43 +1680,14 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
     }
   }
 
-  Widget _buildFormattingToolbar(BuildContext context) {
-    final theme = context.conduitTheme;
-    final controller = _contentController;
-    if (controller == null) return const SizedBox.shrink();
-    return Material(
-      color: theme.surfaceContainer,
-      child: SafeArea(
-        top: false,
-        child: Container(
-          decoration: BoxDecoration(
-            border: Border(
-              top: BorderSide(color: theme.cardBorder, width: BorderWidth.thin),
-            ),
-          ),
-          child: FleatherTheme(
-            data: _fleatherTheme ??= _buildFleatherTheme(context),
-            // Markdown is the canonical stored format, so hide every control
-            // whose result markdown can't represent — otherwise the user
-            // applies formatting that silently vanishes on save/reopen.
-            // Dropped: underline, text/background colour, alignment,
-            // indentation, and text direction. Kept: bold, italic,
-            // strikethrough, inline code, headings, lists (incl. checkboxes),
-            // code blocks, quotes, links, and horizontal rules.
-            child: FleatherToolbar.basic(
-              controller: controller,
-              hideUnderLineButton: true,
-              hideBackgroundColor: true,
-              hideForegroundColor: true,
-              hideAlignment: true,
-              hideIndentation: true,
-              hideDirection: true,
-            ),
-          ),
+  Widget _buildFormattingToolbar(BuildContext context) =>
+      switch (_contentController) {
+        final controller? => _FormattingToolbar(
+          controller: controller,
+          theme: _fleatherTheme ??= _buildFleatherTheme(context),
         ),
-      ),
-    );
-  }
+        null => const SizedBox.shrink(),
+      };
 
   AdaptiveAppBar _buildAdaptiveNoteEditorAppBar(BuildContext context) {
     final tintColor = context.conduitTheme.textPrimary;
@@ -2057,10 +1913,14 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
                             ),
                           ),
                           const SizedBox(width: Spacing.sm),
-                          Text(
-                            l10n.generatingTitle,
-                            style: titleTextStyle.copyWith(
-                              color: conduitTheme.textSecondary,
+                          Flexible(
+                            child: Text(
+                              l10n.generatingTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: titleTextStyle.copyWith(
+                                color: conduitTheme.textSecondary,
+                              ),
                             ),
                           ),
                         ],
@@ -2078,6 +1938,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
                                 readOnly: _readOnly,
                                 style: titleTextStyle,
                                 placeholder: l10n.untitled,
+                                wrapsHint: false,
                                 textAlign: TextAlign.center,
                                 textCapitalization:
                                     TextCapitalization.sentences,
@@ -2351,6 +2212,46 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
     return _buildEditor(context);
   }
 
+  /// The notice, where it has its place: over the page's lower edge or above the text.
+  String? _noticeAt(BuildContext context, {required bool low}) {
+    if (_isLoading || _note == null) return null;
+    final notice = _accessNotice(AppLocalizations.of(context)!);
+    if (notice == null) _noticeLow = true;
+    if (!_offersDraft) _draftFailed = false;
+    return (_noticeLow ??= _offersDraft) == low ? notice : null;
+  }
+
+  /// How far a notice over the lower edge is above it: clear of what is docked there.
+  double _noticeInset(BuildContext context) =>
+      Spacing.sm +
+      math.max(
+        MediaQuery.paddingOf(context).bottom,
+        _usesNativeToolbar || !_readOnly || _isEnhancing
+            ? _bottomBarsHeight
+            : 0,
+      );
+
+  double _noticeRoom(BuildContext context) => _noticeHeight == 0
+      ? 0
+      : _noticeHeight + _noticeInset(context) + Spacing.md;
+
+  Widget? _noticeBelow(BuildContext context) {
+    final notice = _noticeAt(context, low: true);
+    if (notice == null) return null;
+    return NoteLowNotice(
+      below:
+          MediaQuery.paddingOf(context).top +
+          conduitAdaptiveToolbarHeightOf(context),
+      above: _noticeInset(context),
+      onHeight: (height) {
+        if (mounted && height > _noticeHeight) {
+          setState(() => _noticeHeight = height);
+        }
+      },
+      child: _buildAccessNotice(notice),
+    );
+  }
+
   Widget _buildEditor(BuildContext context) {
     final topPadding = MediaQuery.of(context).padding.top;
     // Adaptive app bar height + metadata bar (~40).
@@ -2393,14 +2294,17 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
                 appBarHeight +
                 Spacing.sm, // Space for floating app bar
             Spacing.inputPadding,
-            120, // Extra padding for floating buttons
+            // For the floating buttons, or a notice in their place.
+            math.max(120, _noticeRoom(context)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (_accessNotice(AppLocalizations.of(context)!)
-                  case final notice?)
-                _buildAccessNotice(context, notice),
+              if (_noticeAt(context, low: false) case final notice?)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: Spacing.md),
+                  child: _buildAccessNotice(notice),
+                ),
               // File attachments section (including durable pending audio).
               if (files.isNotEmpty || _attachments.pending.isNotEmpty) ...[
                 _buildAttachmentsSection(context, files),
@@ -2477,6 +2381,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
               file: file,
               onTap: () => _openNoteFile(file),
               onDelete: () => _removeFile(file),
+              showDelete: !_readOnly && !_isEnhancing,
             ),
           ),
         ),
@@ -2607,7 +2512,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
         stackTrace: stackTrace,
         data: {'id': item.id, ...errorKind(error)},
       );
-      if (mounted) _showError(l10n.errorMessage);
+      if (mounted) _showError(l10n.recordingExportFailed);
     }
   }
 
@@ -2671,8 +2576,10 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
             _linkBase = text;
             _persistence.dirty = false;
             _persistence.cancel();
+            _endRest();
             _updateWordCount();
           });
+          if (stored != null) unawaited(_nameCopy(stored.id));
           if (pageRemoved && mounted) {
             AdaptiveSnackBar.show(
               context,
@@ -2685,7 +2592,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
       if (refreshed == NoteRefreshResult.exhausted && mounted) {
         AdaptiveSnackBar.show(
           context,
-          message: AppLocalizations.of(context)!.errorMessage,
+          message: AppLocalizations.of(context)!.noteRefreshFailed,
           type: AdaptiveSnackBarType.warning,
         );
       }
@@ -2709,7 +2616,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
       child: FleatherEditor(
         controller: controller,
         focusNode: _contentFocusNode,
-        readOnly: _readOnly,
+        readOnly: _readOnly || _isEnhancing,
         embedBuilder: _buildEmbed,
         contextMenuBuilder: (context, state) =>
             AdaptiveDocumentSelectionMenu.richText(
@@ -2720,7 +2627,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
             ),
         // Set while editing too, Fleather would take a long press on a link
         // from the text's own selection.
-        onLaunchUrl: _readOnly ? _openLink : null,
+        onLaunchUrl: _readOnly || _isEnhancing ? _openLink : null,
         // Lives inside the page's SingleChildScrollView; the editor must not
         // scroll independently so the whole note grows with the content. Give
         // Fleather the parent controller so context-menu actions can reveal the
@@ -2780,7 +2687,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
         file: attachment,
         onTap: () => _openNoteFile(attachment),
         onDelete: _readOnly ? null : () => _removeFileCard(file),
-        showDelete: !_readOnly,
+        showDelete: !_readOnly && !_isEnhancing,
       ),
     );
   }
@@ -2870,7 +2777,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
         shareOrigin: shareOrigin,
       );
     } catch (_) {
-      if (mounted) _showError(l10n.errorMessage);
+      if (mounted) _showError(l10n.nativeChatPageFileNotOpened);
     }
   }
 
@@ -2961,12 +2868,14 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
 
       if (mounted) {
         if (updatedNote != null) {
-          final onPage = shownInText && _pageId == pageId;
+          // The stored text is without it already, and shows if none is kept here.
+          final onPage = shownInText && _pageId == pageId && _hasOwnWords;
           setState(() {
-            _setNote(updatedNote);
             _removingFile = false;
+            if (!onPage) return _takeStoredWords(updatedNote);
+            _setNote(updatedNote);
             final controller = _contentController;
-            if (onPage && controller != null) {
+            if (controller != null) {
               // Dictation rewrites its text by place, which this moves.
               _dropDictation();
               removeNoteFileCardsInEditor(controller, fileId);
@@ -3007,6 +2916,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
       }
     } finally {
       _removingFile = false;
+      _workEnded();
     }
   }
 
@@ -3019,13 +2929,17 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
       return l10n.noteAccessRevokedNotice;
     }
     if (_persistence.pageMissing) return l10n.notePageMissingNotice;
+    if (_tellsCopy) {
+      return _copy.shown ? l10n.noteCopyKept : l10n.noteShownInCopy;
+    }
     return switch (noteWriteAccess(note, accountId: _openUserId)) {
       NoteWriteAccess.allowed => null,
       NoteWriteAccess.denied => switch (_sharedOwnerName(note)) {
         final String owner => l10n.libraryNoteSharedBy(owner),
         null => l10n.noteReadOnlyNotice,
       },
-      NoteWriteAccess.unknown => l10n.noteAccessUnverifiedNotice,
+      NoteWriteAccess.unknown =>
+        _readingBehind ? null : l10n.noteAccessUnverifiedNotice,
     };
   }
 
@@ -3072,7 +2986,10 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
     if (_savingAsOwnNote) return;
     // The draft being saved must stay as it is until the new note holds it:
     // Discard and other pages wait.
-    setState(() => _savingAsOwnNote = true);
+    setState(() {
+      _savingAsOwnNote = true;
+      _draftFailed = false;
+    });
     try {
       await _saveDraftAsOwnNoteOnce();
     } finally {
@@ -3099,7 +3016,10 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
     final id = _note?.id;
     final db = _openDb;
     if (id == null || db == null || !_isOpenSessionCurrent) return;
-    setState(() => _savingAsOwnNote = true);
+    setState(() {
+      _savingAsOwnNote = true;
+      _draftFailed = false;
+    });
     var gone = false;
     try {
       gone = await discardUnsentNoteDraft(
@@ -3115,7 +3035,7 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
     if (!mounted) return;
     setState(() => _savingAsOwnNote = false);
     if (!gone) {
-      _showError(AppLocalizations.of(context)!.errorMessage);
+      _showDraftFailed();
       return _followStanding();
     }
     // What was typed since goes along with them.
@@ -3136,7 +3056,15 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
       unawaited(_discardStoredDraft());
       return;
     }
+    if (_unreadableId != null && _unreadableId == _note?.id) {
+      return setState(() {
+        _draftFailed = false;
+        _persistence.discard(_recovery.forgetPendingRetry);
+        _closeRefused();
+      });
+    }
     setState(() {
+      _draftFailed = false;
       _persistence.discard(_recovery.forgetPendingRetry);
       _titleController.text = _note?.title ?? '';
       if (_note != null) _settlePage(_note!);
@@ -3153,77 +3081,32 @@ class _NoteEditorPageState extends ConsumerState<NoteEditorPage>
     });
   }
 
-  Widget _buildAccessNotice(BuildContext context, String notice) {
-    final theme = context.conduitTheme;
+  Widget _buildAccessNotice(String notice) {
     final l10n = AppLocalizations.of(context)!;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: Spacing.md),
-      child: DecoratedBox(
-        key: const ValueKey<String>('note-access-notice'),
-        decoration: BoxDecoration(
-          color: theme.surfaceContainer,
-          borderRadius: BorderRadius.circular(AppBorderRadius.small),
-          border: Border.all(color: theme.cardBorder, width: BorderWidth.thin),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(Spacing.sm),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    switch ((Platform.isIOS, _isGone)) {
-                      (true, true) => CupertinoIcons.info,
-                      (true, false) => CupertinoIcons.lock,
-                      (false, true) => Icons.info_outline,
-                      (false, false) => Icons.lock_outline,
-                    },
-                    size: IconSize.small,
-                    color: theme.iconSecondary,
-                  ),
-                  const SizedBox(width: Spacing.sm),
-                  Expanded(
-                    child: Text(
-                      notice,
-                      style: theme.bodySmall?.copyWith(
-                        color: theme.textSecondary,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              if (_draftStored ||
-                  (_persistence.writeRefused || _persistence.pageMissing) &&
-                      _persistence.dirty) ...[
-                const SizedBox(height: Spacing.sm),
-                Wrap(
-                  spacing: Spacing.sm,
-                  runSpacing: Spacing.sm,
-                  children: [
-                    ConduitButton(
-                      key: const ValueKey<String>('note-save-as-own'),
-                      text: l10n.noteSaveAsOwnNote,
-                      isCompact: true,
-                      onPressed: _savingAsOwnNote ? null : _saveDraftAsOwnNote,
-                    ),
-                    ConduitButton(
-                      key: const ValueKey<String>('note-discard-draft'),
-                      text: l10n.noteDiscardChanges,
-                      isCompact: true,
-                      isSecondary: true,
-                      onPressed: _savingAsOwnNote ? null : _discardDraft,
-                    ),
-                  ],
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
+    final copyKept = notice == l10n.noteCopyKept;
+    final informs = _isGone || copyKept || notice == l10n.noteShownInCopy;
+    return NoteAccessNotice(
+      notice: notice,
+      icon: switch ((Platform.isIOS, informs)) {
+        (true, true) => CupertinoIcons.info,
+        (true, false) => CupertinoIcons.lock,
+        (false, true) => Icons.info_outline,
+        (false, false) => Icons.lock_outline,
+      },
+      onSaveAsOwn: _savingAsOwnNote ? null : _saveDraftAsOwnNote,
+      onDiscard: _savingAsOwnNote ? null : _discardDraft,
+      offersDraft: _offersDraft,
+      onOpenCopy: copyKept ? _openCopy : null,
+      onCopyKnown: _dismissCopy,
+      failed: _draftFailed,
     );
   }
+
+  /// Whether there are words that only this page has, to keep or to discard.
+  bool get _offersDraft =>
+      _draftStored ||
+      (_persistence.writeRefused || _persistence.pageMissing) &&
+          _persistence.dirty;
 
   /// Notes open with `go`, so the editor is often the only page in its
   /// navigator; popping it would leave nothing on screen.

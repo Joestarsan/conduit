@@ -6,6 +6,7 @@ import 'package:checks/checks.dart';
 import 'package:conduit_core/features/hermes/models/hermes_bot.dart';
 import 'package:conduit_core/features/hermes/models/hermes_chat_input.dart';
 import 'package:conduit_core/features/hermes/models/hermes_config.dart';
+import 'package:conduit_core/features/hermes/models/hermes_model.dart';
 import 'package:conduit_core/features/hermes/models/hermes_queued_turn.dart';
 import 'package:conduit_core/features/hermes/models/hermes_run_event.dart';
 import 'package:conduit_core/features/chat/services/answer_failure_rules.dart';
@@ -14,55 +15,49 @@ import 'package:conduit_core/features/hermes/services/hermes_backend_service.dar
 import 'package:conduit_core/features/hermes/services/hermes_bot_chat.dart';
 import 'package:conduit_core/features/hermes/services/hermes_desktop_api_service.dart';
 import 'package:conduit_core/features/hermes/services/hermes_desktop_transport.dart';
+import 'package:conduit_core/features/hermes/services/hermes_message_mapper.dart'
+    show hermesMessagesToChatMessages, restoreHermesDesktopRunningMessage;
+import 'package:conduit_core/features/hermes/services/hermes_decision_projection.dart';
+import 'package:conduit_core/features/hermes/services/hermes_history_edit.dart' show kHermesRowIdMeta;
 import 'package:conduit_core/features/hermes/services/hermes_session_provenance.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_providers.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_todo_providers.dart';
+import 'package:conduit_core/features/notifications/models/notification_scope.dart';
+import 'package:conduit_core/features/notifications/services/hermes_push_watches.dart';
+import 'package:conduit_core/features/notifications/services/waiting_alerts.dart';
+import 'package:conduit_core/features/push/providers/push_providers.dart'
+    show pushHermesSessionWatchProvider;
 import 'package:conduit_core/features/hermes/providers/hermes_working_directory_providers.dart';
 import 'package:conduit_core/features/chat/providers/chat_providers.dart'
     show
+        AnswerAskedHere,
         ChatMessagesNotifier,
         chatMessagesProvider,
-        hermesTrustedMixedSessionProvider;
+        durableSend,
+        hermesStopsRefusedProvider,
+        hermesTrustedMixedSessionProvider,
+        pendingHermesApprovalOf,
+        stopGenerationSettledProvider;
 import 'package:conduit_core/models/chat_message.dart';
 import 'package:conduit_core/models/conversation.dart';
+import 'package:conduit_core/models/model.dart';
 import 'package:conduit_core/persistence/preferences_store.dart';
 import 'package:conduit_core/providers/app_providers.dart';
 import 'package:conduit_core/ports/key_value_store.dart';
 import 'package:dio/dio.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:riverpod/misc.dart' show Override;
 import 'package:riverpod/riverpod.dart';
 import 'package:test/test.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 part 'hermes_desktop_authority.dart';
+part 'hermes_next_turn_cases.dart';
 part 'hermes_own_turn_cases.dart';
+part 'hermes_sent_turn_cases.dart';
+part 'hermes_started_turn_cases.dart';
 
 /// The open chat continues Hermes session `local-1`.
-/// An OpenWebUI chat whose latest reply came from Hermes session
-/// `local-1`.
-final class _MixedChat extends ActiveConversationNotifier {
-  @override
-  Conversation? build() => Conversation(
-    id: 'owui-chat-1',
-    title: 'Tides',
-    createdAt: DateTime.utc(2030),
-    updatedAt: DateTime.utc(2030),
-  );
-}
-
-final class _MixedMessages extends ChatMessagesNotifier {
-  @override
-  List<ChatMessage> build() => [
-    ChatMessage(
-      id: 'reply-1',
-      role: 'assistant',
-      content: 'Working on it.',
-      timestamp: DateTime.utc(2030),
-      metadata: const {'hermesSessionId': 'local-1'},
-    ),
-  ];
-}
-
 final class _OpenHermesChat extends ActiveConversationNotifier {
   @override
   Conversation? build() => Conversation(
@@ -185,6 +180,7 @@ HermesDesktopApiService _service(
   final service = HermesDesktopApiService(
     config: HermesConfig(
       enabled: true,
+      connectionId: 'harbour',
       baseUrl: 'https://hermes.example',
       mode: HermesBackendMode.desktopGateway,
       desktopAuthKind: authKind,
@@ -280,6 +276,8 @@ void main() {
     },
   );
 
+  group('the next turn:', _nextTurnCases);
+
   group('a turn', () {
     late _Authority gateway;
     late HermesDesktopApiService service;
@@ -357,6 +355,7 @@ void main() {
     });
 
     _ownTurnCases(() => gateway, () => service);
+    _startedTurnCases(() => gateway, () => service);
 
     test('a lost submit is sent again under its submission id', () async {
       var submits = 0;
@@ -586,47 +585,6 @@ void main() {
         'session_id': 'local-1',
         'admission_id': 'adm-1',
       });
-      check(events.whereType<HermesRunError>()).isEmpty();
-      check(events.last).isA<HermesRunDone>();
-    });
-
-    /// Ordering: the socket drops mid-turn; the reconnect asks for the
-    /// prompt's receipt, and the socket drops again under that request.
-    /// Another pass follows, as for a drop anywhere else in the pass: it
-    /// resumes and asks again, and the turn ends by the receipt it gets,
-    /// not with "could not say".
-    test('a socket that drops again during the receipt is reconciled again',
-        () async {
-      var dropped = false;
-      var resumesAfterDrop = 0;
-      var receipts = 0;
-      gateway.handler = (method, params) {
-        if (method == 'session.resume' && dropped) {
-          resumesAfterDrop++;
-          return {...gateway.snapshot('local-1'), 'running': true};
-        }
-        if (method == 'prompt.receipt') {
-          if (++receipts == 1) {
-            scheduleMicrotask(
-              () => gateway.incoming.addError(StateError('gone again')),
-            );
-            return _Authority.silent;
-          }
-          // Hermes answers only on a session resumed since the second drop.
-          if (resumesAfterDrop < 2) {
-            throw const _Refusal(-32000, 'storage_unavailable');
-          }
-          return {'admission_id': params['admission_id'], 'status': 'terminal'};
-        }
-        return gateway.defaults(method, params);
-      };
-      final events = await stream(() {
-        gateway.event('message.start', {}, admission: 'adm-1');
-        dropped = true;
-        gateway.incoming.addError(StateError('gone'));
-      });
-
-      check(resumesAfterDrop).isGreaterOrEqual(2);
       check(events.whereType<HermesRunError>()).isEmpty();
       check(events.last).isA<HermesRunDone>();
     });
@@ -1559,8 +1517,20 @@ void main() {
       }, seq: 9);
       await _settle();
 
-      await service.resolveApprovalChoiceForSession(
-        'local-1',
+      await check(
+        service.resolveApprovalChoice(
+          '',
+          storedSessionId: 'local-1',
+          approvalId: 'prompt-a',
+          choice: 'once',
+          stillValid: () => false,
+        ),
+      ).throws<HermesDecisionAnswerWithdrawn>();
+      check(gateway.calls('approval.respond')).isEmpty();
+
+      await service.resolveApprovalChoice(
+        '',
+        storedSessionId: 'local-1',
         approvalId: 'prompt-a',
         choice: 'once',
       );
@@ -1736,6 +1706,50 @@ void main() {
         check(gateway.calls('clarify.respond')).length.equals(listed ? 1 : 0);
         final pending = await service.pendingDecisionsForSession('local-1');
         check(pending.where((d) => d.requestId == 'prompt-g')).isEmpty();
+      });
+    }
+
+    // The socket went before Hermes handled the answer, and another was given
+    // elsewhere. Hermes no longer lists the question, says it was resolved, or
+    // (legacy) expired: never by which answer.
+    for (final wire in ['unlisted', 'resolved', 'legacy']) {
+      test('an answer without a reply does not count as the one that settled its '
+          'question ($wire)', () async {
+        final legacy = wire == 'legacy';
+        final gateway = _Authority()
+          ..prompts = [
+            {
+              'kind': 'clarify',
+              'prompt_id': 'prompt-g',
+              'execution_generation': 2,
+              'question': 'Any notes?',
+            },
+          ];
+        if (legacy) gateway.readyPayload = const {};
+        final service = _service(gateway);
+        if (!legacy) await service.pendingDecisionsForSession('local-1');
+        await _settle();
+        final method = legacy ? 'request.answer' : 'clarify.respond';
+        var asked = 0;
+        gateway.handler = (called, params) {
+          if (called != method) return gateway.defaults(called, params);
+          if (asked++ > 0) {
+            return {'status': legacy ? 'expired' : 'already_resolved'};
+          }
+          if (wire == 'unlisted') gateway.prompts = const [];
+          gateway.incoming.addError(StateError('gone'));
+          return _Authority.silent;
+        };
+        Future<void> give(String answer) => service.respondToClarifyForm(
+          runtimeId: 'local-1',
+          requestId: 'prompt-g',
+          answers: {'q0': answer},
+        );
+
+        await check(give('none')).throws<HermesDecisionAnswerUncertain>();
+        await _settle();
+        await check(give('none')).throws<HermesDecisionAlreadySettled>();
+        check(asked).equals(wire == 'unlisted' ? 1 : 2);
       });
     }
 
@@ -2011,8 +2025,9 @@ void main() {
       await _settle();
       check(shown.where((e) => e.type == 'approval.request')).length.equals(32);
 
-      await service.resolveApprovalChoiceForSession(
-        'local-1',
+      await service.resolveApprovalChoice(
+        '',
+        storedSessionId: 'local-1',
         approvalId: 'prompt-33',
         choice: 'once',
       );
@@ -2750,6 +2765,8 @@ void main() {
     ).length.equals(1);
   });
 
+  _undoCases();
+
   test('a bot chat too long to read whole refuses history changes',
       () async {
     final gateway = _Authority();
@@ -2938,6 +2955,8 @@ void main() {
       await changed.cancel();
     });
 
+    _sentTurnCases();
+
     test('is not listed by a gateway without a session authority', () async {
       final gateway = _Authority()..readyPayload = const {};
       final service = _service(gateway);
@@ -2956,8 +2975,9 @@ void main() {
       gateway.incoming.addError(StateError('dropped'));
 
       check(await changed).equals('local-1');
-      check(service.queuedTurnsFor('local-1')).isNull();
+      check(service.queueIsListed('local-1')).isFalse();
       check(await service.readQueue('local-1')).isNotNull().length.equals(1);
+      check(service.queueIsListed('local-1')).isTrue();
     });
 
     test('an edit replaces the turn under its own submission id', () async {

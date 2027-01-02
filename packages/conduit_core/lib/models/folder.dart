@@ -1,3 +1,4 @@
+import 'package:conduit_core/models/machine_id.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 
 part 'folder.freezed.dart';
@@ -51,7 +52,9 @@ sealed class Folder with _$Folder {
   /// A server verdict that this account cannot write overrides what the listing
   /// last said.
   bool get canWrite =>
-      writeAccess != false && (!shared || permission == 'write');
+      writeAccess != false &&
+      (!shared || permission == 'write') &&
+      !folderIsBeingMade(this);
 
   factory Folder.fromJson(Map<String, dynamic> json) {
     List<String> extractConversationIds(dynamic source) {
@@ -201,17 +204,8 @@ extension FolderProjectDefaults on Folder {
     return value is String ? value : '';
   }
 
-  /// The machine the folder's chats run on (Open WebUI 0.13.5), stored as
-  /// `machine_id` or by its former name `terminal_id`. A present `machine_id`
-  /// wins even when empty, as the server reads it.
-  String? get machineId {
-    final data = this.data;
-    if (data == null) return null;
-    final value = data.containsKey('machine_id')
-        ? data['machine_id']
-        : data['terminal_id'];
-    return value is String && value.trim().isNotEmpty ? value.trim() : null;
-  }
+  /// The machine the folder's chats run on (Open WebUI 0.13.5).
+  String? get machineId => machineIdIn(data);
 }
 
 /// Why a project edit was not written.
@@ -288,6 +282,14 @@ Set<String> folderSubtree(Iterable<Folder> folders, String rootId) {
   }
   return subtree;
 }
+
+/// Not `local:` alone: that is a stored folder the server is still to get.
+const kFolderBeingMadePrefix = 'local:making:';
+
+/// Whether [folder] only stands where the server is asked to make one: nothing can
+/// be done with it.
+bool folderIsBeingMade(Folder folder) =>
+    folder.id.startsWith(kFolderBeingMadePrefix);
 
 extension FolderJsonExtension on Folder {
   Map<String, dynamic> toJson() {

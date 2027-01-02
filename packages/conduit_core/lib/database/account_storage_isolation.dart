@@ -122,10 +122,20 @@ typedef OpenWebUiAccountUserBind =
     Future<void> Function(String accountId, String userId);
 
 /// Records in the registry which user a certified account belongs to, so a
-/// later sign-in as the same user on the same server can be recognized.
-final openWebUiAccountUserBindProvider = Provider<OpenWebUiAccountUserBind>(
-  (ref) => ref.watch(optimizedStorageServiceProvider).bindAccountUser,
-);
+/// later sign-in as the same user on the same server can be recognized. Where
+/// it named somebody else, the account changed hands.
+final openWebUiAccountUserBindProvider = Provider<OpenWebUiAccountUserBind>((
+  ref,
+) {
+  final storage = ref.watch(optimizedStorageServiceProvider);
+  return (accountId, userId) async {
+    final before = await storage.bindAccountUser(accountId, userId);
+    if (before == null || !ref.mounted) return;
+    ref
+        .read(activeAccountHolderProvider.notifier)
+        .wasAnothers(accountId, userId);
+  };
+});
 
 typedef OpenWebUiSavedAccountIds = Future<Set<String>> Function();
 
@@ -199,6 +209,8 @@ class OpenWebUiAccountStorageIsolation extends Notifier<void> {
   @override
   void build() {
     ref.onDispose(() => _disposed = true);
+    // Looks at whose each account is before anything here writes or removes it.
+    ref.read(activeAccountHolderProvider);
     // Outside the build: it reads storage, and purges through this notifier.
     Future<void>.microtask(_resumePendingPurges);
     ref.listen<bool>(openWebUiCachedAccountOwnerMismatchProvider, (
@@ -563,15 +575,18 @@ class OpenWebUiAccountStorageIsolation extends Notifier<void> {
         if (ownerMarker != null &&
             ownerUserId != null &&
             ownerUserId.isNotEmpty) {
-          for (final key in openWebUiAccountOwnerProofKeys(ownerMarker)) {
-            await HermesMixedSessionBindingTrustStore.forgetStorageAccount(
-              HermesMixedSessionBindingTrustStore.durableStorageAccountIdentity(
-                serverId: accountId,
-                userId: ownerUserId,
-                tokenFingerprint: key,
+          // Each is tried before the first failure is thrown.
+          await Future.wait([
+            for (final key in openWebUiAccountOwnerProofKeys(ownerMarker))
+              HermesMixedSessionBindingTrustStore.forgetStorageAccount(
+                HermesMixedSessionBindingTrustStore
+                    .durableStorageAccountIdentity(
+                      serverId: accountId,
+                      userId: ownerUserId,
+                      tokenFingerprint: key,
+                    ),
               ),
-            );
-          }
+          ]);
         }
       });
       await attempt(() => ref.read(openWebUiDatabasePurgeProvider)(accountId));
@@ -934,6 +949,18 @@ class OpenWebUiAccountStorageIsolation extends Notifier<void> {
       // since may have opened this account's database again, and a retry
       // would delete it from under that.
       if (attempt > 1 && (_disposed || generation != _purgeGeneration)) return;
+      // Each is tried, whatever became of the one before.
+      Object? firstError;
+      StackTrace? firstStackTrace;
+      Future<void> attemptStep(Future<void> Function() step) async {
+        try {
+          await step();
+        } catch (error, stackTrace) {
+          firstError ??= error;
+          firstStackTrace ??= stackTrace;
+        }
+      }
+
       try {
         final ownerMarker = ref
             .read(openWebUiAccountOwnerMarkerStoreProvider)
@@ -942,35 +969,52 @@ class OpenWebUiAccountStorageIsolation extends Notifier<void> {
         if (ownerMarker != null &&
             ownerUserId != null &&
             ownerUserId.isNotEmpty) {
-          for (final key in openWebUiAccountOwnerProofKeys(ownerMarker)) {
-            final storageAccountIdentity =
-                HermesMixedSessionBindingTrustStore.durableStorageAccountIdentity(
-                  serverId: serverId,
-                  userId: ownerUserId,
-                  tokenFingerprint: key,
-                );
-            // If later cleanup fails, retry it without turning an already
-            // committed trust revocation into another fallible preference
-            // write. A changed owner is still revoked independently in this
-            // generation.
-            if (!revokedStorageAccountIdentities.contains(
+          // If later cleanup fails, retry it without turning an already
+          // committed trust revocation into another fallible preference
+          // write. A changed owner is still revoked independently in this
+          // generation.
+          Future<void> revoke(String storageAccountIdentity) async {
+            if (revokedStorageAccountIdentities.contains(
               storageAccountIdentity,
             )) {
-              await HermesMixedSessionBindingTrustStore.forgetStorageAccount(
-                storageAccountIdentity,
-              );
-              revokedStorageAccountIdentities.add(storageAccountIdentity);
+              return;
             }
+            await HermesMixedSessionBindingTrustStore.forgetStorageAccount(
+              storageAccountIdentity,
+            );
+            revokedStorageAccountIdentities.add(storageAccountIdentity);
           }
+
+          await attemptStep(
+            () => Future.wait([
+              for (final key in openWebUiAccountOwnerProofKeys(ownerMarker))
+                revoke(
+                  HermesMixedSessionBindingTrustStore
+                      .durableStorageAccountIdentity(
+                        serverId: serverId,
+                        userId: ownerUserId,
+                        tokenFingerprint: key,
+                      ),
+                ),
+            ]),
+          );
         }
         // The cache clear acts on whichever account is active when it runs,
         // not on [serverId]. A switch since this purge began made another
         // account active; clearing now would empty that account's cache. The
         // database and marker below are this account's and still go.
         if (generation == _purgeGeneration) {
-          await ref.read(openWebUiAccountCacheClearProvider)();
+          await attemptStep(
+            () => ref.read(openWebUiAccountCacheClearProvider)(),
+          );
         }
-        await ref.read(openWebUiDatabasePurgeProvider)(serverId);
+        await attemptStep(
+          () => ref.read(openWebUiDatabasePurgeProvider)(serverId),
+        );
+        // The marker is how the next try finds what is left.
+        if (firstError != null) {
+          Error.throwWithStackTrace(firstError!, firstStackTrace!);
+        }
         await _removeOwnerMarker(serverId);
         // Whatever a logout that kept the account left is gone now too.
         // Cleared before the database opens, or this fails: a record left

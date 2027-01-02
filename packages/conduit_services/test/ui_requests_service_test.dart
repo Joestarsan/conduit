@@ -420,9 +420,9 @@ void main() {
       }
     });
 
-    test('beside a scope\'s approvals, which still take their default when '
-        'the last window goes; a site and a folder carry their kind and '
-        'access to either card', () async {
+    test('beside a scope\'s approvals: Hermes\'s waits for a window too, an MCP '
+        'tool\'s takes its default when the last one goes; a site and a folder '
+        'carry their kind and access to either card', () async {
       openWindow();
       final app = broker.askAppHermesApproval(
         chatId: 'chat-kiln',
@@ -433,6 +433,8 @@ void main() {
       );
       final scopeHermes = broker.askHermesApproval(
         summary: '/srv/kiln',
+        summaryHidden: 4321,
+        summaryPartHidden: true,
         choices: const <String>['once', 'deny'],
         approvalKind: 'access',
         access: 'read_write',
@@ -446,15 +448,22 @@ void main() {
       final asked = broker.pending;
       expect(asked[0].detail['approvalKind'], 'network');
       expect(asked[0].detail.containsKey('access'), isFalse);
+      expect(asked[0].detail.containsKey('summaryHidden'), isFalse);
+      expect(asked[0].detail.containsKey('summaryPartHidden'), isFalse);
       expect(asked[1].detail['approvalKind'], 'access');
       expect(asked[1].detail['access'], 'read_write');
+      expect(asked[1].detail['summaryHidden'], 4321);
+      expect(asked[1].detail['summaryPartHidden'], isTrue);
 
       events.detach('w1');
       broker.onWindowsChanged();
 
-      expect(await scopeHermes, 'deny');
       expect(await scopeMcp, 'deny');
-      expect(broker.pending.single.detail['chatId'], 'chat-kiln');
+      expect(broker.pending, [asked[0], asked[1]]);
+      broker.respond(
+        UiResponse(requestId: asked[1].requestId, choice: 'once'),
+      );
+      expect(await scopeHermes, 'once');
       unawaited(app);
     });
   });

@@ -53,16 +53,26 @@ extension _NoteSync on SyncEngine {
     final db = _boundDb;
     if (db == null || account == null) return;
     if ((await db.notesDao.heldNotes(account).get()).isEmpty) return;
-    await _buildNotePullSync()?.readHeld(serverAnswers: ref._serverAnswers);
+    await _buildNotePullSync(ofSync: true)?.readHeld(serverAnswers: ref._serverAnswers);
     await _drainOutbox();
   });
+
+  /// Those of the [listed] notes that are not held here.
+  Future<Set<String>> _notesLacking(AppDatabase db, Set<String> listed) async {
+    if (listed.isEmpty) return const {};
+    final held = await db.notesDao.heldNoteDates();
+    return listed.difference(held.keys.toSet());
+  }
 
   /// Engine-internal: a [NoteAdapter] for the generic note PULL driver
   /// (`runPullFor`). A fresh instance per cycle is fine — the adapter is
   /// stateless over its injected pull/push/locks; the locks + remapper that
   /// carry cross-cycle state are the shared engine-owned singletons.
   NoteAdapter? _buildNoteAdapterForPull(int sessionEpoch) {
-    final notePull = _buildNotePullSync(sessionEpoch: sessionEpoch);
+    final notePull = _buildNotePullSync(
+      sessionEpoch: sessionEpoch,
+      ofSync: true,
+    );
     final notePush = _buildNotePushSync();
     if (notePull == null || notePush == null) return null;
     return NoteAdapter(pull: notePull, push: notePush);

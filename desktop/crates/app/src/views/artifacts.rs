@@ -33,6 +33,7 @@ use crate::stores::Stores;
 use crate::stores::artifacts::SHOWN;
 use crate::views::chat::made_artifact_chip::{self, name_of};
 use crate::views::dates::{Form, format};
+use crate::views::status::EndRoom;
 
 const ROW_HEIGHT: f32 = 52.;
 const MORE_HEIGHT: f32 = 44.;
@@ -43,6 +44,8 @@ pub struct ArtifactsPane {
     stores: Stores,
     focus: FocusHandle,
     scroll: VirtualListScrollHandle,
+    /// The rows [`Self::scroll`] is for, and what they were asked for with.
+    rows: (Vec<String>, String, String),
     search: Entity<InputState>,
     search_task: Option<Task<()>>,
     /// The row the keys go to.
@@ -76,7 +79,10 @@ impl ArtifactsPane {
         let search = cx.new(|cx| InputState::new(window, cx));
         let mut account = stores.accounts.read(cx).scope_key();
         let subscriptions = vec![
-            cx.observe(&stores.artifacts, |_, _, cx| cx.notify()),
+            cx.observe(&stores.artifacts, |this, _, cx| {
+                this.hold_place(cx);
+                cx.notify();
+            }),
             cx.observe(&stores.session, |_, _, cx| cx.notify()),
             // Another account: what was typed goes, and the search waiting to
             // go with it.
@@ -113,14 +119,51 @@ impl ArtifactsPane {
             stores,
             focus: cx.focus_handle(),
             scroll: VirtualListScrollHandle::new(),
+            rows: Default::default(),
             search,
             search_task: None,
             chosen: None,
             asked: false,
             _subscriptions: subscriptions,
         };
+        this.hold_place(cx);
         this.show(cx);
         this
+    }
+
+    /// The list may have changed: at the very top it stays there, and shows what comes
+    /// in above; further down the first row in sight that is still there stays where it
+    /// is, as in the sidebar.
+    fn hold_place(&mut self, cx: &App) {
+        let rows = match &self.stores.artifacts.read(cx).list {
+            Some(list) => (
+                list.items.iter().map(|a| a.id.clone()).collect(),
+                list.query.clone(),
+                list.shown.clone(),
+            ),
+            None => Default::default(),
+        };
+        let was = std::mem::replace(&mut self.rows, rows);
+        let now = &self.rows;
+        let scrolled = -f32::from(self.scroll.offset().y);
+        if scrolled <= 0. || (&was.1, &was.2) != (&now.1, &now.2) {
+            return;
+        }
+        let first = (scrolled / ROW_HEIGHT) as usize;
+        let held = was.0.iter().enumerate().skip(first).find_map(|(ix, id)| {
+            let now = now.0.iter().position(|now| now == id)?;
+            // How much of it is above the edge is the first one's alone.
+            let above = match ix == first {
+                true => scrolled - first as f32 * ROW_HEIGHT,
+                false => 0.,
+            };
+            Some(now as f32 * ROW_HEIGHT + above)
+        });
+        if let Some(held) = held {
+            self.scroll
+                .base_handle()
+                .set_offset(gpui_kit::point(px(0.), px(-held)));
+        }
     }
 
     fn usable(&self, cx: &App) -> bool {
@@ -184,6 +227,7 @@ impl ArtifactsPane {
         // Asked, and sent, only for the account it is shown for.
         let ask = crate::views::sheet::ask_for_account(&self.stores, window, spec, cx);
         let stores = self.stores.clone();
+        let asked = stores.accounts.read(cx).scope_key();
         cx.spawn(async move |_, cx: &mut AsyncApp| {
             if !ask.await {
                 return;
@@ -196,6 +240,7 @@ impl ArtifactsPane {
             let answer = deleted.await;
             cx.update(|cx| match answer {
                 Ok(()) => made_artifact_chip::close_listed(&artifact.id, cx),
+                Err(_) if stores.accounts.read(cx).is_another(&asked) => {}
                 Err(e) => {
                     log::warn!("artifacts.delete: {}", e.code.as_str());
                     let l = cx.l10n();
@@ -281,8 +326,11 @@ impl ArtifactsPane {
                     (_, Some(i)) => i.saturating_sub(1),
                     (_, None) => last,
                 };
-                self.scroll
-                    .scroll_to_item(next, gpui_kit::ScrollStrategy::Nearest);
+                let bottom = px((next + 1) as f32 * ROW_HEIGHT);
+                if !EndRoom::clear(&self.scroll, bottom, cx) {
+                    self.scroll
+                        .scroll_to_item(next, gpui_kit::ScrollStrategy::Nearest);
+                }
                 self.chosen = Some(items[next].id.clone());
                 let name = name_of(&made(&items[next]), cx.l10n());
                 // The page has the keyboard, not the row: say which.
@@ -378,6 +426,7 @@ impl ArtifactsPane {
                 "artifacts-row".into(),
                 index as u64,
             ))
+            .debug_selector(|| format!("page-row-{index}"))
             .role(Role::Row)
             .aria_label(SharedString::from(format!("{name}, {detail}")))
             .aria_selected(chosen)
@@ -582,6 +631,7 @@ impl ArtifactsPane {
         if list.has_more {
             sizes.push(size(px(COLUMN), px(MORE_HEIGHT)));
         }
+        sizes.extend(EndRoom::row(COLUMN, cx));
         let t = cx.conduit().clone();
         div()
             .flex_1()
@@ -618,6 +668,8 @@ impl ArtifactsPane {
                     Rc::new(sizes),
                     |this, range, window, cx| {
                         let items = this.items(cx);
+                        let more = this.stores.artifacts.read(cx);
+                        let more = more.list.as_ref().is_some_and(|l| l.has_more);
                         range
                             .map(|i| match items.get(i) {
                                 // Centred inside: the list ignores a row's own margins.
@@ -627,7 +679,8 @@ impl ArtifactsPane {
                                     .justify_center()
                                     .child(this.row(artifact, i, window, cx))
                                     .into_any_element(),
-                                None => this.more_row(cx),
+                                None if more && i == items.len() => this.more_row(cx),
+                                None => div().into_any_element(),
                             })
                             .collect()
                     },
@@ -775,6 +828,50 @@ mod tests {
         assert_eq!(stores.artifacts.read_with(vcx, |s, _| len(s)), Some(80));
     }
 
+    /// One made elsewhere comes in above: seen where the list stands at its very top, and
+    /// further down without moving the row that is read.
+    #[gpui_kit::test]
+    fn a_new_one_shows_at_the_top_and_moves_nothing_further_down(cx: &mut TestAppContext) {
+        let daemon = chats();
+        let has = |from: usize| {
+            daemon.on::<methods::ArtifactsList>(move |_| Ok(rows(from, 60, false)));
+        };
+        has(10);
+        let (stores, _, pane, vcx) = bench(&daemon, cx);
+        let read_again = |from: usize, vcx: &mut VisualTestContext| {
+            has(from);
+            stores.artifacts.update(vcx, |a, cx| a.refresh(cx));
+            vcx.run_until_parked();
+            pane.read_with(vcx, |p, _| (p.rows.0[0].clone(), p.scroll.offset().y))
+        };
+        assert_eq!(read_again(9, vcx), ("a9".into(), px(0.)));
+        pane.update(vcx, |p, cx| {
+            let to = gpui_kit::point(px(0.), px(-(10. * ROW_HEIGHT + 7.)));
+            p.scroll.base_handle().set_offset(to);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let held = px(-(12. * ROW_HEIGHT + 7.));
+        assert_eq!(read_again(7, vcx), ("a7".into(), held));
+
+        // The first in sight is taken away: the next one stands in its place, whole.
+        for (gone, top) in [(vec!["a19"], 12.), (vec!["a18", "a19", "a20", "a21"], 11.)] {
+            pane.update(vcx, |p, _| {
+                let to = gpui_kit::point(px(0.), held);
+                p.scroll.base_handle().set_offset(to);
+            });
+            let mut list = rows(7, 60, false);
+            let items = list["items"].as_array_mut().unwrap();
+            items.retain(|a| !gone.iter().any(|gone| a["id"] == *gone));
+            daemon.on::<methods::ArtifactsList>(move |_| Ok(list.clone()));
+            stores.artifacts.update(vcx, |a, cx| a.refresh(cx));
+            vcx.run_until_parked();
+            let at = pane.read_with(vcx, |p, _| p.scroll.offset().y);
+            assert_eq!(at, px(-(top * ROW_HEIGHT)), "{gone:?}");
+            read_again(7, vcx);
+        }
+    }
+
     /// Opened from the list, a page stands beside it, and not beside a chat:
     /// the chats' pane stays closed. It goes when it is deleted.
     #[cfg(target_os = "macos")]
@@ -827,19 +924,31 @@ mod tests {
         assert!(beside(vcx).0);
         // View › Hide Side Pane is about this page, and not the chats' pane.
         let menu = |vcx: &mut VisualTestContext| {
+            // The keyboard comes back to the window in the next frame.
+            crate::views::main_window::chat_menu_tests::redraw(vcx);
             vcx.update(|_, cx| crate::menus::menu_state(cx).side_pane)
         };
         let press = |vcx: &mut VisualTestContext| {
-            view.update(vcx, |v, cx| v.toggle_side_pane(cx));
+            vcx.dispatch_action(ToggleSidePane);
             vcx.run_until_parked();
         };
         let chats =
             |vcx: &mut VisualTestContext| layout.read_with(vcx, |l, _| l.state.side_pane_open);
-        use crate::menus::SidePaneToggle as T;
+        use crate::actions::ToggleSidePane;
+        use crate::menus::{SidePaneToggle as T, appkit_enables};
+        vcx.cx.update(crate::register_actions);
         assert_eq!(menu(vcx), Some(T::Page));
+        assert!(
+            appkit_enables(vcx, &ToggleSidePane),
+            "Hide Side Pane is off"
+        );
         press(vcx);
         assert_eq!(beside(vcx), (false, false), "Hide left the page open");
         assert_eq!(menu(vcx), Some(T::Nothing));
+        assert!(
+            !appkit_enables(vcx, &ToggleSidePane),
+            "Show Side Pane is on with nothing to show"
+        );
         press(vcx);
         assert!(chats(vcx), "the chats' pane went with it");
         stores.navigation.update(vcx, |n, cx| n.open("chat-a", cx));

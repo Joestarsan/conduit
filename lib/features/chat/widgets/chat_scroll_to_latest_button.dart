@@ -6,6 +6,81 @@ import '../../../shared/theme/theme_extensions.dart';
 /// Gap between the button and the composer's top edge.
 const double kChatScrollToLatestComposerGap = 12;
 
+/// Whether there is something below the page to go down to.
+bool offersWayToLatest({
+  required bool hasScrollableContent,
+  required bool pinAutoFollowing,
+  required bool freeScrolling,
+  required bool bottomAnchorDetached,
+  required bool currentlyShowing,
+  required double distanceFromLatest,
+  bool pinnedTurnPlaced = false,
+  double contentBelowPinnedTurn = 0,
+  double showThreshold = 48,
+  double hideThreshold = 12,
+}) {
+  bool beyond(double distance) =>
+      currentlyShowing ? distance > hideThreshold : distance > showThreshold;
+  // A turn pinned to the top is its own "latest" presentation, but a reply
+  // longer than the screen runs on under the composer: whenever text lies
+  // below, offer the way down to it, streaming or finished. The pinned
+  // turn's text only grows, so the distance only grows and the button never
+  // flickers while it streams.
+  if (pinnedTurnPlaced) {
+    return contentBelowPinnedTurn > 0 && beyond(contentBelowPinnedTurn);
+  }
+  // Scroll mode is the ownership source. The bottom-anchor flag is a derived
+  // metric hint and can briefly clear against stale pin-support dimensions.
+  final hasDetachedPresentation = freeScrolling;
+  if (!hasScrollableContent || pinAutoFollowing || !hasDetachedPresentation) {
+    return false;
+  }
+  return beyond(distanceFromLatest);
+}
+
+/// Whether the button shows, once [requested] by [offersWayToLatest].
+bool showsWayToLatest({
+  required bool requested,
+  required bool hasScrollableContent,
+  required bool hasMessages,
+}) => requested && hasScrollableContent && hasMessages;
+
+/// Where a [ChatScrollToLatestButton] stands in the page's stack: on [bottom], the
+/// composer's top edge, unless that is too near [top], the top bar's lower edge, as
+/// under a high card.
+class ScrollToLatestPlace extends StatelessWidget {
+  const ScrollToLatestPlace({
+    super.key,
+    required this.top,
+    required this.bottom,
+    required this.dimension,
+    required this.builder,
+  });
+
+  final double top;
+  final double bottom;
+
+  /// The button's diameter.
+  final double dimension;
+  final Widget Function(bool hasRoom) builder;
+
+  @override
+  Widget build(BuildContext context) => Positioned(
+    top: top,
+    bottom: bottom,
+    left: 0,
+    right: 0,
+    child: LayoutBuilder(
+      builder: (_, room) => Align(
+        alignment: Alignment.bottomCenter,
+        child: builder(
+          room.maxHeight >= dimension + kChatScrollToLatestComposerGap,
+        ),
+      ),
+    ),
+  );
+}
+
 /// Floating "jump to the latest message" control that rests just above the
 /// composer.
 ///

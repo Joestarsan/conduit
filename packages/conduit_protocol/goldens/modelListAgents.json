@@ -6,14 +6,17 @@
       "pinned": false,
       "capabilities": [],
       "fromDevice": false,
+      "otherService": false,
       "comparable": false
     }
   ],
   "showImageGenerationModel": false,
   "selectedId": "agent:buildbox:codex:gpt-5.1",
+  "accountUnread": false,
   "featuredIds": [],
   "moreSections": [],
   "canPin": false,
+  "defaultUnread": false,
   "agents": [
     {
       "id": "agent:buildbox:codex:gpt-5.1",
@@ -21,6 +24,7 @@
       "pinned": false,
       "capabilities": [],
       "fromDevice": false,
+      "otherService": false,
       "agent": {
         "terminalId": "buildbox",
         "terminalName": "Build box",

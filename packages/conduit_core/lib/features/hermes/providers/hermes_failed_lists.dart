@@ -1,18 +1,22 @@
 import 'dart:async';
 
-import 'package:riverpod/misc.dart' show ProviderBase;
 import 'package:riverpod/riverpod.dart';
 
+import 'package:conduit_core/features/hermes/providers/hermes_lists_return.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_providers.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_room_providers.dart';
+import 'package:conduit_core/features/hermes/providers/hermes_session_news.dart';
+import 'package:conduit_core/features/tailscale/providers/tailscale_providers.dart'
+    show tailscaleReleasesProvider;
 import 'package:conduit_core/ports/app_lifecycle.dart';
 import 'package:conduit_core/providers/host_ports.dart';
 import 'package:conduit_core/services/connectivity_service.dart'
     show isOnlineProvider;
 
 /// Reads what the Hermes tab lists (conversations, bots and rooms) again when
-/// it could not be read and something makes that worth trying: the list comes
-/// on screen, the app comes to the front, the network is back, or the
+/// it could not be read, and the conversations also when they were read a while
+/// ago ([kHermesSessionsFresh]), and something makes that worth trying: the list comes
+/// on screen, the app comes to the front, the network or inbuilt Tailscale is back, or the
 /// schedules, which ask on a timer of their own, can be read again. Watched
 /// only while the list is on screen.
 ///
@@ -21,7 +25,9 @@ import 'package:conduit_core/services/connectivity_service.dart'
 /// these happens, the person's Retry or pull reads them.
 final hermesFailedListReadsProvider = Provider.autoDispose<void>((ref) {
   void readAgain() {
-    if (ref.mounted) readFailedHermesListsAgain(ref.container);
+    if (!ref.mounted) return;
+    readFailedHermesListsAgain(ref.container);
+    readOldHermesSessionsAgain(ref.container);
   }
 
   // Providers can't change while one is built.
@@ -42,6 +48,9 @@ final hermesFailedListReadsProvider = Provider.autoDispose<void>((ref) {
   // Weak: neither is started for this.
   ref.listen(isOnlineProvider, weak: true, (was, online) {
     if (was == false && online) readAgain();
+  });
+  ref.listen(tailscaleReleasesProvider, weak: true, (was, _) {
+    if (was != null) readAgain();
   });
   ref.listen(hermesJobsProvider, weak: true, (was, jobs) {
     if ((was?.hasError ?? false) && !jobs.hasError) readAgain();
@@ -88,22 +97,50 @@ final hermesRoomsOnScreenProvider = Provider.autoDispose<void>((ref) {
 /// last read failed. One already being read again is left to finish.
 void readFailedHermesListsAgain(
   ProviderContainer container, [
-  List<ProviderBase<AsyncValue<Object?>>>? lists,
+  List<HermesListProvider>? lists,
 ]) {
-  for (final list
-      in lists ??
-          <ProviderBase<AsyncValue<Object?>>>[
-            hermesSessionsProvider,
-            hermesArchivedSessionsProvider,
-            hermesBotsProvider,
-            hermesRoomCapabilitiesProvider,
-            hermesRoomsProvider,
-          ]) {
+  for (final list in lists ?? hermesTabLists) {
     // The rooms of a gateway that has none are never asked for.
     if (!container.read(list.exists)) continue;
     final state = container.read(list);
     if (state.hasError && !state.isLoading) container.invalidate(list);
   }
+}
+
+/// [readFailedHermesListsAgain] as somebody asks for it: [hermesListsAskedProvider]
+/// has them until they are read.
+void askForFailedHermesLists(
+  ProviderContainer container, [
+  List<HermesListProvider>? lists,
+]) {
+  container.read(hermesListsAskedProvider.notifier)._ask([
+    for (final list in lists ?? hermesTabLists)
+      if (container.read(list.exists) && container.read(list).hasError) list,
+  ]);
+  readFailedHermesListsAgain(container, lists);
+}
+
+/// The lists that are being read because somebody asked. One whose sign-in has ended
+/// goes on saying so through any other read: it is only tried, and the words and their
+/// button are needed.
+final hermesListsAskedProvider =
+    NotifierProvider<HermesListsAsked, Set<HermesListProvider>>(
+      HermesListsAsked.new,
+    );
+
+class HermesListsAsked extends Notifier<Set<HermesListProvider>> {
+  @override
+  Set<HermesListProvider> build() {
+    for (final list in hermesTabLists) {
+      ref.listen(list, weak: true, (_, now) {
+        if (now.isLoading || !state.contains(list)) return;
+        state = {...state}..remove(list);
+      });
+    }
+    return const {};
+  }
+
+  void _ask(List<HermesListProvider> lists) => state = {...state, ...lists};
 }
 
 /// Has the roster read anew where the last read of it failed, for opening a

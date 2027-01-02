@@ -16,10 +16,15 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 
+import 'package:conduit_core/features/chat/composer/composer_draft_context.dart'
+    show ComposerDraftContext, composerDraftContextProvider;
+import 'package:conduit_core/features/chat/providers/open_edits.dart';
 import 'package:conduit_core/features/chat/providers/chat_providers.dart'
     show
         ChatSendNotSent,
         ChatSendOwner,
+        HermesTurnRefused,
+        HermesTurnStopped,
         LibreChatReplyRunningException,
         captureChatSendOwner,
         chatMessagesProvider,
@@ -52,11 +57,14 @@ import 'chat_backend_not_ready_notice.dart';
 import 'chat_send_flight.dart';
 import 'earlier_messages_question.dart';
 import 'hermes_files_refused_notice.dart';
+import 'hermes_turn_refused_notice.dart';
 import 'context_compaction_line.dart';
 import 'enhanced_attachment.dart';
 import 'enhanced_image_attachment.dart';
 import 'image_gallery_scope.dart';
 import 'not_sent_notice.dart';
+
+part 'user_message_bubble_not_sent.dart';
 
 // Pre-compiled regex for extracting file IDs from URLs (performance optimization)
 // Handles both /api/v1/files/{id} and /api/v1/files/{id}/content formats
@@ -105,6 +113,10 @@ class UserMessageBubble extends ConsumerStatefulWidget {
   final bool allowsEdit;
   final VoidCallback? onEdit;
   final VoidCallback? onRegenerate;
+
+  /// The message was edited and is asked again: the ids of the question and
+  /// its answer, both in the transcript.
+  final void Function(String question, String answer)? onAskedAgain;
   final VoidCallback? onLike;
   final VoidCallback? onDislike;
 
@@ -118,6 +130,7 @@ class UserMessageBubble extends ConsumerStatefulWidget {
     this.onDelete,
     this.onEdit,
     this.onRegenerate,
+    this.onAskedAgain,
     this.onLike,
     this.onDislike,
     this.readOnly = false,
@@ -141,13 +154,19 @@ class _UserMessageBubbleState extends ConsumerState<UserMessageBubble> {
   /// The held edit the open editor shows.
   UnsentEdit? _shown;
   ProviderSubscription<Object?>? _heldEdit;
+  ProviderSubscription<Object?>? _openEdit;
+
+  /// Where what is typed is kept, and the words that are there, or that the
+  /// editor opened with.
+  ComposerDraftContext? _keptIn;
+  String _known = '';
 
   @override
   void initState() {
     super.initState();
     _editController = TextEditingController(
       text: widget.message?.content ?? '',
-    );
+    )..addListener(_keepTyped);
     _followHeldEdit();
   }
 
@@ -164,6 +183,40 @@ class _UserMessageBubbleState extends ConsumerState<UserMessageBubble> {
       (_, _) => _showHeldEdit(),
       fireImmediately: true,
     );
+    _openEdit?.close();
+    _openEdit = ref.listenManual(
+      openChatEditsProvider.select((edits) => edits.containsKey(_messageId)),
+      (_, _) => _showHeldEdit(),
+      fireImmediately: true,
+    );
+  }
+
+  void _keepTyped() {
+    final (kept, editedIn) = (_keptIn, _editedIn);
+    final words = _editController.text;
+    if (!_isEditing || kept == null || editedIn == null || words == _known) {
+      return;
+    }
+    _known = words;
+    // Its chat can have another id by now.
+    final box = chatSendChatIsOpen(ref, editedIn)
+        ? ref.read(composerDraftContextProvider)
+        : kept;
+    _keptIn = box;
+    ref.read(openEditsProvider.notifier).type(box, _messageId, words);
+  }
+
+  /// What was typed here in the chat that is open, and not saved.
+  String? get _typedBefore {
+    final words = _typedLast;
+    return words == widget.message.content ? null : words;
+  }
+
+  /// The same, also where that is the message as it was: newer than a refused edit.
+  String? get _typedLast {
+    if (widget.readOnly || !widget.allowsEdit) return null;
+    final edit = ref.read(openChatEditsProvider)[_messageId];
+    return edit == null || edit.saving ? null : edit.words;
   }
 
   String get _messageId => widget.message?.id?.toString() ?? '';
@@ -173,7 +226,9 @@ class _UserMessageBubbleState extends ConsumerState<UserMessageBubble> {
   /// closes once the edit is no longer held for the chat that is open. What is
   /// typed in one chat never shows in another that reuses this row.
   void _showHeldEdit() {
-    if (!_isEditing && ref.read(unsentEditProvider(_messageId)) == null) {
+    if (!_isEditing &&
+        ref.read(unsentEditProvider(_messageId)) == null &&
+        _typedBefore == null) {
       return;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -181,7 +236,8 @@ class _UserMessageBubbleState extends ConsumerState<UserMessageBubble> {
       final held = ref.read(unsentEditProvider(_messageId));
       final editedIn = _editedIn;
       if (_isEditing &&
-          (_shown != null && held?.edit != _shown ||
+          (_shown != null &&
+                  (held?.edit != _shown || (held?.shown ?? false)) ||
               editedIn != null && !chatSendChatIsOpen(ref, editedIn))) {
         setState(() {
           _shown = null;
@@ -189,12 +245,19 @@ class _UserMessageBubbleState extends ConsumerState<UserMessageBubble> {
         });
         _editFocusNode.unfocus();
       }
+      if (held == null && !_isEditing) {
+        if (_typedBefore case final words?) _openEditor(words, focus: false);
+      }
       final refusal = held?.refusal;
       if (held == null || refusal == null) return;
       final edit = held.edit;
       if (_shown == null) {
         _shown = edit;
-        _openEditor(edit.words, focus: !edit.told);
+        // One opened since the edit was shown keeps what is typed in it.
+        // What was typed since it was sent is newer than what was refused.
+        if (!_isEditing) {
+          _openEditor(_typedLast ?? edit.words, focus: !edit.told);
+        }
       }
       if (edit.told) return;
       edit.told = true;
@@ -207,52 +270,23 @@ class _UserMessageBubbleState extends ConsumerState<UserMessageBubble> {
     setState(() {
       _isEditing = true;
       _editedIn = captureChatSendOwner(ref);
-      _editController.text = words;
+      _keptIn = ref.read(composerDraftContextProvider);
+      _known = words;
+      _editController.value = TextEditingValue(
+        text: words,
+        selection: TextSelection.collapsed(offset: words.length),
+      );
     });
-    if (!focus) return;
-    // Request focus after frame to show keyboard
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _editFocusNode.requestFocus();
-    });
+    if (focus) _focusEditor();
   }
 
-  void _sayNotSent(Object refusal) {
-    final l10n = AppLocalizations.of(context)!;
-    switch (refusal) {
-      case _SaidNo():
-        break;
-      case ChatBackendNotReadyException():
-        showChatBackendNotReady(context, refusal.reason);
-      case HermesFilesRefusedException():
-        showHermesFilesRefused(context, refusal.reason);
-      case LibreChatReplyRunningException():
-        AdaptiveSnackBar.show(
-          context,
-          message: l10n.chatDataControlsResponseRunning,
-          whileMeant: whileChatShown(context),
-        );
-      case FileRefusalException(refusal: final file):
-        showSendFileRefused(context, file);
-      case LibreChatApiException():
-        AdaptiveSnackBar.show(
-          context,
-          message: libreChatRefusalSentence(
-            l10n,
-            l10n.errorMessage,
-            refusal,
-            aMessage: true,
-          ),
-          maxLines: AdaptiveSnackBar.foreignWordLines,
-          ownFirst: true,
-          whileMeant: whileChatShown(context),
-        );
-      default:
-        AdaptiveSnackBar.show(
-          context,
-          message: l10n.errorMessage,
-          whileMeant: whileChatShown(context),
-        );
-    }
+  /// Once the editor is built.
+  void _focusEditor() {
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        if (mounted && _isEditing) _editFocusNode.requestFocus();
+      })
+      ..ensureVisualUpdate();
   }
 
   Widget _buildUserAttachmentImages() {
@@ -1008,7 +1042,11 @@ class _UserMessageBubbleState extends ConsumerState<UserMessageBubble> {
             materialIcon: Icons.edit_outlined,
             label: l10n.edit,
             onBeforeClose: () => ConduitHaptics.selectionClick(),
-            onSelected: () async => _startInlineEdit(),
+            takeKeyboard: _focusEditor,
+            inPlace: true,
+            onSelected: () async {
+              if (mounted) _startInlineEdit();
+            },
           ),
           UserMessageAction.delete => ConduitContextMenuAction(
             cupertinoIcon: CupertinoIcons.delete,
@@ -1153,46 +1191,43 @@ class _UserMessageBubbleState extends ConsumerState<UserMessageBubble> {
                           borderRadius: bubbleBorderRadius,
                         ),
                         child: _isEditing
-                            ? Focus(
-                                focusNode: _editFocusNode,
-                                autofocus: true,
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: inlineEditFill,
-                                    borderRadius: BorderRadius.circular(
-                                      AppBorderRadius.small,
-                                    ),
-                                    border: Border.all(
-                                      color: theme.inputBorderFocused
-                                          .withValues(alpha: 0.5),
-                                      width: BorderWidth.thin,
-                                    ),
+                            ? DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: inlineEditFill,
+                                  borderRadius: BorderRadius.circular(
+                                    AppBorderRadius.small,
                                   ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: Spacing.xs,
-                                      vertical: Spacing.xxs,
-                                    ),
-                                    child: TypedTextDirection(
+                                  border: Border.all(
+                                    color: theme.inputBorderFocused
+                                        .withValues(alpha: 0.5),
+                                    width: BorderWidth.thin,
+                                  ),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: Spacing.xs,
+                                    vertical: Spacing.xxs,
+                                  ),
+                                  child: TypedTextDirection(
+                                    controller: _editController,
+                                    child: AdaptiveTextField(
                                       controller: _editController,
-                                      child: AdaptiveTextField(
-                                        controller: _editController,
-                                        maxLines: null,
-                                        style: AppTypography.chatMessageStyle
-                                            .copyWith(
-                                              color: inlineEditTextColor,
-                                            ),
-                                        onSubmitted: (_) => _saveInlineEdit(),
-                                        padding: EdgeInsets.zero,
-                                        cupertinoDecoration:
-                                            const BoxDecoration(),
-                                        decoration: context.conduitInputStyles
-                                            .borderless()
-                                            .copyWith(
-                                              isCollapsed: true,
-                                              contentPadding: EdgeInsets.zero,
-                                            ),
-                                      ),
+                                      focusNode: _editFocusNode,
+                                      maxLines: null,
+                                      style: AppTypography.chatMessageStyle
+                                          .copyWith(
+                                            color: inlineEditTextColor,
+                                          ),
+                                      onSubmitted: (_) => _saveInlineEdit(),
+                                      padding: EdgeInsets.zero,
+                                      cupertinoDecoration:
+                                          const BoxDecoration(),
+                                      decoration: context.conduitInputStyles
+                                          .borderless()
+                                          .copyWith(
+                                            isCollapsed: true,
+                                            contentPadding: EdgeInsets.zero,
+                                          ),
                                     ),
                                   ),
                                 ),
@@ -1354,13 +1389,25 @@ class _UserMessageBubbleState extends ConsumerState<UserMessageBubble> {
 
   void _startInlineEdit() {
     if (_isEditing) return;
-    _shown = ref.read(unsentEditProvider(_messageId))?.edit;
-    _openEditor(_shown?.words ?? widget.message.content ?? '');
+    // Once shown, an edit is the message itself, and this editor another one's.
+    final held = ref.read(unsentEditProvider(_messageId));
+    _shown = held == null || held.shown ? null : held.edit;
+    _openEditor(
+      (held?.refusal == null ? _shown?.words : null) ??
+          _typedLast ??
+          _shown?.words ??
+          widget.message.content ??
+          '',
+      focus: false,
+    );
   }
 
   void _cancelInlineEdit() {
     if (!_isEditing) return;
     ref.read(unsentEditsProvider.notifier).cancel(_messageId);
+    if (_keptIn case final box?) {
+      ref.read(openEditsProvider.notifier).forget(box, _messageId);
+    }
     setState(() {
       _shown = null;
       _isEditing = false;
@@ -1394,6 +1441,10 @@ class _UserMessageBubbleState extends ConsumerState<UserMessageBubble> {
     if (begun == null) return;
     var edit = begun;
     _shown = edit;
+    final onAskedAgain = widget.onAskedAgain;
+    final typed = container.read(openEditsProvider.notifier);
+    final box = container.read(composerDraftContextProvider);
+    typed.saving(box, messageId, newText);
 
     try {
       // Core re-sends the edit: Hermes replays it, anything else truncates
@@ -1408,16 +1459,27 @@ class _UserMessageBubbleState extends ConsumerState<UserMessageBubble> {
             messageId: messageId,
             newText: newText,
             isCancelled: () => edit.cancelled,
-            onTaken: () => edits.done(edit),
+            onTaken: () {
+              typed.taken(box, messageId);
+              edits.done(edit);
+            },
+            onShown: (question, answer) {
+              edits.show(edit);
+              onAskedAgain?.call(question, answer);
+            },
           );
           if (!taken) {
             throw ChatSendNotSent('Not sent: its message is not here.');
           }
         },
       );
-      if (!asked) edits.refuse(edit, _SaidNo.instance);
+      if (!asked) {
+        typed.refused(box, messageId);
+        edits.refuse(edit, _SaidNo.instance);
+      }
     } on ChatEditCancelledException {
       // Cancelled before anything was sent.
+      typed.taken(box, messageId);
     } catch (error, stackTrace) {
       DebugLogger.error(
         'inline-edit-failed',
@@ -1426,6 +1488,7 @@ class _UserMessageBubbleState extends ConsumerState<UserMessageBubble> {
         stackTrace: stackTrace,
         data: {'messageId': messageId},
       );
+      typed.refused(box, messageId);
       edits.refuse(edit, error);
     }
   }

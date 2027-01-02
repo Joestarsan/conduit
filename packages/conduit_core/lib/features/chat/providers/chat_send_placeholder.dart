@@ -80,59 +80,6 @@ ChatMessage _voiceReplyMessage(ChatMessage placeholder, ChatVoiceReply reply) =>
       },
     );
 
-/// Recovers only the optimistic assistant created by one send. Conversation
-/// scope is part of the handle so a late failure cannot target a colliding
-/// message id in another backend or database.
-void recoverFailedChatSend(
-  dynamic ref,
-  Object error,
-  ChatSendPlaceholderHandle? handle,
-) {
-  handle?.failure ??= error;
-  if (handle == null || !handle.ownsActiveChat(ref)) return;
-  final notifier =
-      ref.read(chatMessagesProvider.notifier) as ChatMessagesNotifier;
-  notifier.failLastStreamingAssistant(
-    error,
-    assistantMessageId: handle.assistantMessageId,
-    persistTurn: handle._storesFailure,
-  );
-}
-
-/// Removes the optimistic rows of a send that never committed, for a caller
-/// that keeps the content to send again. Marking the assistant failed instead
-/// would leave a turn on screen that the retry then sends a second time.
-void discardUncommittedChatSend(
-  dynamic ref,
-  ChatSendPlaceholderHandle? handle,
-) {
-  if (handle == null) return;
-  final active = ref.read(activeConversationProvider) as Conversation?;
-  handle._followOpenWebUiRemap(
-    ref.read(activeConversationInPlaceRemapProvider),
-    active,
-  );
-  if (!handle._owns(ref, active)) return;
-  final notifier =
-      ref.read(chatMessagesProvider.notifier) as ChatMessagesNotifier;
-  notifier.removeMessageById(handle.assistantMessageId);
-  final userMessageId = handle.userMessageId;
-  if (userMessageId != null) notifier.removeMessageById(userMessageId);
-}
-
-@visibleForTesting
-ChatSendPlaceholderHandle chatSendPlaceholderHandleForTest({
-  required dynamic ref,
-  required String assistantMessageId,
-  String? userMessageId,
-  required Conversation? owner,
-  bool storing = false,
-}) => ChatSendPlaceholderHandle._(
-  userMessageId: userMessageId,
-  assistantMessageId: assistantMessageId,
-  mutationOwner: captureChatMutationOwner(ref, owner),
-).._storing = storing;
-
 /// Proof that one durable send is committed: its user and assistant rows and
 /// its requestCompletion outbox operation were written in one transaction.
 ///
@@ -389,7 +336,11 @@ Future<void> durableSend(
   /// The message as a host keeps it that knows its message box better, and says
   /// itself what becomes of one that fails; or as it waited in a queue.
   SentMessage? sent,
-}) => _whileNewChatSettingsTaken(ref, () => onItsWay(ref, () => _whileKept(
+
+  /// The message as the page shows it already ([showTurnOnItsWay]): it goes into the
+  /// chat under the same ids, and is over then.
+  TurnOnItsWay? shownAhead,
+}) => goingAhead(ref, (ahead) => _whileNewChatSettingsTaken(ref, () => onItsWay(ref, () => _whileKept(
   ref,
   // The voice has answered already: it is stored as said.
   sent ??
@@ -406,7 +357,10 @@ Future<void> durableSend(
             )
           : null),
   own: sent?.waited ?? true,
-  onAssistantPlaceholderCreated: onAssistantPlaceholderCreated,
+  onAssistantPlaceholderCreated: (handle) {
+    shownAhead?.over();
+    onAssistantPlaceholderCreated?.call(handle);
+  },
   send: (onAssistantPlaceholderCreated) async {
   final asked = askedBy ?? captureChatSendOwner(ref);
   void committed() {
@@ -455,6 +409,14 @@ Future<void> durableSend(
     if (onAdmissionCommitted != null && !enforcedLate) {
       throw const ChatAdmissionNotDurableException();
     }
+    // Another service's answer is not waited for, and not told of here.
+    if (turnModelNow(ref, agreed, asked.model) case final Model model
+        when isHermesModel(model) ||
+            isLibreChatModel(model) ||
+            hasReservedDirectIdentity(model)) {
+      ahead?.end();
+    }
+    ChatSendPlaceholderHandle? sent;
     return _sendMessageInternal(
       ref,
       message,
@@ -463,6 +425,8 @@ Future<void> durableSend(
       isVoiceMode,
       pendingFolderIdOverride,
       (handle) {
+        sent = handle;
+        ahead?.asksFor({handle.assistantMessageId});
         if (shown == null) onAssistantPlaceholderCreated(handle);
         inSharedChat == null ? committed() : inSharedChat(handle);
       },
@@ -478,7 +442,8 @@ Future<void> durableSend(
       enforcedLate ? _askedAsTemporary(asked) : asked,
       shown,
       agreed,
-    );
+      shownAhead,
+    ).whenComplete(() => sent?._endSending());
   }
 
   final voiceReply = voice?.reply;
@@ -673,7 +638,7 @@ Future<void> durableSend(
   final modelId = selectedModel.id;
   final filterIds = selectedFilterIdsForModel(ref, selectedModel);
   final now = ref.read(syncClockProvider).nowEpochSeconds();
-  final selectedTerminalId = ref.read(selectedTerminalIdProvider);
+  final selectedTerminalId = selectedTerminalIdForChat(ref.read);
   final terminalIdForCompletion = terminalIdForModelRequest(
     selectedModel,
     selectedTerminalId: selectedTerminalId,
@@ -691,8 +656,9 @@ Future<void> durableSend(
 
   // Mint both ids ONCE (R8): the placeholder, the DB row, and the completion
   // payload all share `assistantMessageId`.
-  final userMessageId = const Uuid().v4();
-  final assistantMessageId = const Uuid().v4();
+  final userMessageId = shownAhead?.userMessageId ?? const Uuid().v4();
+  final assistantMessageId =
+      shownAhead?.assistantMessageId ?? const Uuid().v4();
 
   // ---- optimistic UI (instant; NON-NEGOTIABLE 4) ----
   final sentContextAttachments =
@@ -736,10 +702,9 @@ Future<void> durableSend(
   final assistantPlaceholder = voiceReply == null
       ? placeholder
       : _voiceReplyMessage(placeholder, voiceReply);
-  ref.read(chatMessagesProvider.notifier).addMessages([
-    userMessage,
-    assistantPlaceholder,
-  ]);
+  (ref.read(chatMessagesProvider.notifier) as ChatMessagesNotifier)
+    ..answersAskedHere.add(placeholder)
+    ..addMessages([userMessage, assistantPlaceholder]);
   final durableOptimisticMessages = List<ChatMessage>.unmodifiable(
     ref.read(chatMessagesProvider) as List<ChatMessage>,
   );
@@ -888,7 +853,7 @@ Future<void> durableSend(
         id: localId,
         title: title,
         model: selectedModel.id,
-        messages: durableOptimisticMessages,
+        messages: _asShown(ref, durableOptimisticMessages),
         folderId: pendingFolderId,
         chatParams: draftChatParams,
       );
@@ -1011,6 +976,9 @@ Future<void> durableSend(
     // The rows and the outbox operation are committed: the send is admitted,
     // whatever the drain below does. The placeholder above is only optimistic.
     sendHandle.accepted = true;
+    await _storedAhead(ahead, db, storedChatId, {
+      if (voiceReply == null) assistantMessageId,
+    });
     noteAnswerer(activeConversation.copyWith(id: storedChatId), db);
     if (onAdmissionCommitted != null) {
       onAdmissionCommitted(
@@ -1076,7 +1044,22 @@ Future<void> durableSend(
   } finally {
     await databaseLease?.release();
   }
-})));
+}))));
+
+/// [message] is in the outbox now: it goes on by itself, unless it waits behind another
+/// answer of its chat.
+Future<void> _storedAhead(
+  GoingMessage? message,
+  AppDatabase db,
+  String chatId,
+  Set<String> answers,
+) async {
+  if (message == null) return;
+  message.stored(chatId, answers);
+  final queue = await db.outboxDao.chatQueueWithCompletions(chatId);
+  final asked = queue.where((op) => op.kind == OutboxKind.requestCompletion.name);
+  if (asked.length > 1) message.end();
+}
 
 Map<String, dynamic> _buildDurableNewChatBlob({
   required String userMsgId,

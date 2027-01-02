@@ -170,7 +170,7 @@ ChatBranchService _chatBranchServiceFor(
       debugLabel: 'chat.branchGraph',
     ),
     rowsParseOffload: (response) => workerManager.schedule(
-      parseChatRowsWorker,
+      parsePulledChatWorker,
       response,
       debugLabel: 'chat.branchEnvelopeRows',
     ),
@@ -224,13 +224,15 @@ AppDatabase _requireBranchableChat(
 /// session change at any point aborts without writing. A response running on
 /// the chat blocks it with [ChatBranchFailure.responseRunning] and is never
 /// stopped. The visible transcript follows only while the user is still on that
-/// chat; it is rebuilt from the stored branch, never the other way round.
+/// chat; it is rebuilt from the stored branch, never the other way round. [stands] is
+/// asked as by [ChatBranchService.selectBranch].
 Future<ChatBranchSelection> selectChatBranch(
   dynamic ref, {
   required Conversation conversation,
   required String messageId,
   String? alternativeTo,
   ChatMutationOwnerToken? owner,
+  ChatBranchStands? stands,
 }) async {
   final token = owner ?? captureChatMutationOwner(ref, conversation);
   final database = _requireBranchableChat(ref, token, conversation);
@@ -244,6 +246,7 @@ Future<ChatBranchSelection> selectChatBranch(
         chatId: conversation.id,
         messageId: messageId,
         alternativeTo: alternativeTo,
+        stands: stands,
       );
   // A model pick names the prompts it was made over by id, so it keeps
   // applying to those on this branch too, and to no others.
@@ -329,9 +332,11 @@ Future<({String chatId, bool opened})> forkChatAtMessage(
   if (ref.read(isOnlineProvider) == false) {
     throw const ChatBranchException(ChatBranchFailure.offline);
   }
-  if (await ref.read(openWebUiChatImportAllowedProvider.future) != true) {
+  if (!await allowedNow(ref.read, openWebUiChatImportAllowedProvider)) {
     throw const ChatBranchException(ChatBranchFailure.forkForbidden);
   }
+  _requireBranchMutationContext(ref, token);
+  await sendQuestionsPutBack(ref, database, conversation.id);
   _requireBranchMutationContext(ref, token);
 
   final answerers = await _answerersOf(ref, token);
@@ -417,9 +422,11 @@ Future<String> cloneChatOnServer(
       notReached: true,
     );
   }
-  if (await ref.read(openWebUiChatImportAllowedProvider.future) != true) {
+  if (!await allowedNow(ref.read, openWebUiChatImportAllowedProvider)) {
     throw const ChatBranchException(ChatBranchFailure.forkForbidden);
   }
+  _requireBranchMutationContext(ref, token);
+  await sendQuestionsPutBack(ref, database, conversation.id);
   _requireBranchMutationContext(ref, token);
   try {
     await (ref.read(syncEngineProvider.notifier) as SyncEngine)
@@ -458,16 +465,16 @@ final class _Answerers {
 }
 
 /// Refuses the copy while nobody can say who answers its chat: it would look
-/// like a chat from before.
+/// like a chat from before. Where the account keeps no connections, only the
+/// model of this device it is on is at stake, and the copy is made without.
 Future<_Answerers> _answerersOf(
   dynamic ref,
   ChatMutationOwnerToken token,
 ) async {
-  if (!accountMayKeepConnections(ref.read)) return _Answerers(null);
   try {
     await readChatConnectionNotes(ref.read);
   } catch (_) {
-    throw const ChatBranchException(ChatBranchFailure.unavailable);
+    if (accountMayKeepConnections(ref.read)) throw const ChatBranchException(ChatBranchFailure.unavailable);
   }
   _requireBranchMutationContext(ref, token);
   return _Answerers(ref.read(chatConnectionNotesProvider.notifier));

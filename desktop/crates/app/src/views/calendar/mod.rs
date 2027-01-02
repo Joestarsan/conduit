@@ -19,8 +19,11 @@
 pub mod editor;
 pub mod event_sheet;
 pub mod format;
+mod header;
+mod make_default;
 pub mod new_calendar;
-mod stale;
+mod saved_behind;
+pub mod stale;
 
 use std::rc::Rc;
 
@@ -46,20 +49,20 @@ use crate::l10n::{ActiveL10n as _, L10n};
 use crate::shell::sheet::SheetSpec;
 use crate::stores::Stores;
 use crate::views::settings::controls;
+use crate::views::status::EndRoom;
 
 /// The calendars column's width.
 pub const CALENDARS_WIDTH: f32 = 224.;
+/// In a narrow window the calendars' names get shorter before the agenda is narrower.
+const AGENDA_MIN_WIDTH: f32 = 264.;
 const DAY_HEIGHT: f32 = 34.;
 const ITEM_HEIGHT: f32 = 50.;
-const NOTICE_HEIGHT: f32 = 44.;
 /// The agenda's width as the virtual list measures rows (it stretches).
 const AGENDA_WIDTH: f32 = 640.;
 
 /// One row of the agenda as drawn.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AgendaRow {
-    /// The agenda may be out of date.
-    Stale,
     Day(usize),
     /// An item under day `.0`, at `.1` among its items.
     Item(usize, usize),
@@ -68,9 +71,6 @@ pub enum AgendaRow {
 /// The agenda's rows, in order.
 pub fn agenda_rows(agenda: &CalendarAgenda) -> Vec<AgendaRow> {
     let mut rows = vec![];
-    if agenda.stale {
-        rows.push(AgendaRow::Stale);
-    }
     for (d, day) in agenda.days.iter().enumerate() {
         rows.push(AgendaRow::Day(d));
         for i in 0..day.items.len() {
@@ -174,12 +174,7 @@ impl CalendarPane {
 
     pub fn on_menu(&mut self, a: &CalendarMenu, window: &mut Window, cx: &mut Context<Self>) {
         match a.command.as_str() {
-            "make-default" => {
-                let id = a.id.clone();
-                self.stores
-                    .calendar
-                    .update(cx, |c, cx| c.make_default(&id, cx));
-            }
+            "make-default" => make_default::send(self.stores.clone(), a.id.clone(), cx),
             "only" => self.show_only(&a.id.clone(), cx),
             "open" => self.open(&a.id.clone(), window, cx),
             "edit" => editor::open(self.stores.clone(), Some(a.id.clone()), None, window, cx),
@@ -384,8 +379,14 @@ impl CalendarPane {
             crate::views::a11y::announce_row(&row, next, items.len(), cx);
         }
         self.selected = Some((key, day));
-        self.scroll
-            .scroll_to_item(row, gpui_kit::ScrollStrategy::Nearest);
+        let above = (self.agenda(cx)).map_or(0., |agenda| {
+            let rows = agenda_rows(&agenda);
+            rows.iter().take(row + 1).map(height_of).sum::<f32>()
+        });
+        if !EndRoom::clear(&self.scroll, px(above), cx) {
+            self.scroll
+                .scroll_to_item(row, gpui_kit::ScrollStrategy::Nearest);
+        }
         cx.notify();
     }
 
@@ -419,7 +420,7 @@ impl CalendarPane {
             .iter()
             .enumerate()
             .map(|(i, calendar)| {
-                let badges = badges(calendar, &l);
+                let badges = format::badges(calendar, &l);
                 let only = calendar.visible && shown <= 1;
                 let dot = format::parse_color(calendar.color.as_deref()).unwrap_or(r.text_faint);
                 let id = calendar.id.clone();
@@ -513,7 +514,7 @@ impl CalendarPane {
             .role(Role::List)
             .aria_label(SharedString::from(l.calendar_calendars_title()))
             .w(px(CALENDARS_WIDTH))
-            .flex_none()
+            .min_w(px(0.))
             .h_full()
             .flex()
             .flex_col()
@@ -558,6 +559,7 @@ impl CalendarPane {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .pb(crate::views::status::EndRoom::of(cx))
                     .px(px(6.))
                     .flex()
                     .flex_col()
@@ -586,118 +588,6 @@ impl CalendarPane {
             .into_any_element()
     }
 
-    fn header(&mut self, agenda: Option<&CalendarAgenda>, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.conduit().clone();
-        let r = t.roles;
-        let l = cx.l10n().clone();
-        let store = self.stores.calendar.read(cx);
-        let paging = store.paging;
-        let starts_today = store.starts_today();
-        let entity = cx.entity().downgrade();
-        let (prev_e, next_e, today_e, new_e) = (
-            entity.clone(),
-            entity.clone(),
-            entity.clone(),
-            entity.clone(),
-        );
-        let days = agenda.map(|a| a.day_count).unwrap_or(14);
-        let range = agenda
-            .map(|a| format::range_label(a, &l))
-            .unwrap_or_default();
-        div()
-            .flex_none()
-            .h(px(52.))
-            .px(px(16.))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .border_b_1()
-            .border_color(r.divider)
-            .child(
-                IconButton::new(
-                    "calendar-earlier",
-                    IconName::ChevronLeft,
-                    l.calendar_previous_days(days),
-                )
-                .size(28., 15.)
-                .round()
-                .shortcut(Some(area_keys(AreaKey::CalendarEarlier).into()))
-                .disabled(agenda.is_none())
-                .on_click(Rc::new(move |_, _, cx| {
-                    let _ = prev_e.update(cx, |p, cx| p.previous(cx));
-                })),
-            )
-            .child(
-                IconButton::new(
-                    "calendar-later",
-                    IconName::ChevronRight,
-                    l.calendar_next_days(days),
-                )
-                .size(28., 15.)
-                .round()
-                .shortcut(Some(area_keys(AreaKey::CalendarLater).into()))
-                .disabled(agenda.is_none())
-                .on_click(Rc::new(move |_, _, cx| {
-                    let _ = next_e.update(cx, |p, cx| p.next(cx));
-                })),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .pl(px(4.))
-                    .child(
-                        heading(
-                            "calendar-range",
-                            SharedString::from(range.clone()),
-                            2,
-                            t.metrics.body + 3.,
-                            FontWeight::SEMIBOLD,
-                            r.text,
-                        )
-                        .truncate(),
-                    )
-                    // The range is heard as the arrows move it, as the
-                    // phone's header is.
-                    .child(live_text(
-                        "calendar-range-live",
-                        (!range.is_empty()).then(|| range.into()),
-                        Priority::Medium,
-                    ))
-                    .when(paging, |d| {
-                        d.child(
-                            div()
-                                .id("calendar-paging")
-                                .role(Role::ProgressIndicator)
-                                .aria_label(SharedString::from(l.desktop_loading()))
-                                .text_size(px(t.metrics.small))
-                                .text_color(r.text_subtle)
-                                .child(SharedString::from(l.desktop_loading())),
-                        )
-                    }),
-            )
-            .child(
-                Button::new("calendar-today", l.calendar_today())
-                    .shortcut(area_keys(AreaKey::CalendarToday))
-                    .disabled(agenda.is_none() || starts_today)
-                    .on_click(Rc::new(move |_, _, cx| {
-                        let _ = today_e.update(cx, |p, cx| p.today(cx));
-                    })),
-            )
-            .child(
-                Button::new("calendar-add-event", l.calendar_add_event())
-                    .icon(IconName::Plus)
-                    .disabled(agenda.is_none_or(|a| !a.can_create))
-                    .on_click(Rc::new(move |_, window, cx| {
-                        let _ = new_e.update(cx, |p, cx| p.new_event(window, cx));
-                    })),
-            )
-            .into_any_element()
-    }
-
     fn render_rows(
         &mut self,
         range: std::ops::Range<usize>,
@@ -710,12 +600,12 @@ impl CalendarPane {
         let rows = agenda_rows(&agenda);
         range
             .map(|i| match rows.get(i) {
-                Some(AgendaRow::Stale) => self.stale_row(cx),
                 Some(AgendaRow::Day(d)) => self.day_row(&agenda, *d, cx),
                 Some(AgendaRow::Item(d, n)) => {
                     let item = agenda.days[*d].items[*n].clone();
                     self.item_row(&agenda, &item, *d, i, window, cx)
                 }
+                // The room at the end.
                 None => div().into_any_element(),
             })
             .collect()
@@ -815,6 +705,7 @@ impl CalendarPane {
         let menu_item = item.clone();
         div()
             .id(ElementId::NamedInteger("calendar-item".into(), row as u64))
+            .debug_selector(move || format!("calendar-row-{row}"))
             .role(Role::Row)
             .aria_label(SharedString::from(label))
             .aria_selected(selected)
@@ -963,7 +854,7 @@ impl CalendarPane {
             };
             return message(text, Some(("calendar-retry", l.desktop_try_again(), true)));
         }
-        if agenda.days.is_empty() && !agenda.stale {
+        if agenda.days.is_empty() {
             return message(
                 l.calendar_empty(),
                 agenda
@@ -971,19 +862,12 @@ impl CalendarPane {
                     .then(|| ("calendar-empty-add", l.calendar_add_event(), false)),
             );
         }
+        let rows = agenda_rows(agenda);
+        let heights = rows.iter().map(height_of);
+        let sizes = heights.map(|height| size(px(AGENDA_WIDTH), px(height)));
         let sizes = Rc::new(
-            agenda_rows(agenda)
-                .iter()
-                .map(|row| {
-                    size(
-                        px(AGENDA_WIDTH),
-                        px(match row {
-                            AgendaRow::Stale => NOTICE_HEIGHT,
-                            AgendaRow::Day(_) => DAY_HEIGHT,
-                            AgendaRow::Item(..) => ITEM_HEIGHT,
-                        }),
-                    )
-                })
+            sizes
+                .chain(EndRoom::row(AGENDA_WIDTH, cx))
                 .collect::<Vec<_>>(),
         );
         v_virtual_list(
@@ -999,22 +883,11 @@ impl CalendarPane {
     }
 }
 
-/// What a calendar's row says about it: Default, Shared, Read-only.
-fn badges(calendar: &CalendarDto, l: &L10n) -> String {
-    if calendar.scheduled {
-        return l.calendar_read_only_badge();
+fn height_of(row: &AgendaRow) -> f32 {
+    match row {
+        AgendaRow::Day(_) => DAY_HEIGHT,
+        AgendaRow::Item(..) => ITEM_HEIGHT,
     }
-    let mut out = vec![];
-    if calendar.owned && calendar.is_default {
-        out.push(l.calendar_default_badge());
-    }
-    if !calendar.owned {
-        out.push(l.calendar_shared_badge());
-    }
-    if !calendar.writable {
-        out.push(l.calendar_read_only_badge());
-    }
-    out.join(" · ")
 }
 
 /// A calendar's colour as a dot.
@@ -1028,12 +901,11 @@ pub fn color_dot(color: Hsla, size: f32) -> gpui_kit::Div {
         .border_color(with_alpha(gpui_kit::black(), 0.12))
 }
 
-/// What runs once a deleted event is gone (the sheet it was deleted from
-/// closing).
+/// What runs as an event is deleted (the sheet it was deleted from closing).
 pub type AfterDelete = Box<dyn FnOnce(&mut App)>;
 
 /// Asks before deleting `item`'s event (its whole series when it repeats),
-/// then deletes it. `after` runs once it is gone (the sheet closing).
+/// then deletes it. `after` runs then, before the server has answered.
 pub fn confirm_delete(
     stores: Stores,
     item: CalendarItemDto,
@@ -1069,19 +941,17 @@ pub fn confirm_delete(
         if !ask.await || cx.update(|cx| stores.calendar.read(cx).generation()) != generation {
             return;
         }
-        let result = rpc
-            .call::<methods::CalendarDeleteEvent>(&CalendarItemRef {
-                key: item.key.clone(),
-            })
-            .await;
+        // The daemon lists it no more at once, and again when the server refuses.
+        let call = rpc.call::<methods::CalendarDeleteEvent>(&CalendarItemRef {
+            key: item.key.clone(),
+        });
+        if let Some(after) = after {
+            cx.update(after);
+        }
+        let result = call.await;
         cx.update(|cx| match result {
             _ if stores.calendar.read(cx).generation() != generation => {}
-            Ok(agenda) => {
-                stores.calendar.update(cx, |c, cx| c.adopt(agenda, cx));
-                if let Some(after) = after {
-                    after(cx);
-                }
-            }
+            Ok(agenda) => stores.calendar.update(cx, |c, cx| c.adopt(agenda, cx)),
             Err(e) => {
                 let l = cx.l10n().clone();
                 let text = format::failure_text(&e, l.calendar_event_delete_failed(), &l);
@@ -1148,7 +1018,7 @@ impl Render for CalendarPane {
                     .role(Role::List)
                     .aria_label(SharedString::from(l.desktop_calendar_agenda()))
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(AGENDA_MIN_WIDTH))
                     .h_full()
                     .flex()
                     .flex_col()
@@ -1173,7 +1043,7 @@ mod tests {
     use super::*;
     use conduit_protocol::{CalendarAgendaDay, CalendarRowTimeDto, CalendarWallTime};
 
-    fn item(key: &str) -> CalendarItemDto {
+    pub(super) fn item(key: &str) -> CalendarItemDto {
         CalendarItemDto {
             key: key.into(),
             kind: "event".into(),
@@ -1223,14 +1093,12 @@ mod tests {
             items,
         };
         let agenda = CalendarAgenda {
-            stale: true,
             days: vec![day(vec![item("a"), item("b")]), day(vec![item("c")])],
             ..Default::default()
         };
         assert_eq!(
             agenda_rows(&agenda),
             [
-                AgendaRow::Stale,
                 AgendaRow::Day(0),
                 AgendaRow::Item(0, 0),
                 AgendaRow::Item(0, 1),
@@ -1240,7 +1108,7 @@ mod tests {
         );
     }
 
-    fn make_active(stores: &Stores, id: &str, vcx: &mut gpui_kit::VisualTestContext) {
+    pub(super) fn make_active(stores: &Stores, id: &str, vcx: &mut gpui_kit::VisualTestContext) {
         use crate::stores::accounts::tests::{account, list};
         stores.accounts.update(vcx, |a, cx| {
             a.adopt(
@@ -1432,9 +1300,11 @@ mod tests {
         let held = daemon.hold::<methods::CalendarDeleteEvent>();
         vcx.update(|window, cx| shown.update(cx, |e, cx| e.delete(window, cx)));
         vcx.run_until_parked();
-        // Meanwhile the sheet goes and the event editor comes up.
-        vcx.update(|_, cx| sheet::dismiss(cx));
-        vcx.run_until_parked();
+        // The sheet went with the press, and the event editor comes up.
+        assert!(
+            vcx.update(|_, cx| sheet::current::<event_sheet::EventSheet>(cx))
+                .is_none()
+        );
         let s = stores.clone();
         vcx.update(|window, cx| editor::open(s, None, None, window, cx));
         vcx.run_until_parked();
@@ -1475,8 +1345,9 @@ mod tests {
                 "calendars": []
             }))
         });
-        daemon.on::<methods::CalendarCheckDraft>(|p| {
-            Ok(serde_json::json!({"fields": p["fields"], "changed": true}))
+        // Without the daemon's word on what stops it, the form waits for the save.
+        daemon.on::<methods::CalendarCheckDraft>(|_| {
+            Err(conduit_daemon::protocol::error("rpc.timeout", "slow"))
         });
         daemon.on::<methods::CalendarSave>(|p| {
             Ok(serde_json::json!({"fields": p["fields"], "saved": true}))

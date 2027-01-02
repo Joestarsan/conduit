@@ -6,6 +6,14 @@ class Conversations extends _$Conversations {
   static const int _archivedPageSize = 200;
 
   int _databaseWatchGeneration = 0;
+
+  /// Whether the list is the demo's.
+  bool _ofDemo = false;
+
+  /// The chats of the demo that was left last, and which one it was: it can be back,
+  /// after a sign-in that was given up.
+  ({int run, List<Conversation> chats})? _demoLeft;
+  int _demoRun = 0;
   StreamSubscription<List<LocatedChatListEntry>>? _databaseSubscription;
   StreamSubscription<int>? _archivedCountSubscription;
   Future<void> _databaseWatchCancellation = Future<void>.value();
@@ -70,8 +78,23 @@ class Conversations extends _$Conversations {
       return const <Conversation>[];
     }
 
+    // The demo's chats are nowhere else. Not before the wait above: another read can
+    // begin during it.
+    if (_ofDemo && state.value != null) {
+      _demoLeft = (run: _demoRun, chats: state.value!);
+    }
+    _ofDemo = false;
+
     if (ref.watch(reviewerModeProvider)) {
-      final conversations = _demoConversations();
+      final run = ref.read(demoRunProvider);
+      final conversations = _demoLeft?.run == run
+          ? _demoLeft!.chats
+          : _demoConversations();
+      // At once: a read that begins before this one is through would take the rows
+      // of before for the demo's.
+      state = AsyncData(conversations);
+      _ofDemo = true;
+      _demoRun = run;
       // Force the next real database build to establish a fresh ownership
       // context. Demo rows must never become the retained fallback for a
       // production watch that fails before its first emission.
@@ -534,15 +557,16 @@ class Conversations extends _$Conversations {
     if (current == null || index == null || index < 0) {
       // Not listed yet: the stored row still moves up, and nothing else of
       // this copy is written.
-      _writeEnvelope(active, activityOnly: true);
+      _writeEnvelope(active, activityOnly: true, inBackground: true);
       return;
     }
     final summary = current[index].copyWith(
       updatedAt: active.updatedAt,
-      messages: const [],
+      // The demo has them nowhere else.
+      messages: demoIsOn(ref.read) ? active.messages : const [],
     );
     _replaceState([...current]..[index] = summary);
-    _writeEnvelope(summary, before: current[index]);
+    _writeEnvelope(summary, before: current[index], inBackground: true);
   }
 
   void updateConversation(
@@ -663,7 +687,7 @@ class Conversations extends _$Conversations {
         : _conversationIndexForSelection(current, id);
     final listed = index >= 0 ? current![index] : null;
     final db = _readDatabase(listed, identity);
-    final temporary = isTemporaryChat(rawId);
+    final temporary = isTemporaryChat(rawId) || demoIsOn(ref.read);
     if (db == null && !temporary) {
       return Future<void>.error(StateError('no database holds chat $rawId'));
     }
@@ -1077,6 +1101,19 @@ class Conversations extends _$Conversations {
   /// obsolete. Kept as a frozen no-op for callers.
   void trustConversation(String id) {}
 
+  /// The chats that [reads] says are read are stored so by now. The store's own
+  /// word of it comes a moment later.
+  void showStoredReads(bool Function(Conversation chat) reads) {
+    final current = state.asData?.value;
+    if (current == null) return;
+    _publishChanged([
+      for (final chat in current)
+        reads(chat) && (chat.lastReadAt?.isBefore(chat.updatedAt) ?? true)
+            ? chat.copyWith(lastReadAt: chat.updatedAt)
+            : chat,
+    ]);
+  }
+
   void _replaceState(List<Conversation> conversations) =>
       _publishChanged(_sortByUpdatedAt(conversations));
 
@@ -1087,10 +1124,12 @@ class Conversations extends _$Conversations {
     state = AsyncData<List<Conversation>>(rows);
   }
 
+  /// [inBackground] when nobody asked for it ([ChatLocks.runInBackground]).
   void _writeEnvelope(
     Conversation conversation, {
     Conversation? before,
     bool activityOnly = false,
+    bool inBackground = false,
   }) {
     // A LibreChat chat's rows are written by its own sync and mutations, in
     // its account's database; never here, and never to Open WebUI's.
@@ -1111,9 +1150,11 @@ class Conversations extends _$Conversations {
     final folderConversationRefresh = ref.read(
       _folderConversationRefreshTickProvider.notifier,
     );
+    final write = inBackground
+        ? locks.runInBackground<void>
+        : locks.runExclusive<void>;
     unawaited(
-      locks
-          .runExclusive(conversation.id, () async {
+      write(conversation.id, () async {
             if (before == null) {
               if (activityOnly ||
                   directLocal ||
@@ -1200,11 +1241,13 @@ class Conversations extends _$Conversations {
       title: 'Welcome to Conduit (Demo)',
       createdAt: DateTime.now().subtract(const Duration(minutes: 15)),
       updatedAt: DateTime.now().subtract(const Duration(minutes: 10)),
+      // Nothing keeps a read in the demo.
+      lastReadAt: DateTime.now(),
       messages: [
         ChatMessage(
           id: 'demo-msg-1',
           role: 'assistant',
-          content: '**Welcome to Conduit Demo Mode**\n\nThis is a demo for app review - responses are pre-written, not from real AI.\n\nTry these features:\n• Send messages\n• Attach images\n• Use voice input\n• Switch models (tap header)\n• Create new chats (menu)\n\nAll features work offline. No server needed.',
+          content: '**Welcome to Conduit Demo Mode**\n\nThis is a demo for app review - responses are pre-written, not from real AI.\n\nTry these features:\n• Send messages\n• Switch models\n• Create new chats\n\nIt all works offline. No server needed.',
           timestamp: DateTime.now().subtract(const Duration(minutes: 10)),
           model: 'Gemma 2 Mini (Demo)',
           isStreaming: false,
@@ -1265,118 +1308,6 @@ final class _ReadWrites {
   DateTime? get goingBackTo =>
       pending.fold(stored, (newest, read) => _latestDateTime(newest, read.$1));
 }
-
-final _folderConversationRefreshTickProvider =
-    NotifierProvider<_FolderConversationRefreshTick, int>(
-      _FolderConversationRefreshTick.new,
-    );
-
-class _FolderConversationRefreshTick extends Notifier<int> {
-  @override
-  int build() => 0;
-
-  void bump() => state++;
-
-  void bumpIfMounted() {
-    if (!ref.mounted) return;
-    bump();
-  }
-}
-
-/// One stream for all folders. As a value, so that a folder nobody listens to
-/// still hears it: Riverpod pauses a stream provider then.
-final _chatsBeingMovedChangesProvider = Provider(
-  (ref) => ref.watch(appDatabaseProvider)?.outboxDao.chatsBeingMovedChanges(),
-);
-
-/// Loads folder conversation summaries from the local database
-/// (CDT-RFC-001 Phase 1: per-folder server fetches are gone; pull sync keeps
-/// the rows fresh and `_folderConversationRefreshTickProvider` invalidates
-/// after pulls and mutations).
-final folderConversationSummariesProvider =
-    FutureProvider.family<List<Conversation>, String>((ref, folderId) async {
-      ref.watch(_folderConversationRefreshTickProvider);
-
-      if (!ref.watch(isAuthenticatedProvider2) ||
-          ref.watch(reviewerModeProvider)) {
-        return const <Conversation>[];
-      }
-
-      // Other users' chats never enter the local sync store (they are absent
-      // from `/api/v1/chats/` and must not be pushed or reconciled), so they
-      // are listed from the folder's shared-chats route, beside this user's own
-      // local rows (local wins on id). A folder shared TO this user is not
-      // shown without that route's answer: it would look complete.
-      final folder = ref
-          .watch(foldersProvider)
-          .asData
-          ?.value
-          .where((folder) => folder.id == folderId)
-          .firstOrNull;
-      final api = ref.watch(apiServiceProvider);
-      final isShared = folder?.shared ?? false;
-      final db = ref.watch(appDatabaseProvider);
-      // While a chat's move waits, its folder is the one here, whatever the
-      // server lists. Once one ends, either way, the folder is read again.
-      final outbox = api != null && folder != null ? db?.outboxDao : null;
-      final asked = outbox?.chatsBeingMoved();
-      final changes = outbox == null
-          ? null
-          : ref.watch(_chatsBeingMovedChangesProvider);
-      final moves = changes?.listen((now) async {
-        final same = const MapEquality<String, String?>()
-            .equals(now, await asked);
-        if (!same && ref.mounted) ref.invalidateSelf();
-      });
-      ref.onDispose(() => moves?.cancel());
-      List<Conversation> remote = const <Conversation>[];
-      if (api != null && folder != null) {
-        try {
-          final raw = await api.getSharedFolderChats(folderId);
-          remote = [
-            for (final item in raw)
-              Conversation.fromJson(parseConversationSummary(item)),
-          ];
-        } catch (error, stackTrace) {
-          // An owned folder still renders its local rows.
-          DebugLogger.error(
-            'shared-chats-failed',
-            scope: 'folders',
-            error: error,
-            stackTrace: stackTrace,
-            data: {'folderId': folderId, 'shared': isShared},
-          );
-          if (isShared) rethrow;
-        }
-      }
-      if (isShared && api == null) return remote;
-
-      final moving = await asked ?? const <String, String?>{};
-      if (db == null) {
-        return remote;
-      }
-
-      final entries = await db.chatsDao.getChatsInFolder(folderId);
-      final local = [
-        // The server lists this user's own chats there too. Only one it does
-        // not have yet, or not there, is missing.
-        for (final entry in entries)
-          if (!isShared ||
-              isTemporaryChat(entry.id) ||
-              moving.containsKey(entry.id))
-            withChatStorageProvenance(
-            conversationFromListEntry(entry),
-            ChatStorageKind.openWebUi,
-          ),
-      ];
-      if (remote.isEmpty) return local;
-      final localIds = {for (final c in local) c.id};
-      return [
-        ...local,
-        for (final c in remote)
-          if (!localIds.contains(c.id) && !moving.containsKey(c.id)) c,
-      ];
-    });
 
 /// True when [conversation] belongs to another user (reached through a shared
 /// folder), is one its server keeps for itself ([isUnlistedChat]), or was

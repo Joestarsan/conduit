@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 
 import 'package:conduit_core/features/hermes/models/hermes_config.dart';
 import 'package:conduit_core/features/hermes/models/hermes_chat_input.dart';
 import 'package:conduit_core/features/hermes/models/hermes_run_event.dart';
+import 'package:conduit_core/features/hermes/services/hermes_pending_decision_store.dart'
+    show HermesPendingDesktopDecision;
 
 final class HermesResponseStream {
   const HermesResponseStream({
@@ -10,6 +14,8 @@ final class HermesResponseStream {
     this.sessionId,
     this.promptAccepted,
     this.promptUnsure,
+    this.transcriptCut,
+    this.newestRowBefore,
   });
 
   final Stream<HermesRunEvent> events;
@@ -22,6 +28,15 @@ final class HermesResponseStream {
   /// Whether the prompt was sent, with no answer that says whether Hermes has
   /// it; never while it is accepted.
   final bool Function()? promptUnsure;
+
+  /// Whether the session's transcript was cut for the prompt, or may have been: what
+  /// comes after the cut is gone there, also where the prompt was refused then.
+  final bool Function()? transcriptCut;
+
+  /// The newest row the session held as the turn went out, 0 for none. What it
+  /// names is another turn's, also one that this device never read. Null where
+  /// Hermes can't say.
+  final Future<int?>? newestRowBefore;
 }
 
 final class HermesDesktopSessionOptions {
@@ -163,6 +178,51 @@ abstract interface class HermesDesktopTurnService
   });
 }
 
+/// Why a turn is cancelled that the person stops, and not what ends around it, such
+/// as its account or its connection.
+const String kHermesTurnStopped = 'stopped';
+
+final _unheardStops = Expando<Completer<void>>('hermes-stops-unheard');
+
+/// Completes once it isn't known whether Hermes goes on with the turn that [stop]
+/// stopped: it refused that, or didn't say in time that it heard it. Asked for before
+/// the turn has begun, as it can be stopped while its prompt is on its way.
+Future<void> hermesStopUnheard(CancelToken stop) =>
+    (_unheardStops[stop] ??= Completer()).future;
+
+void tellHermesStopUnheard(CancelToken stop) {
+  final told = _unheardStops[stop] ??= Completer();
+  if (!told.isCompleted) told.complete();
+}
+
+/// Why a turn is cancelled that ends here alone, as the app does: Hermes goes on
+/// with it, and is told nothing.
+const String kHermesTurnLeft = 'Left to Hermes';
+
+/// Whether [turn] was cancelled so, and not stopped.
+bool hermesTurnIsLeft(CancelToken? turn) =>
+    turn?.cancelError?.error == kHermesTurnLeft;
+
+/// The turns of a gateway's sessions, whoever asked for them.
+abstract interface class HermesSessionTurns {
+  /// Whether one runs in session [storedId], as last heard.
+  HermesDesktopTurnState turnStateFor(String storedId);
+
+  /// Stops the one that runs in session [storedId].
+  Future<void> interrupt(String storedId);
+}
+
+/// What a gateway's sessions wait for the person on, whoever asked there.
+abstract interface class HermesSessionPrompts implements HermesSessionTurns {
+  /// What session [storedId] waits on.
+  Future<List<HermesPendingDesktopDecision>> pendingDecisionsForSession(
+    String storedId,
+  );
+
+  /// Tells of a session that has something new to read, what it waits on included.
+  Stream<String> get transcriptChanges;
+}
+
 /// A Desktop Gateway a new session can be given the chat so far on: one
 /// without a session authority, whose create refuses that.
 abstract interface class HermesSessionHistoryService
@@ -280,6 +340,23 @@ final class HermesDecisionAlreadySettled implements Exception {
 
   @override
   String toString() => 'Hermes already settled this request.';
+}
+
+/// An answer was sent, and the connection ended or stayed silent before Hermes
+/// said that it took it.
+final class HermesDecisionAnswerUncertain implements Exception {
+  const HermesDecisionAnswerUncertain();
+
+  @override
+  String toString() => 'Hermes did not confirm the answer.';
+}
+
+/// Hermes couldn't be reached to send it an answer: nothing of that went out.
+final class HermesDecisionAnswerNotSent implements Exception {
+  const HermesDecisionAnswerNotSent();
+
+  @override
+  String toString() => 'The answer was not sent: Hermes was not reached.';
 }
 
 /// An answer was held back just before it was sent: the chat or card it

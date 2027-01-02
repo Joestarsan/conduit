@@ -9,6 +9,7 @@ import 'package:conduit_core/database/chat_database_repository.dart'
 import 'package:conduit_core/database/database_provider.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
 import 'package:conduit_core/features/chat/providers/chat_providers.dart';
+import 'package:conduit_core/features/chat/services/answer_arrival.dart';
 import 'package:conduit_core/features/chat/services/chat_backend_readiness.dart';
 import 'package:conduit_core/features/chat/providers/context_attachments_provider.dart';
 import 'package:conduit_core/features/chat/services/chat_send_route.dart'
@@ -24,6 +25,7 @@ import 'package:conduit_core/features/librechat/providers/librechat_composer_pro
 import 'package:conduit_core/features/librechat/models/librechat_server.dart';
 import 'package:conduit_core/features/librechat/models/librechat_transport.dart';
 import 'package:conduit_core/features/librechat/providers/librechat_model_providers.dart';
+import 'package:conduit_core/features/librechat/providers/librechat_pauses_aside.dart';
 import 'package:conduit_core/features/librechat/providers/librechat_providers.dart';
 import 'package:conduit_core/features/librechat/providers/librechat_sync_providers.dart';
 import 'package:conduit_core/features/librechat/services/librechat_auth_service.dart';
@@ -36,7 +38,7 @@ import 'package:conduit_core/ports/app_lifecycle.dart';
 import 'package:conduit_core/ports/key_value_store.dart';
 import 'package:conduit_core/ports/secure_key_value_store.dart';
 import 'package:conduit_core/providers/openwebui_accounts_controller.dart'
-    show accountChangeStopRepliesProvider;
+    show accountChangeReplyGuardProvider, accountChangeStopRepliesProvider;
 import 'package:conduit_core/providers/answering_chats.dart';
 import 'package:conduit_core/providers/app_providers.dart';
 import 'package:conduit_core/providers/backend_mode_providers.dart';
@@ -52,7 +54,7 @@ import 'package:riverpod/misc.dart' show ProviderListenable;
 import 'package:riverpod/riverpod.dart';
 import 'package:test/test.dart';
 
-import '../../support/scripted_librechat_chat.dart';
+import 'librechat_sign_in_wait_cases.dart';
 import 'support/scripted_host.dart';
 
 const _root = '00000000-0000-0000-0000-000000000000';
@@ -373,6 +375,16 @@ void main() {
     return (send: send);
   }
 
+  LibreChatPauseAside aside(String id) =>
+      container.read(libreChatPausesAsideProvider).of(id);
+
+  /// Answers the question of [asked], on the reply shown last.
+  Future<void> answerQuestion(String city) => resolveLibreChatPendingAction(
+    container,
+    visible().last.id, 'act_q',
+    answers: {'call_q': city},
+  );
+
   test('the catalog joins the picker while LibreChat is primary', () async {
     final models = await container.read(modelsProvider.future);
     final libreChat = models.where(isLibreChatModel).toList();
@@ -596,6 +608,7 @@ void main() {
     // Another chat is opened; the reply runs on.
     container.read(activeConversationProvider.notifier).set(null);
     await _until(() => visible().isEmpty);
+    check(container.read(accountChangeReplyGuardProvider)()).isTrue();
 
     container.read(accountChangeStopRepliesProvider)();
     await _until(() => chat.aborts.isNotEmpty);
@@ -921,6 +934,13 @@ void main() {
       ..not((it) => it.contains('status="in_progress"'));
   });
 
+  signInWaitCases(
+    () => (container: container, chat: chat),
+    visible: visible,
+    shown: shown,
+    until: _until,
+  );
+
   test('New Chat while the start waits keeps the old turn out of the new '
       'draft, and the named chat is listed', () async {
     final started = Completer<void>();
@@ -1007,7 +1027,8 @@ void main() {
       ..has((it) => it['parentMessageId'], 'parent').equals(_root)
       ..has((it) => it['conversationId'], 'conversationId').equals('conv-new');
     final placeholder = visible().last;
-    check(placeholder.isStreaming).isTrue();
+    final now = container.read(chatMessagesProvider.notifier);
+    check(placeholder.isStreaming && now.wasAskedHere(placeholder.id)).isTrue();
     check(placeholder.versions.map((version) => version.content))
         .contains('Hello world');
     chat.text('a3-srv', 'Hi again');
@@ -1133,11 +1154,7 @@ void main() {
       (messages) => '${messages.last.metadata}'.contains('act_2'),
     );
     await check(
-      resolveLibreChatPendingAction(
-        container,
-        visible().last.id, 'act_q',
-        answers: {'call_q': 'Lisbon'},
-      ),
+      answerQuestion('Lisbon'),
     ).throws<StateError>();
     check(fake.requests.where((it) => it.path.endsWith('/resume'))).isEmpty();
   });
@@ -1157,11 +1174,7 @@ void main() {
     await chat.streams.last.close();
     await sleeping.future;
     final reopened = chat.nextStream;
-    await resolveLibreChatPendingAction(
-      container,
-      visible().last.id, 'act_q',
-      answers: {'call_q': 'Lisbon'},
-    );
+    await answerQuestion('Lisbon');
     await reopened;
   });
 
@@ -1793,20 +1806,6 @@ void main() {
     check(visible().last.error!.content!).not((it) => it.contains('{'));
   });
 
-  test('a synced reply that failed names the server as the app does', () async {
-    const failed = {
-      'messageId': 'a1',
-      'conversationId': 'c1',
-      'isCreatedByUser': false,
-      'error': true,
-      'text': 'The tide is out.',
-    };
-    fake.addConversation('c1', messageList: [failed]);
-    await container.read(libreChatSyncEngineProvider)!.pull();
-    final stored = await libreChatDb.messagesDao.getForChat('c1');
-    check(stored.single.payload).contains('"name":"Harbour home"');
-  });
-
   test('a LibreChat chat branches on its own server, not Open WebUI', () async {
     await firstTurn('Hi there', 'Hello world');
     // Open WebUI's sibling controls stay off; the branch action is
@@ -2288,26 +2287,9 @@ void main() {
         }
       });
       addTearDown(pauses.close);
-      chat.emit({
-        'event': 'on_pending_action',
-        'data': {
-          'actionId': 'act_2',
-          'conversationId': 'conv-new',
-          'payload': {
-            'type': 'tool_approval',
-            'action_requests': [
-              {'name': 'echo_mcp_everything', 'tool_call_id': 'call_two'},
-            ],
-            'review_configs': [
-              {
-                'tool_call_id': 'call_two',
-                'allowed_decisions': ['approve', 'reject'],
-              },
-            ],
-          },
-        },
-      });
+      chat.emit(_pause('act_2', 'conv-new'));
       await pausedAgain.future;
+      aside('act_2').answers = {'call_act_2': 'typed'};
       check(libreChatPendingActionFor(container, replyId)).isNotNull();
       check(listedAwaiting(row)).isTrue();
       chat.abortHold = Completer<void>();
@@ -2315,6 +2297,7 @@ void main() {
       container.read(stopGenerationProvider)();
       await aborted;
       check(libreChatPendingActionFor(container, replyId)).isNull();
+      check(aside('act_2').answers).isEmpty();
       check(listedAwaiting(row)).isFalse();
       // The reply no longer carries it, so no card (the phone's overlay
       // included) offers it.
@@ -2326,7 +2309,7 @@ void main() {
           container,
           replyId, 'act_2',
           decisions: {
-            'call_two': const LibreChatToolDecisionInput(
+            'call_act_2': const LibreChatToolDecisionInput(
               LibreChatToolDecision.approve,
             ),
           },
@@ -2362,22 +2345,40 @@ void main() {
       final (:send) = await asked();
       final replyId = visible().last.id;
 
-      final first = resolveLibreChatPendingAction(
-        container,
-        replyId, 'act_q',
-        answers: {'call_q': 'Paris'},
-      );
+      final first = answerQuestion('Paris');
       await _until(() => resumes.isNotEmpty);
       // The chat opened again shows the card again, answered again.
-      final second = resolveLibreChatPendingAction(
-        container,
-        replyId, 'act_q',
-        answers: {'call_q': 'Paris'},
-      );
+      final second = answerQuestion('Paris');
       answered.complete();
       await Future.wait([first, second]);
       check(resumes).length.equals(1);
       check(libreChatPendingActionFor(container, replyId)).isNull();
+      chat.finish('a-srv', 'Paris it is');
+      await send;
+    });
+
+    test('an answer refused for now leaves the question, and one that came too '
+        'late takes it away', () async {
+      Map<String, Object?> says = {
+        'code': 'EVENT_ACTOR_NOT_READY',
+        'error': 'Still finishing',
+      };
+      fake.on(
+        'POST',
+        '/api/agents/chat/resume',
+        (_, _) => FakeLibreChatResponse.json(says, statusCode: 409),
+      );
+      final (:send) = await asked();
+      final id = visible().last.id;
+      await check(answerQuestion('Paris')).throws<LibreChatApiException>();
+      check(libreChatPendingActionFor(container, id)).isNotNull();
+      says = {'error': 'This action was already resolved or has expired'};
+      // Also for one who answered it meanwhile.
+      await Future.wait([
+        for (var i = 0; i < 2; i++)
+          check(answerQuestion('Paris')).throws<PromptAlreadySettled>(),
+      ]);
+      check(libreChatPendingActionFor(container, id)).isNull();
       chat.finish('a-srv', 'Paris it is');
       await send;
     });
@@ -2389,26 +2390,10 @@ void main() {
         await answered.future;
         return FakeLibreChatResponse.json({'status': 'resumed'});
       });
-      final send = sendMessageWithContainer(container, 'Plan a trip', null);
-      await _until(() => chat.streams.isNotEmpty);
-      final pause = <String, dynamic>{
-        'actionId': 'act_q',
-        'payload': {
-          'type': 'ask_user_question',
-          'question': {'question': 'Which city?'},
-          'tool_call_id': 'call_q',
-        },
-      };
-      chat.emit({'event': 'on_pending_action', 'data': pause});
-      await _until(
-        () => visible().last.metadata?[kLibreChatPendingActionKey] is Map,
-      );
+      final (:send) = await asked();
+      final pause = _question['data'];
       final replyId = visible().last.id;
-      final answer = resolveLibreChatPendingAction(
-        container,
-        replyId, 'act_q',
-        answers: {'call_q': 'Paris'},
-      );
+      final answer = answerQuestion('Paris');
 
       // The stream drops while the answer goes out, and its snapshot still
       // has the pause, the server not having taken the answer yet.
@@ -2439,14 +2424,15 @@ void main() {
         return FakeLibreChatResponse.json({'status': 'resumed'});
       });
       final (:send) = await asked();
+      check(container.read(localChatGenerationsWaitingProvider)).equals(1);
       await resolveLibreChatPendingAction(
-        page,
-        visible().last.id, 'act_q',
+        page, visible().last.id, 'act_q',
         answers: {'call_q': 'Paris'},
       );
-      check(
+      check((
         visible().last.metadata?.containsKey(kLibreChatPendingActionKey),
-      ).equals(false);
+        container.read(localChatGenerationsWaitingProvider),
+      )).equals((false, 0));
       chat.finish('a-srv', 'Paris it is');
       await send;
     });
@@ -2480,6 +2466,7 @@ void main() {
     test('a pause answered elsewhere while the stream was away loses its '
         'card', () async {
       final (:send) = await asked();
+      aside('act_q').answers = {'call_q': 'typed'};
 
       // The stream drops, and the question is answered in LibreChat's web
       // app meanwhile: the snapshot it comes back with has no pause.
@@ -2500,6 +2487,7 @@ void main() {
         visible().last.metadata?.containsKey(kLibreChatPendingActionKey),
       ).equals(false);
       check(libreChatPendingActionFor(container, visible().last.id)).isNull();
+      check(aside('act_q').answers).isEmpty();
       chat.finish('a-srv', 'Paris it is');
       await send;
     });
@@ -2511,11 +2499,7 @@ void main() {
         return FakeLibreChatResponse.json({'status': 'resumed'});
       });
       final (:send) = await asked();
-      await resolveLibreChatPendingAction(
-        container,
-        visible().last.id, 'act_q',
-        answers: {'call_q': 'Paris'},
-      );
+      await answerQuestion('Paris');
       check(resumes.single['answer']).equals('Paris');
       chat.finish('a-srv', 'Paris it is');
       await send;

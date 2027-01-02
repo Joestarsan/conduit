@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -12,10 +14,12 @@ import 'package:conduit_core/features/workspace/models/workspace_common.dart';
 
 import '../../../core/services/haptic_service.dart';
 import '../../../l10n/app_localizations.dart';
+import '../../../shared/services/navigation_service.dart';
 import '../../../shared/theme/theme_extensions.dart';
 import '../../../shared/utils/ui_utils.dart';
 import '../../../shared/widgets/adaptive_date_time_picker.dart';
 import '../../../shared/widgets/adaptive_selection_sheet.dart';
+import '../../../shared/widgets/closes_for_chat.dart';
 import '../../../shared/widgets/conduit_components.dart';
 import '../../../shared/widgets/discard_changes.dart';
 import '../../../shared/widgets/themed_sheets.dart';
@@ -30,18 +34,124 @@ import 'calendar_sheet_frame.dart';
 /// Creates an event, or edits [event], for the account [owner] that opened it.
 ///
 /// [event] must be the stored event, which for a recurring one is its series.
-/// Returns true once the server accepted the change. A refused save, including
-/// one for an account that has since changed, leaves every field as typed.
+/// Returns true once a new event or a change of one is on its way: the agenda has
+/// that at once, and a refusal is told over whatever is shown then, with the way back
+/// to the form as it was filled in ([draft]).
 Future<bool?> showCalendarEventEditor(
   BuildContext context, {
   required CalendarOwner owner,
   CalendarEventModel? event,
   CalendarWallTime? initialDay,
+  CalendarEventDraft? draft,
 }) {
   return ThemedSheets.showCustom<bool>(
     context: context,
-    builder: (_) =>
-        CalendarEventEditor(owner: owner, event: event, initialDay: initialDay),
+    routeSettings: const ClosesForChat(),
+    builder: (_) => CalendarEventEditor(
+      owner: owner,
+      event: event,
+      initialDay: initialDay,
+      draft: draft,
+    ),
+  );
+}
+
+/// Has the event [draft] is of made, once its form has closed.
+Future<void> _makeBehind(
+  ProviderContainer container,
+  CalendarOwner owner,
+  CalendarEventDraft draft, {
+  required CalendarZone zone,
+}) async {
+  final calendar = container.read(calendarAgendaProvider.notifier);
+  final (:event, :made) = calendar.makeEvent(
+    draft.toCreateForm(zone: zone),
+    owner: owner,
+    inPlaceOf: draft.original?.id,
+  );
+  try {
+    await made;
+  } catch (error) {
+    // With what was changed in it since; deleted since, nobody misses it.
+    final unmade = calendar.unmade(event.id);
+    if (unmade == null) return;
+    tellCalendarEventNotSaved(
+      container,
+      owner,
+      CalendarEventDraft.again(
+        unmade,
+        zone: zone,
+        names: {for (final a in draft.attendees) a.userId: a.name},
+      ),
+      error,
+      stillMeant: () => calendar.unmade(event.id) != null,
+    );
+  }
+}
+
+/// Sends the change that [draft] is of its event, once its form has closed.
+Future<void> _saveBehind(
+  ProviderContainer container,
+  CalendarOwner owner,
+  CalendarEventDraft draft, {
+  required CalendarZone zone,
+}) async {
+  final calendar = container.read(calendarAgendaProvider.notifier);
+  try {
+    await calendar.updateEvent(
+      draft.original!,
+      draft.toUpdate(zone: zone),
+      owner: owner,
+    );
+  } on CalendarEventNotMadeException {
+    // Told with the event.
+  } catch (error) {
+    tellCalendarEventNotSaved(container, owner, draft, error);
+  }
+}
+
+/// Says over the app that the event [draft] is of, or its change of one, was refused
+/// with [error], with the way back to the form as it was filled in, while it is
+/// [stillMeant].
+void tellCalendarEventNotSaved(
+  ProviderContainer container,
+  CalendarOwner owner,
+  CalendarEventDraft draft,
+  Object error, {
+  bool Function()? stillMeant,
+}) {
+  final calendar = container.read(calendarAgendaProvider.notifier);
+  final context = NavigationService.context;
+  if (context == null || !context.mounted || !calendar.isCurrentOwner(owner)) {
+    return;
+  }
+  final l10n = AppLocalizations.of(context)!;
+  AdaptiveSnackBar.show(
+    context,
+    message: calendarErrorText(l10n, error, fallback: l10n.calendarSaveFailed),
+    maxLines: AdaptiveSnackBar.foreignWordLines,
+    ownFirst: true,
+    type: AdaptiveSnackBarType.error,
+    duration: const Duration(seconds: 8),
+    action: switch (draft.original) {
+      null => l10n.calendarNewEventTitle,
+      final event when event.isRecurring => l10n.calendarEditSeriesTitle,
+      _ => l10n.calendarEditEventTitle,
+    },
+    onActionPressed: () {
+      final context = NavigationService.context;
+      if (context == null || !calendar.isCurrentOwner(owner)) return;
+      unawaited(
+        showCalendarEventEditor(
+          context,
+          owner: owner,
+          event: draft.original,
+          draft: draft,
+        ),
+      );
+    },
+    whileMeant: () =>
+        calendar.isCurrentOwner(owner) && (stillMeant?.call() ?? true),
   );
 }
 
@@ -51,11 +161,15 @@ class CalendarEventEditor extends ConsumerStatefulWidget {
     required this.owner,
     this.event,
     this.initialDay,
+    this.draft,
   });
 
   final CalendarOwner owner;
   final CalendarEventModel? event;
   final CalendarWallTime? initialDay;
+
+  /// The new event, or the change of [event], as it was filled in before.
+  final CalendarEventDraft? draft;
 
   @override
   ConsumerState<CalendarEventEditor> createState() =>
@@ -75,7 +189,6 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
 
   /// Names for people picked in this editor; the server returns none.
   final _names = <String, String>{};
-  bool _saving = false;
   String? _error;
 
   /// Whether the user typed in the title, so a missing one is pointed out.
@@ -99,6 +212,7 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
       );
     }
     _opened = _draft;
+    _draft = widget.draft ?? _draft;
     _title.text = _draft.title;
     _description.text = _draft.description;
     _location.text = _draft.location;
@@ -137,23 +251,14 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
     _error = null;
   });
 
-  void _requireOwner() {
-    if (!mounted || !_notifier.isCurrentOwner(widget.owner)) {
-      throw CalendarOwnerChangedException();
-    }
-  }
-
   /// Closes the editor, asking first when that would throw edits away. The
   /// question appears over [anchorContext], the button that asked to close.
   Future<void> _close({BuildContext? anchorContext}) async {
-    // A save on its way can't be called back, and its result closes the
-    // editor; a discard question asked meanwhile would be answered by it.
-    if (_saving) return;
     if (_dirty &&
         !await confirmDiscardChanges(context, anchorContext: anchorContext)) {
       return;
     }
-    if (mounted && !_saving) Navigator.of(context).pop();
+    if (mounted) Navigator.of(context).pop();
   }
 
   Future<void> _pickDate({required bool end}) async {
@@ -274,51 +379,25 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
   void _removePerson(CalendarDraftAttendee person) =>
       _update(_draft.removeAttendee(person.userId));
 
-  Future<void> _save() async {
-    if (_saving) return;
+  void _save() {
     final l10n = AppLocalizations.of(context)!;
     final draft = _draft;
     if (draft.issues.isNotEmpty) {
       setState(() => _saveAttempted = true);
       return;
     }
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
-    try {
-      final stored = draft.original;
-      if (stored == null) {
-        await _notifier.createEvent(
-          draft.toCreateForm(zone: _zone),
-          owner: widget.owner,
-        );
-      } else {
-        await _notifier.updateEvent(
-          stored,
-          draft.toUpdate(zone: _zone),
-          owner: widget.owner,
-        );
-      }
-      // A save accepted for the previous account stays accepted, but it must
-      // not close this editor as though it were for the signed-in one.
-      _requireOwner();
-      ConduitHaptics.success();
-      if (mounted) Navigator.of(context).pop(true);
-    } catch (error) {
-      // The form keeps everything that was typed, whatever the reason.
-      if (mounted) {
-        setState(
-          () => _error = calendarErrorText(
-            l10n,
-            error,
-            fallback: l10n.calendarSaveFailed,
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
+    if (!_notifier.isCurrentOwner(widget.owner)) {
+      setState(() => _error = l10n.calendarAccountChanged);
+      return;
     }
+    // One that was not made can't be changed, only made after all.
+    final original = draft.original;
+    final send = original == null || _notifier.isUnmade(original.id)
+        ? _makeBehind
+        : _saveBehind;
+    unawaited(send(ref.container, widget.owner, draft, zone: _zone));
+    ConduitHaptics.success();
+    Navigator.of(context).pop(true);
   }
 
   String _personName(AppLocalizations l10n, CalendarDraftAttendee person) =>
@@ -352,16 +431,17 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
     final calendarMissing =
         !noWritableCalendar &&
         issues.contains(CalendarDraftIssue.calendarRequired);
-    final canSave = !_saving && changed && issues.isEmpty;
+    final canSave = changed && issues.isEmpty;
     final whenNotes = [
       if (draft.repeat == CalendarRepeat.custom) l10n.calendarRepeatKept,
       if (draft.repeat != CalendarRepeat.none)
         l10n.calendarRecurrenceTimezoneNote,
     ];
 
+    final largest = MediaQuery.textScalerOf(context).scale(1) > 2;
+
     return DiscardChangesScope(
       dirty: dirty,
-      busy: _saving,
       child: CalendarSheetFrame(
         title: draft.isNew
             ? l10n.calendarNewEventTitle
@@ -369,7 +449,7 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
             ? l10n.calendarEditSeriesTitle
             : l10n.calendarEditEventTitle,
         onClose: _close,
-        holdDismiss: dirty || _saving,
+        holdDismiss: dirty,
         footer: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
@@ -385,8 +465,11 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
               ),
               const SizedBox(height: Spacing.sm),
             ],
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+            OverflowBar(
+              alignment: MainAxisAlignment.end,
+              overflowAlignment: OverflowBarAlignment.end,
+              spacing: Spacing.sm,
+              overflowSpacing: Spacing.sm,
               children: [
                 Builder(
                   builder: (cancelContext) => ConduitButton(
@@ -394,31 +477,27 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
                     text: l10n.cancel,
                     isSecondary: true,
                     isCompact: true,
-                    onPressed: _saving
-                        ? null
-                        : () => _close(anchorContext: cancelContext),
+                    onPressed: () => _close(anchorContext: cancelContext),
                   ),
                 ),
-                const SizedBox(width: Spacing.sm),
                 ConduitButton(
                   key: const Key('calendar-editor-save'),
                   text: l10n.save,
                   isCompact: true,
-                  isLoading: _saving,
                   onPressed: canSave ? _save : null,
                 ),
               ],
             ),
           ],
         ),
-        child: ListView(
+        body: (controller) => ListView(
+          controller: controller,
           shrinkWrap: true,
           children: [
             ConduitInput(
               key: const Key('calendar-editor-title'),
               controller: _title,
               label: l10n.calendarFieldTitle,
-              enabled: !_saving,
               autofocus: draft.isNew,
               textInputAction: TextInputAction.next,
               errorText: titleError,
@@ -432,7 +511,6 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
               key: const Key('calendar-editor-location'),
               controller: _location,
               label: l10n.calendarFieldLocation,
-              enabled: !_saving,
               textInputAction: TextInputAction.next,
               onChanged: (value) => _update(_draft.copyWith(location: value)),
             ),
@@ -445,9 +523,8 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
                     key: const Key('calendar-editor-all-day'),
                     value: draft.allDay,
                     semanticLabel: l10n.calendarFieldAllDay,
-                    onChanged: _saving
-                        ? null
-                        : (value) => _update(_draft.copyWith(allDay: value)),
+                    onChanged: (value) =>
+                        _update(_draft.copyWith(allDay: value)),
                   ),
                   preserveTrailingSemantics: true,
                 ),
@@ -458,11 +535,9 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
                   timeKey: const Key('calendar-editor-start-time'),
                   wall: start,
                   allDay: draft.allDay,
-                  onPickDate: _saving ? null : () => _pickDate(end: false),
-                  onPickTime: _saving ? null : () => _pickTime(end: false),
-                  onChanged: _saving
-                      ? null
-                      : (wall) => _setBoundary(wall, end: false),
+                  onPickDate: () => _pickDate(end: false),
+                  onPickTime: () => _pickTime(end: false),
+                  onChanged: (wall) => _setBoundary(wall, end: false),
                 ),
                 if (end == null)
                   UtilityRow(
@@ -474,9 +549,7 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
                         android: Icons.add_circle_outline,
                       ),
                     ),
-                    onTap: _saving
-                        ? null
-                        : () => _update(_draft.copyWith(end: _draft.start)),
+                    onTap: () => _update(_draft.copyWith(end: _draft.start)),
                   )
                 else ...[
                   _BoundaryRow(
@@ -487,11 +560,9 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
                     wall: end,
                     allDay: draft.allDay,
                     invalid: endBeforeStart,
-                    onPickDate: _saving ? null : () => _pickDate(end: true),
-                    onPickTime: _saving ? null : () => _pickTime(end: true),
-                    onChanged: _saving
-                        ? null
-                        : (wall) => _setBoundary(wall, end: true),
+                    onPickDate: () => _pickDate(end: true),
+                    onPickTime: () => _pickTime(end: true),
+                    onChanged: (wall) => _setBoundary(wall, end: true),
                   ),
                   UtilityRow(
                     key: const Key('calendar-editor-remove-end'),
@@ -502,23 +573,26 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
                         android: Icons.remove_circle_outline,
                       ),
                     ),
-                    onTap: _saving
-                        ? null
-                        : () => _update(_draft.copyWith(clearEnd: true)),
+                    onTap: () => _update(_draft.copyWith(clearEnd: true)),
                   ),
                 ],
                 UtilityRow(
                   key: const Key('calendar-editor-repeat'),
                   title: l10n.calendarFieldRepeat,
-                  status: Text(
-                    repeatLabel(l10n, draft.repeat),
-                    key: const Key('calendar-editor-repeat-value'),
-                    style: theme.bodyMedium?.copyWith(
-                      color: theme.textSecondary,
-                    ),
-                  ),
+                  // Below the title in the largest text: beside it, neither
+                  // has room for a long word.
+                  subtitle: largest ? repeatLabel(l10n, draft.repeat) : null,
+                  status: largest
+                      ? null
+                      : Text(
+                          repeatLabel(l10n, draft.repeat),
+                          key: const Key('calendar-editor-repeat-value'),
+                          style: theme.bodyMedium?.copyWith(
+                            color: theme.textSecondary,
+                          ),
+                        ),
                   showChevron: true,
-                  onTap: _saving ? null : _pickRepeat,
+                  onTap: _pickRepeat,
                 ),
               ],
             ),
@@ -567,7 +641,7 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
                     calendar?.name ?? l10n.calendarChooseCalendar,
                   ].join('. '),
                   showChevron: true,
-                  onTap: _saving ? null : _pickCalendar,
+                  onTap: _pickCalendar,
                 ),
               ],
             ),
@@ -609,7 +683,7 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
                         _personName(l10n, person),
                       ),
                       isCompact: true,
-                      onPressed: _saving ? null : () => _removePerson(person),
+                      onPressed: () => _removePerson(person),
                     ),
                     preserveTrailingSemantics: true,
                   ),
@@ -622,7 +696,7 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
                       android: Icons.person_add_alt_1_outlined,
                     ),
                   ),
-                  onTap: _saving ? null : _addPeople,
+                  onTap: _addPeople,
                 ),
               ],
             ),
@@ -633,7 +707,6 @@ class _CalendarEventEditorState extends ConsumerState<CalendarEventEditor> {
               label: l10n.calendarFieldDescription,
               minLines: 3,
               maxLines: 6,
-              enabled: !_saving,
               onChanged: (value) =>
                   _update(_draft.copyWith(description: value)),
             ),
@@ -698,18 +771,47 @@ class _BoundaryRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final native = AdaptiveCompactDatePicker.isSupported;
-    return UtilityRow(
-      title: label,
-      semanticLabel: label,
-      // The system pills are wider than Flutter's: give them the room to keep
-      // a two-digit day and the time on one line, as Calendar does.
-      titleFlex: native ? 1 : 2,
-      statusFlex: native ? 4 : 5,
-      preserveTrailingSemantics: true,
-      status: Wrap(
-        alignment: WrapAlignment.end,
-        spacing: Spacing.xs,
-        children: native ? _nativePills() : _pickerButtons(context),
+    return Semantics(
+      label: label,
+      explicitChildNodes: true,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          minWidth: double.infinity,
+          minHeight: context.usesCupertinoChrome
+              ? TouchTarget.comfortable
+              : TouchTarget.minimum,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Spacing.md,
+            vertical: Spacing.sm,
+          ),
+          // The day and the time go below a label that large text or a long
+          // word leaves no room for beside them.
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: Spacing.md,
+            runSpacing: Spacing.xs,
+            children: [
+              ExcludeSemantics(
+                child: Text(
+                  label,
+                  style: AppTypography.bodyMediumStyle.copyWith(
+                    color: context.conduitTheme.textPrimary,
+                    fontWeight: context.usesCupertinoChrome
+                        ? FontWeight.w400
+                        : FontWeight.w600,
+                  ),
+                ),
+              ),
+              Wrap(
+                spacing: Spacing.xs,
+                children: native ? _nativePills() : _pickerButtons(context),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

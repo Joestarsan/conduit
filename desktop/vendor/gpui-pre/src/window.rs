@@ -1246,7 +1246,12 @@ pub struct Window {
     /// newly focused element is brought ([`Window::set_focus_reveal_inset`]),
     /// and the focus change last revealed.
     focus_reveal_inset: Option<Pixels>,
+    /// Conduit patch 18: where keys and actions start while the focused
+    /// element isn't drawn ([`Window::set_undrawn_focus_home`]).
+    undrawn_focus_home: Option<FocusHandle>,
     focus_revealed_generation: Option<u64>,
+    /// The autoscroll requested is that of the focused element.
+    focus_asks: bool,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
     /// window, so that only actual changes are forwarded (reconfiguring a live
     /// input session can restart the IME connection).
@@ -2387,7 +2392,9 @@ impl Window {
             element_opacity: 1.0,
             requested_autoscroll: None,
             focus_reveal_inset: None,
+            undrawn_focus_home: None,
             focus_revealed_generation: None,
+            focus_asks: false,
             last_text_input_configuration: None,
             focused_text_input: None,
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
@@ -4499,8 +4506,11 @@ impl Window {
         // Conduit patch 8: the accessibility nodes a discarded prepaint
         // pushed go with it, or the retry pushes duplicates.
         let a11y_at = self.a11y.nodes.checkpoint();
+        // Conduit patch 16: so do the texts it placed.
+        let texts_at = crate::elements::watched_texts();
         let result = f(self);
         if result.is_err() {
+            crate::elements::forget_watched_texts(texts_at);
             self.a11y.nodes.rewind(a11y_at);
             self.next_frame.hitboxes.truncate(index.hitboxes_index);
             self.next_frame
@@ -4528,6 +4538,7 @@ impl Window {
     pub fn request_autoscroll(&mut self, bounds: Bounds<Pixels>) {
         self.invalidator.debug_assert_prepaint();
         self.requested_autoscroll = Some(bounds);
+        self.focus_asks = false;
     }
 
     /// Conduit patch 3: when keyboard focus moves, the element taking it asks
@@ -4538,6 +4549,14 @@ impl Window {
     /// leaves scrolling alone.
     pub fn set_focus_reveal_inset(&mut self, inset: Option<Pixels>) {
         self.focus_reveal_inset = inset;
+    }
+
+    /// Conduit patch 18: keys and actions start at the element with `home`
+    /// while what has focus isn't drawn, as an item scrolled out of a
+    /// [`crate::List`], or nothing has it. Focus itself stays. `None` (the
+    /// default) starts them at the window's first element.
+    pub fn set_undrawn_focus_home(&mut self, home: Option<FocusHandle>) {
+        self.undrawn_focus_home = home;
     }
 
     /// Conduit patch 3: called from a focused element's prepaint with its
@@ -4558,6 +4577,17 @@ impl Window {
             return;
         }
         self.request_autoscroll(bounds.dilate(inset));
+        self.focus_asks = true;
+    }
+
+    /// Conduit patch 3: called from a container that went to another place in
+    /// this frame, as the autoscroll it took came. A focused element that
+    /// asked for it does so once more in the next.
+    pub(crate) fn reveal_focused_again(&mut self) {
+        if std::mem::take(&mut self.focus_asks) {
+            self.focus_revealed_generation = None;
+            self.request_animation_frame();
+        }
     }
 
     /// This method can be called from a containing element such as [`crate::List`] to support the autoscroll behavior
@@ -6828,13 +6858,14 @@ impl Window {
     }
 
     fn focus_node_id_in_rendered_frame(&self, focus_id: Option<FocusId>) -> DispatchNodeId {
+        let tree = &self.rendered_frame.dispatch_tree;
         focus_id
-            .and_then(|focus_id| {
-                self.rendered_frame
-                    .dispatch_tree
-                    .focusable_node_id(focus_id)
+            .and_then(|focus_id| tree.focusable_node_id(focus_id))
+            .or_else(|| {
+                let home = self.undrawn_focus_home.as_ref()?;
+                tree.focusable_node_id(home.id)
             })
-            .unwrap_or_else(|| self.rendered_frame.dispatch_tree.root_node_id())
+            .unwrap_or_else(|| tree.root_node_id())
     }
 
     fn dispatch_action_on_node(

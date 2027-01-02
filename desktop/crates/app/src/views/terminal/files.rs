@@ -7,6 +7,8 @@
 //! renames, ⌘⌫ deletes, Space shows the file. Rename and New Folder edit the
 //! name in place; Delete asks first, in a sheet.
 
+mod changes;
+
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -28,9 +30,10 @@ use gpui_kit::{
 
 use crate::actions::StopGenerating;
 use crate::l10n::ActiveL10n as _;
-use crate::shell::sheet::{SheetSpec, present_sheet};
+use crate::shell::sheet::SheetSpec;
 use crate::stores::Stores;
 use crate::stores::accounts::InSession;
+use crate::views::status::EndRoom;
 use crate::views::terminal::names::{spelled_out_name, undisguised_name};
 use crate::views::terminal::viewer::{Turn, Until};
 
@@ -139,7 +142,16 @@ pub struct FilesView {
     /// [`Self::path`].
     opened: bool,
     path: String,
+    /// The files as they show: [`Self::listed`] with [`Self::changes`].
     entries: Vec<TerminalEntry>,
+    listed: Vec<TerminalEntry>,
+    changes: Vec<changes::Change>,
+    /// What [`Self::listed`] held last was deleted or renamed here: none left is known.
+    emptied: bool,
+    /// How many changes were asked for.
+    changed: u64,
+    /// The end of the last one.
+    last_change: Option<futures::channel::oneshot::Receiver<()>>,
     loading: bool,
     failed: bool,
     selected: Option<String>,
@@ -148,6 +160,9 @@ pub struct FilesView {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     generation: u64,
+    /// Somebody asked for the files as they are shown now, and has no answer yet: a
+    /// read of the page's own that overtakes theirs answers for it.
+    asked_in: Option<InSession>,
     _tasks: Vec<Task<()>>,
     esc_key: crate::views::esc_key::EscKey,
     _subscriptions: Vec<Subscription>,
@@ -161,6 +176,11 @@ pub struct NeedsTerminal {
 }
 
 impl EventEmitter<NeedsTerminal> for FilesView {}
+
+/// The files listed couldn't be read again, which nobody had asked for.
+pub struct NotReadAgain;
+
+impl EventEmitter<NotReadAgain> for FilesView {}
 
 impl Focusable for FilesView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -178,6 +198,11 @@ impl FilesView {
             opened: false,
             path: "/".into(),
             entries: vec![],
+            listed: vec![],
+            changes: vec![],
+            emptied: false,
+            changed: 0,
+            last_change: None,
             loading: false,
             failed: false,
             selected: None,
@@ -186,6 +211,7 @@ impl FilesView {
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             generation: 0,
+            asked_in: None,
             _tasks: vec![],
             esc_key: crate::views::esc_key::EscKey::new(cx),
             _subscriptions: vec![],
@@ -215,6 +241,9 @@ impl FilesView {
     /// Starts on `cwd` of the terminal `handle` names, or goes on in the folder
     /// shown where the page's terminal was attached again.
     pub fn open(&mut self, handle: String, cwd: String, cx: &mut Context<Self>) {
+        if self.handle.as_ref() != Some(&handle) {
+            self.forget_changes();
+        }
         self.handle = Some(handle);
         self.handle_gone = false;
         self.home = as_dir(&cwd);
@@ -242,8 +271,12 @@ impl FilesView {
     /// There is no terminal to show the files of.
     pub fn lost(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
+        self.asked_in = None;
         self.handle = None;
         self.entries.clear();
+        self.listed.clear();
+        self.emptied = false;
+        self.forget_changes();
         self.loading = false;
         self.failed = true;
         cx.notify();
@@ -258,6 +291,8 @@ impl FilesView {
         self.selected = None;
         self.editing = None;
         self.entries.clear();
+        self.listed.clear();
+        self.emptied = false;
         self.load(asked, cx);
         self.watch(cx);
     }
@@ -280,14 +315,26 @@ impl FilesView {
     /// read, and what changes from now on is heard of again.
     pub fn reconnected(&mut self, cx: &mut Context<Self>) {
         self.watch(cx);
-        self.refresh(cx);
+        self.follow(cx);
     }
 
+    /// Somebody asks for the files again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.load(true, cx);
     }
 
+    /// Reads the files again as they may have changed.
+    pub fn follow(&mut self, cx: &mut Context<Self>) {
+        self.read(true, true, cx);
+    }
+
     fn load(&mut self, asked: bool, cx: &mut Context<Self>) {
+        self.read(asked, false, cx);
+    }
+
+    /// `asked` has a terminal that is gone attached again. `following`, only the
+    /// page knows whether a failure is to be told ([`NotReadAgain`]).
+    fn read(&mut self, asked: bool, following: bool, cx: &mut Context<Self>) {
         let Some(handle) = self.handle.clone() else {
             if self.failed {
                 cx.emit(NeedsTerminal { asked });
@@ -300,6 +347,10 @@ impl FilesView {
         self.generation += 1;
         let generation = self.generation;
         let began = InSession::now(&self.stores.accounts, cx);
+        // Every change of the terminal or the folder comes by here, not following.
+        if !following {
+            self.asked_in = asked.then(|| began.clone());
+        }
         self.loading = true;
         cx.notify();
         let rpc = self.stores.connection.read(cx).rpc();
@@ -314,10 +365,13 @@ impl FilesView {
                     return;
                 }
                 f.loading = false;
+                let waited_for = f.asked_in.take().is_some_and(|asked| asked.lasts(cx));
                 match result {
                     Ok(listing) => {
                         f.failed = false;
-                        f.entries = listing.entries;
+                        f.listed = listing.entries;
+                        f.emptied = false;
+                        f.show_listed();
                         if f.selected
                             .as_ref()
                             .is_some_and(|s| !f.entries.iter().any(|e| &e.path == s))
@@ -333,8 +387,10 @@ impl FilesView {
                         }
                         f.handle_gone |= super::viewer::handle_is_missing(&e);
                         if !f.says_failed() && !over(&began, &e, cx) {
-                            let text = cx.l10n().terminal_failed_to_load_files();
-                            f.toast(text, cx);
+                            match following && !waited_for {
+                                true => cx.emit(NotReadAgain),
+                                false => f.say_not_read(cx),
+                            }
                         }
                     }
                 }
@@ -347,7 +403,18 @@ impl FilesView {
     /// Whether the list itself says that the files could not be read, in their
     /// place.
     fn says_failed(&self) -> bool {
-        self.failed && self.entries.is_empty()
+        self.failed && self.entries.is_empty() && !self.is_emptied()
+    }
+
+    /// Whether nothing is shown as all that was listed went here: that is known,
+    /// whether or not the folder can be read again.
+    fn is_emptied(&self) -> bool {
+        self.entries.is_empty() && (self.emptied || !self.listed.is_empty())
+    }
+
+    pub fn say_not_read(&self, cx: &mut Context<Self>) {
+        let text = cx.l10n().terminal_failed_to_load_files();
+        self.toast(text, cx);
     }
 
     fn toast(&self, text: String, cx: &mut Context<Self>) {
@@ -356,8 +423,9 @@ impl FilesView {
         });
     }
 
+    /// The entry at `path`, where something can be done with it.
     fn entry(&self, path: &str) -> Option<&TerminalEntry> {
-        self.entries.iter().find(|e| e.path == path)
+        (self.entries.iter()).find(|e| e.path == path && !self.is_coming(path))
     }
 
     // ── Commands ────────────────────────────────────────────────────────
@@ -513,7 +581,8 @@ impl FilesView {
                     true => cx.l10n().server_takes_files_https_only(),
                     false => cx.l10n().terminal_upload_failed(),
                 });
-                f.changed(&began, failed, cx);
+                f.busy = false;
+                f.read_after(&began, failed, cx);
             })
             .ok();
         }));
@@ -646,7 +715,7 @@ impl FilesView {
             l.cancel(),
         )
         .destructive();
-        let answer = present_sheet(window, spec, cx);
+        let answer = crate::views::sheet::ask_for_account(&self.stores, window, spec, cx);
         let began = InSession::now(&self.stores.accounts, cx);
         let place = self.place();
         cx.spawn(async move |this, cx| {
@@ -674,45 +743,10 @@ impl FilesView {
         .detach();
     }
 
-    fn file_action(
-        &mut self,
-        op: TerminalFileOp,
-        path: String,
-        destination: Option<String>,
-        failed: String,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(handle) = self.handle.clone() else {
-            return;
-        };
-        let rpc = self.stores.connection.read(cx).rpc();
-        let call = rpc.call::<methods::TerminalFileAction>(&TerminalFileAction {
-            handle,
-            op,
-            path,
-            destination,
-        });
-        let began = InSession::now(&self.stores.accounts, cx);
-        self.busy = true;
-        cx.notify();
-        self._tasks.push(cx.spawn(async move |this, cx| {
-            let result = call.await;
-            this.update(cx, |f, cx| {
-                let failed = result.err().and_then(|e| {
-                    log::warn!("terminal.fileAction: {e}");
-                    (!over(&began, &e, cx)).then_some(failed)
-                });
-                f.changed(&began, failed, cx);
-            })
-            .ok();
-        }));
-    }
-
     /// A change of this folder's files asked for in `began` has ended: reads
     /// the folder again, and says what `failed`. Once that session is over it
     /// does neither: nobody is left to tell whether it was done.
-    fn changed(&mut self, began: &InSession, failed: Option<String>, cx: &mut Context<Self>) {
-        self.busy = false;
+    fn read_after(&mut self, began: &InSession, failed: Option<String>, cx: &mut Context<Self>) {
         cx.notify();
         if !began.lasts(cx) {
             return;
@@ -801,8 +835,13 @@ impl FilesView {
             Some(i) => (i as isize + by).clamp(0, self.entries.len() as isize - 1) as usize,
         };
         self.selected = Some(self.entries[next].path.clone());
-        self.scroll
-            .scroll_to_item(next, gpui_kit::ScrollStrategy::Nearest);
+        // A folder being named has the first row; no key comes here then.
+        let bottom = px((next + 1) as f32 * ROW_HEIGHT);
+        let scroll = self.scroll.0.borrow().base_handle.clone();
+        if !EndRoom::clear(&scroll, bottom, cx) {
+            self.scroll
+                .scroll_to_item(next, gpui_kit::ScrollStrategy::Nearest);
+        }
         cx.notify();
     }
 
@@ -1076,7 +1115,9 @@ impl Render for FilesView {
             };
             rows.push(RowData::Entry(entry.clone(), edit));
         }
-        let count = rows.len();
+        // Rows of one height: as many empty ones as the room at the end takes.
+        let room = (f32::from(EndRoom::of(cx)) / ROW_HEIGHT).ceil() as usize;
+        let count = rows.len() + if rows.is_empty() { 0 } else { room };
         let selected = self.selected.clone();
         let focused = self.focus.contains_focused(window, cx);
         let weak = cx.entity().downgrade();
@@ -1085,7 +1126,10 @@ impl Render for FilesView {
             let rows = rows.clone();
             move |range, _window, cx| {
                 range
-                    .map(|i| file_row(&rows[i], i, selected.as_deref(), focused, &weak, cx))
+                    .map(|i| match rows.get(i) {
+                        Some(row) => file_row(row, i, selected.as_deref(), focused, &weak, cx),
+                        None => div().h(px(ROW_HEIGHT)).into_any_element(),
+                    })
                     .collect::<Vec<_>>()
             }
         })
@@ -1094,10 +1138,10 @@ impl Render for FilesView {
         .min_h_0();
         // A new folder being named is the first row, and the failure below it.
         let naming = self.editing.is_some();
-        let empty = if self.entries.is_empty() && (!naming || self.failed) {
-            let text = if (!ready && !self.failed) || self.loading {
+        let empty = if self.entries.is_empty() && (!naming || self.says_failed()) {
+            let text = if (!ready && !self.failed) || (self.loading && !self.is_emptied()) {
                 Some(l.desktop_loading())
-            } else if self.failed {
+            } else if self.says_failed() {
                 Some(l.terminal_failed_to_load_files())
             } else {
                 Some(l.terminal_no_files())
@@ -1230,6 +1274,7 @@ fn file_row(
     };
     let mut d = div()
         .id(SharedString::from(format!("terminal-file-{index}")))
+        .debug_selector(|| format!("page-row-{index}"))
         .role(Role::ListBoxOption)
         .aria_label(SharedString::from(label))
         .aria_selected(is_selected)

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -16,6 +17,7 @@ import 'markdown_compile_service.dart';
 import 'markdown_display_part.dart';
 import 'markdown_document_controller.dart';
 import 'markdown_render_gate.dart';
+import 'answer_keeper.dart';
 import 'markdown_loading_skeleton.dart';
 
 import 'package:conduit_core/utils/streaming_markdown_preparation.dart';
@@ -23,9 +25,11 @@ import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 import 'package:conduit/features/chat/widgets/visualization_tool_call.dart'
     show VisualizationSlot;
 
+import 'renderer/latex_rendering_server.dart';
 import 'renderer/block_renderer.dart';
 import 'renderer/chunked_block_column.dart';
 import 'renderer/conduit_markdown_widget.dart';
+import 'renderer/fading_words.dart';
 
 const int _streamingDiagnosticsSampleInterval = 16;
 
@@ -104,7 +108,14 @@ class StreamingMarkdownWidget extends ConsumerStatefulWidget {
     this.onSourceTap,
     this.askConduitComposerTargetId,
     this.stateScopeId,
+    this.answerId,
+    this.keeper,
     this.enableStreamingTextFade = true,
+    this.isFirst = true,
+    this.isLast = true,
+    this.isSelectable = true,
+    this.isNew = false,
+    this.fadingOrder,
     this.debugTreatAsWidgetTest,
     this.debugRenderInterval,
     this.debugOnCompiledViewMounted,
@@ -134,11 +145,29 @@ class StreamingMarkdownWidget extends ConsumerStatefulWidget {
   /// Optional scope used to preserve state for remounted markdown blocks.
   final String? stateScopeId;
 
+  /// The answer the text is of. When only [stateScopeId] changes, another
+  /// version of it comes: the text shown stays until that one is prepared.
+  final String? answerId;
+
+  /// Told while text that ended is not all laid out. Its formulas ask it, too.
+  final AnswerKeeper? keeper;
+
+  /// Whether the text begins, and ends, what it is a part of. Where it doesn't, its
+  /// first and last block keep the room they have between two blocks.
+  final bool isFirst;
+  final bool isLast;
+
+  /// False where what it is a part of is selected as one.
+  final bool isSelectable;
+
+  /// Whether it came while what it is a part of was on screen: its first words
+  /// come in, too. All of them do so in one [fadingOrder].
+  final bool isNew;
+  final FadingOrder? fadingOrder;
+
   /// Controls fading newly appended visible text while streaming.
   ///
-  /// This stays enabled by default for existing standalone callers. Live chat
-  /// explicitly disables it so token updates remain immediate; low-frequency
-  /// preview surfaces can retain the decorative reveal.
+  /// It is painted alone: [FadingWords].
   final bool enableStreamingTextFade;
 
   @visibleForTesting
@@ -181,6 +210,17 @@ class _StreamingMarkdownWidgetState
   CompiledMarkdownDocument? _displayPartsSourceDocument;
   bool _displayPartsWereStreaming = false;
   List<MarkdownDisplayPart>? _displayPartsMemo;
+
+  /// Whether some of the text is on screen: a part that comes now is new.
+  late bool _hasBuiltParts = widget.isNew;
+  late final FadingOrder _fadingOrder = widget.fadingOrder ?? FadingOrder();
+  /// The [StreamingMarkdownWidget.stateScopeId] of the version still shown
+  /// while the chosen one is prepared.
+  String? _shownScopeId;
+  int _versionsShown = 0;
+
+  String? get _scopeId => _shownScopeId ?? widget.stateScopeId;
+
   // Unique per-instance prefix used when no stateScopeId is supplied, so two
   // scope-less StreamingMarkdownWidgets on the same route don't share
   // PageStorage keys (markdown_compile_service reuses block ids across unrelated
@@ -203,7 +243,6 @@ class _StreamingMarkdownWidgetState
   _pendingSettledSnapshot;
   bool _streamingRefreshFrameScheduled = false;
   String? _pendingStreamingContent;
-  String? _selectedText;
   int _snapshotGeneration = 0;
   bool _isAppForeground = true;
   bool _isRouteVisible = true;
@@ -229,6 +268,7 @@ class _StreamingMarkdownWidgetState
 
   void _handleRenderGateChanged() {
     if (!mounted) return;
+    _tellKeeper();
     // The gate flips to incomplete while a chunked descendant inflates —
     // that is mid-build, where an ancestor setState is illegal. Both edges
     // of the gate only need to take visual effect by the next frame.
@@ -253,17 +293,21 @@ class _StreamingMarkdownWidgetState
       onStateChanged: _applyCompiledDocumentState,
     );
     final compiler = _compileService;
+    if (widget.isStreaming) _startFormulasFor(widget.content, seen: 0);
     if (!widget.isStreaming) {
       _mountSettledContent(compiler);
-    } else if (compiler.shouldPrepareSynchronously(
-      widget.content,
-      widgetTest: _isWidgetTest,
-    )) {
-      _snapshot = _buildMarkdownSnapshot(widget.content, streaming: true);
-      _resolveCompiledDocument(_snapshot);
+    } else if (widget.content.length <= _synchronousMountCharCap) {
+      // A row built anew while its answer runs already had its height: empty
+      // for a frame, it would let the transcript fall back and return.
+      final prepared = prepareMarkdownContent(widget.content, streaming: true);
+      _snapshot = _MarkdownRenderSnapshot.full(prepared);
+      _documentController.applyDirectDocument(
+        compiler.compilePreparedSynchronously(prepared),
+      );
     } else if (widget.content.trim().isNotEmpty) {
       _initStreamingDeferredMount();
     }
+    _tellKeeper();
   }
 
   /// Above this size a settled mount never prepares/compiles synchronously:
@@ -274,14 +318,14 @@ class _StreamingMarkdownWidgetState
   /// timeline's anchor maintenance / latest-follow, and is invisible next to
   /// a freeze. Typical assistant messages stay well below this cap, so
   /// scroll-up-through-history keeps its exact-extent mount guarantee.
-  static const int _settledSynchronousMountCharCap = 20000;
+  static const int _synchronousMountCharCap = 20000;
 
   /// Resolves a settled body at mount time.
   ///
   /// Settled rows must mount at their final extent or the timeline jumps
   /// while scrolling through history, so mounts are synchronous when cheap:
   /// memoized prepare + cached compile apply directly with no string work,
-  /// and uncached bodies under [_settledSynchronousMountCharCap] prepare and
+  /// and uncached bodies under [_synchronousMountCharCap] prepare and
   /// compile in-frame. Only over-cap giants go async behind a skeleton.
   void _mountSettledContent(MarkdownCompileService compiler) {
     final content = widget.content;
@@ -296,7 +340,7 @@ class _StreamingMarkdownWidgetState
     }
     // Widget tests stay on the synchronous deterministic path so settled
     // fixtures render fully on the first pump regardless of size.
-    if (_isWidgetTest || content.length <= _settledSynchronousMountCharCap) {
+    if (_isWidgetTest || content.length <= _synchronousMountCharCap) {
       final prepared =
           memoizedPrepared ?? prepareMarkdownContent(content, streaming: false);
       compiler.memoizeSettledPrepared(content, prepared);
@@ -308,6 +352,20 @@ class _StreamingMarkdownWidgetState
       return;
     }
     _queueSettledSnapshot(content, generation: _snapshotGeneration);
+  }
+
+  /// After one `$` a command or a single letter: no price, and no `$NAME`.
+  static final _formulaOpens = RegExp(
+    r'\$\$|\\[(\[]|\\begin\{|(?<!\\)\$(?:\\[A-Za-z]|[A-Za-z][^A-Za-z])',
+  );
+
+  /// Starts the engine as a formula opens in the stream: it takes longer than
+  /// the formula does to be written.
+  static void _startFormulasFor(String content, {required int seen}) {
+    if (LatexRenderingServer.isStarted || content.length <= seen) return;
+    if (_formulaOpens.hasMatch(content.substring(math.max(0, seen - 6)))) {
+      LatexRenderingServer.prewarm();
+    }
   }
 
   void _initStreamingDeferredMount() {
@@ -363,10 +421,23 @@ class _StreamingMarkdownWidgetState
     }
 
     if (!widget.isStreaming) {
+      final isOtherVersion =
+          scopeChanged &&
+          !oldWidget.isStreaming &&
+          widget.answerId != null &&
+          widget.answerId == oldWidget.answerId;
+      if (isOtherVersion) _shownScopeId ??= oldWidget.stateScopeId;
+      final clearsText = scopeChanged && !isOtherVersion;
       _retirePreparationSession();
       _invalidatePendingAsyncSnapshot();
       final compiler = _compileService;
-      if (compiler.shouldPrepareSynchronously(
+      if (oldWidget.isStreaming &&
+          !scopeChanged &&
+          widget.content.length <= _synchronousMountCharCap) {
+        // The answer's buttons come in this frame: words still being compiled
+        // would push them down afterwards.
+        _mountSettledContent(compiler);
+      } else if (compiler.shouldPrepareSynchronously(
         widget.content,
         widgetTest: _isWidgetTest,
       )) {
@@ -375,22 +446,24 @@ class _StreamingMarkdownWidgetState
           prepareMarkdownContent(widget.content, streaming: false),
           // A scope change means a new message/version, not a continuation of
           // the current content. Clear stale content while the new body compiles.
-          clearStaleDocument: scopeChanged,
+          clearStaleDocument: clearsText,
         );
       } else {
-        if (scopeChanged) {
+        if (clearsText) {
           _documentController.clearDocument();
         }
         final generation = _snapshotGeneration;
         _queueSettledSnapshot(
           widget.content,
           generation: generation,
-          clearStaleDocument: scopeChanged,
+          clearStaleDocument: clearsText,
         );
       }
+      _tellKeeper();
       return;
     }
 
+    _startFormulasFor(widget.content, seen: oldWidget.content.length);
     final compiler = _compileService;
     if (_canActivelyRefreshStreamingMarkdown &&
         compiler.shouldPrepareSynchronously(
@@ -425,11 +498,27 @@ class _StreamingMarkdownWidgetState
     // snapshot is ready (streaming must never show the settled skeleton).
     _pendingSettledSnapshot = null;
     _settledPreparationPending = false;
-    if (scopeChanged) {
-      _documentController.clearDocument();
+    if (scopeChanged || !_grew(oldWidget.content, widget.content)) {
+      _retirePreparationSession();
+      _invalidatePendingAsyncSnapshot();
     }
+    if (scopeChanged) _documentController.clearDocument();
     _markPendingStreamingContent(widget.content);
     _scheduleStreamingRefresh();
+  }
+
+  /// Whether [text] is [before] with more in it: at its end, or inside, as a
+  /// thought grows whose block is closed behind it. What is being made of
+  /// [before] is worth drawing then: where text comes faster than it is made,
+  /// there would be nothing to draw otherwise.
+  static bool _grew(String before, String text) {
+    if (text.startsWith(before)) return true;
+    if (text.length < before.length) return false;
+    var same = 0;
+    while (before.codeUnitAt(same) == text.codeUnitAt(same)) {
+      same++;
+    }
+    return text.endsWith(before.substring(same));
   }
 
   bool get _isWidgetTest =>
@@ -460,6 +549,12 @@ class _StreamingMarkdownWidgetState
 
   @override
   void dispose() {
+    final keeper = widget.keeper;
+    if (keeper != null) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => keeper.prepared(this),
+      );
+    }
     WidgetsBinding.instance.removeObserver(this);
     _renderGate
       ..removeListener(_handleRenderGateChanged)
@@ -525,8 +620,8 @@ class _StreamingMarkdownWidgetState
     if (_pendingStreamingContent == content) {
       return;
     }
+    // What is being prepared stays good: this one is that with more in it.
     _pendingStreamingContent = content;
-    _snapshotGeneration += 1;
   }
 
   void _scheduleStreamingRefreshFrame() {
@@ -687,6 +782,22 @@ class _StreamingMarkdownWidgetState
     } else {
       setState(() {});
     }
+    _tellKeeper();
+  }
+
+  void _tellKeeper() {
+    final whole =
+        widget.isStreaming ||
+        !_settledPreparationPending &&
+            _renderGate.isComplete &&
+            (_snapshot.isBlank ||
+                _compiledDocument != null &&
+                    _compiledMatchesSnapshot(_snapshot));
+    if (whole) {
+      widget.keeper?.prepared(this);
+    } else {
+      widget.keeper?.preparing(this, hasText: _compiledDocument != null);
+    }
   }
 
   void _queueSettledSnapshot(
@@ -775,6 +886,14 @@ class _StreamingMarkdownWidgetState
 
   @override
   Widget build(BuildContext context) {
+    final keeper = widget.keeper;
+    final text = _buildText(context);
+    return keeper == null
+        ? text
+        : AnswerKeeperScope(keeper: keeper, child: text);
+  }
+
+  Widget _buildText(BuildContext context) {
     final snapshot = _snapshot;
     if (snapshot.isBlank) {
       if (_settledPreparationPending && widget.content.trim().isNotEmpty) {
@@ -795,6 +914,12 @@ class _StreamingMarkdownWidgetState
     }
     if (compiledDocument == null) {
       return const SizedBox.shrink();
+    }
+    if (_shownScopeId != null &&
+        hasFreshCompiledDocument &&
+        !_settledPreparationPending) {
+      _shownScopeId = null;
+      _versionsShown += 1;
     }
     // Once a compiled document exists, always render it — even when it is stale
     // (a newer snapshot is still compiling). Replacing already-rendered content
@@ -818,29 +943,18 @@ class _StreamingMarkdownWidgetState
     // must not be made selectable: SelectionArea over rapidly-changing content
     // triggers concurrent-modification errors in Flutter's selection system.
     // Chunked inflation mutates children per frame, so it also holds this off.
-    if (widget.isStreaming ||
-        _settledPreparationPending ||
-        !hasFreshCompiledDocument ||
+    // A version that stays until another is prepared doesn't change.
+    if (!widget.isSelectable ||
+        widget.isStreaming ||
+        _shownScopeId == null &&
+            (_settledPreparationPending || !hasFreshCompiledDocument) ||
         !_renderGate.isComplete) {
       return result;
     }
 
-    return HorizontalGestureExclusion(
-      child: SelectionArea(
-        magnifierConfiguration: nativeIosTextMagnifierConfiguration,
-        contextMenuBuilder: (context, selectableRegionState) {
-          return buildAskConduitSelectionAreaContextMenu(
-            selectableRegionState: selectableRegionState,
-            ref: ref,
-            selectedText: _selectedText,
-            composerTargetId: widget.askConduitComposerTargetId,
-          );
-        },
-        onSelectionChanged: (content) {
-          _selectedText = content?.plainText;
-        },
-        child: PrioritizedHorizontalGesture(child: result),
-      ),
+    return AnswerSelectionArea(
+      composerTargetId: widget.askConduitComposerTargetId,
+      child: result,
     );
   }
 
@@ -864,11 +978,9 @@ class _StreamingMarkdownWidgetState
       _displayPartDocumentCache.clear();
       return _buildMarkdownWithCitations(
         document: document,
-        stateScopeId: widget.stateScopeId,
-        enableStreamingTextFade:
-            widget.isStreaming && widget.enableStreamingTextFade,
-        trimLastBlockBottomPadding: true,
-        trimFirstBlockTopPadding: true,
+        stateScopeId: _scopeId,
+        trimLastBlockBottomPadding: widget.isLast,
+        trimFirstBlockTopPadding: widget.isFirst,
       );
     }
 
@@ -886,19 +998,24 @@ class _StreamingMarkdownWidgetState
             context,
             stableParts[index].document,
             visualizationRows,
-            _buildMarkdownWithCitations(
-              document: stableParts[index].document,
-              stateScopeId: _stateScopeIdForPart(stableParts[index]),
-              enableStreamingTextFade:
-                  widget.isStreaming &&
-                  widget.enableStreamingTextFade &&
-                  stableParts[index].isMutableTail,
-              trimLastBlockBottomPadding: index == stableParts.length - 1,
-              trimFirstBlockTopPadding: index == 0,
+            FadingWords(
+              enabled: widget.isStreaming && widget.enableStreamingTextFade,
+              isWanted: widget.enableStreamingTextFade,
+              isNew: _hasBuiltParts,
+              order: _fadingOrder,
+              child: _buildMarkdownWithCitations(
+                document: stableParts[index].document,
+                stateScopeId: _stateScopeIdForPart(stableParts[index]),
+                trimLastBlockBottomPadding:
+                    widget.isLast && index == stableParts.length - 1,
+                trimFirstBlockTopPadding: widget.isFirst && index == 0,
+              ),
             ),
           ),
         ),
     ];
+
+    _hasBuiltParts = true;
 
     // This column — not the per-part block columns — is where a giant
     // settled message inflates: the display-part split produces one
@@ -918,6 +1035,8 @@ class _StreamingMarkdownWidgetState
     return VisualizationSlot.owning(
       visualizationRows,
       ChunkedBlockColumn(
+        // Laid out anew for another version, from the end that is read.
+        key: ValueKey(_versionsShown),
         revealImmediately: widget.isStreaming,
         children: partWidgets,
       ),
@@ -952,7 +1071,6 @@ class _StreamingMarkdownWidgetState
   Widget _buildMarkdownWithCitations({
     required CompiledMarkdownDocument document,
     required String? stateScopeId,
-    required bool enableStreamingTextFade,
     required bool trimLastBlockBottomPadding,
     required bool trimFirstBlockTopPadding,
   }) {
@@ -963,7 +1081,6 @@ class _StreamingMarkdownWidgetState
       sources: widget.sources,
       onSourceTap: widget.onSourceTap,
       stateScopeId: stateScopeId,
-      enableStreamingTextFade: enableStreamingTextFade,
       heavyBlockPolicy: widget.isStreaming
           ? MarkdownHeavyBlockPolicy.defer
           : MarkdownHeavyBlockPolicy.eager,
@@ -976,7 +1093,7 @@ class _StreamingMarkdownWidgetState
   }
 
   String? _stateScopeIdForPart(MarkdownDisplayPart part) {
-    final scope = widget.stateScopeId;
+    final scope = _scopeId;
     if (scope == null || scope.isEmpty) {
       return '$_scopelessFallbackScopeId:${part.partId}';
     }
@@ -1111,6 +1228,7 @@ class _StreamingMarkdownWidgetState
     // Rebuild so the freshly compiled document (or a cleared document) is
     // reflected. Any stale document already on screen is superseded here.
     setState(() {});
+    _tellKeeper();
     scheduleEmbeddedPreviewEligibilityRecheck();
   }
 }
@@ -1164,4 +1282,45 @@ class MarkdownWithLoading extends StatelessWidget {
       enableStreamingTextFade: enableStreamingTextFade,
     );
   }
+}
+
+/// Lets the text under it be selected, as one. Not around text that still
+/// changes: Flutter's selection fails on it.
+class AnswerSelectionArea extends ConsumerStatefulWidget {
+  const AnswerSelectionArea({
+    required this.composerTargetId,
+    required this.child,
+    super.key,
+  });
+
+  /// As `StreamingMarkdownWidget.askConduitComposerTargetId`.
+  final String? composerTargetId;
+  final Widget child;
+
+  @override
+  ConsumerState<AnswerSelectionArea> createState() =>
+      _AnswerSelectionAreaState();
+}
+
+class _AnswerSelectionAreaState extends ConsumerState<AnswerSelectionArea> {
+  String? _selectedText;
+
+  @override
+  Widget build(BuildContext context) => HorizontalGestureExclusion(
+    child: SelectionArea(
+      magnifierConfiguration: nativeIosTextMagnifierConfiguration,
+      contextMenuBuilder: (context, selectableRegionState) {
+        return buildAskConduitSelectionAreaContextMenu(
+          selectableRegionState: selectableRegionState,
+          ref: ref,
+          selectedText: _selectedText,
+          composerTargetId: widget.composerTargetId,
+        );
+      },
+      onSelectionChanged: (content) {
+        _selectedText = content?.plainText;
+      },
+      child: PrioritizedHorizontalGesture(child: widget.child),
+    ),
+  );
 }

@@ -57,7 +57,7 @@ pub struct AreaPane {
     /// The open channel's pane, while a channel is shown.
     pub channel: Option<Entity<crate::views::channels::ChannelPane>>,
     /// What is written in the channels not shown.
-    channel_words: crate::views::channels::words::KeptWords,
+    pub channel_words: crate::views::channels::words::KeptWords,
     /// The Notes section's list and note panes.
     pub notes: Entity<NotesArea>,
     /// The calendar's pane, once it was shown.
@@ -145,6 +145,14 @@ impl AreaPane {
             cx.observe(&layout, |_, _, cx| cx.notify()),
             cx.observe(&notes, |_, _, cx| cx.notify()),
         ];
+        let this = cx.weak_entity();
+        stores.accounts.update(cx, |accounts, _| {
+            accounts.before_change(move |cx| match this.upgrade() {
+                Some(pane) => channels::keep_before_leaving(&pane, cx),
+                None => vec![],
+            });
+        });
+        channels::asks_about_words(&stores, window, cx);
         let terminals_account = stores.accounts.read(cx).active().map(|a| a.id.clone());
         let terminals_session = InSession::now(&stores.accounts, cx);
         Self {
@@ -244,6 +252,25 @@ impl AreaPane {
             return Some(0.);
         };
         (pane.mode() == Mode::Console).then(|| pane.ports_height())
+    }
+
+    /// How far above the lower edge of the page shown a banner may lie, over none of its
+    /// controls. None where an editor's Save is there: the banner stands on that
+    /// ([`crate::views::status::with_notice`]).
+    pub fn free_end(&self, cx: &App) -> Option<f32> {
+        match self.item(cx)? {
+            AreaItem::Workspace(_) => {
+                let editing = (self.workspace.as_ref()).is_some_and(|w| w.read(cx).is_editing());
+                (!editing).then_some(0.)
+            }
+            AreaItem::Note(_) => {
+                let note = self.notes.read(cx).note_pane();
+                Some(note.map_or(crate::views::notes::pane::FOOTER, |note| {
+                    note.read(cx).free_end()
+                }))
+            }
+            _ => Some(0.),
+        }
     }
 
     /// The item shown, if the main window shows one.

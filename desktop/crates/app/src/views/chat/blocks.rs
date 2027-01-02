@@ -30,8 +30,7 @@ use conduit_components::views::focus::ControlExt as _;
 use conduit_components::views::kit::Button;
 use conduit_components::views::markdown::CodeBlock;
 use conduit_protocol::{
-    ChatFileDto, MessageBlockDto, MessageBlockKind, MessageStatusDto, ReasoningTitle, StatusPhrase,
-    ToolCallDto,
+    ChatFileDto, MessageBlockDto, MessageBlockKind, ReasoningTitle, ToolCallDto,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -39,19 +38,24 @@ use gpui_kit::{
     SharedString, Stateful, Transformation, Window, div, img, percentage, px, relative,
 };
 
-use super::activity_line::{activity_line, line_mark, line_title, wrapping, wrapping_line};
+use super::activity_line::{
+    activity_line, line_mark, line_title, timeline_step, wrapping, wrapping_line,
+};
 use super::code_runs::run_part;
 pub use super::error_words::error_text;
+use super::hermes_shown::hermes_shown_lines;
 use super::lazy_chunk::LazyChunk;
+use super::markdown::edges::room_between_texts;
 use super::markdown::{
     chat_answer_text, chat_text_of, decode_data_image, stable_chunks, streaming_cut,
 };
 use super::pace::Pace;
 use super::rows::{AssistantRow, queued};
+use super::status_text::status_text;
 use super::terminal_file_chip::terminal_file_chips;
 use super::{made_artifact_chip::made_artifact_chips, made_item_chip::made_item_chips};
 use crate::l10n::{ActiveL10n as _, L10n};
-use crate::stores::files::{FileRef, file_image_state, retry_file_image};
+use crate::stores::files::{FileRef, retry_file_image};
 use crate::stores::media::Tile;
 use crate::views::held_file;
 
@@ -276,6 +280,7 @@ pub fn block_header(block: &MessageBlockDto, l10n: &L10n, t: &ConduitTheme) -> O
         }
         MessageBlockKind::Details => details_summary(block, l10n),
         MessageBlockKind::Compaction => compaction_stage(block).words(l10n),
+        MessageBlockKind::PluginDrawing => l10n.plugin_drawing_not_shown(),
         MessageBlockKind::Status => status_line(block, l10n)?,
         // A Hermes failure leads its card with what kind it is.
         MessageBlockKind::Error => match &block.hermes_error {
@@ -307,6 +312,7 @@ pub fn block_header(block: &MessageBlockDto, l10n: &L10n, t: &ConduitTheme) -> O
         | MessageBlockKind::FollowUps
         | MessageBlockKind::MadeArtifacts
         | MessageBlockKind::MadeItems
+        | MessageBlockKind::HermesShown
         | MessageBlockKind::Unknown => return None,
     };
     let words = words.trim().to_string();
@@ -330,29 +336,6 @@ pub fn status_line(block: &MessageBlockDto, l10n: &L10n) -> Option<String> {
         .last()
         .map(|s| status_text(s, l10n))
         .filter(|d| !d.trim().is_empty())
-}
-
-/// What a status line reads: core's own lines in this language
-/// ([`StatusPhrase`]), else the server's words as they came.
-pub fn status_text(status: &MessageStatusDto, l10n: &L10n) -> String {
-    let query = status.query.as_deref().filter(|q| !q.trim().is_empty());
-    match (status.phrase, query, status.count) {
-        (Some(StatusPhrase::KnowledgeSearch), Some(q), _) => {
-            l10n.chat_status_searching_knowledge(q)
-        }
-        (Some(StatusPhrase::Searching), _, _) => l10n.chat_status_searching(),
-        (Some(StatusPhrase::Querying), _, _) => l10n.chat_status_querying(),
-        (Some(StatusPhrase::SourcesRetrieved), _, Some(n)) => l10n.chat_status_sources(n),
-        (Some(StatusPhrase::Processing), _, _) => l10n.chat_status_processing(),
-        (Some(StatusPhrase::HermesSavedMessage), _, _) => l10n.answer_error_hermes_saved_message(),
-        // Its details aren't drawn here: the line ends with the error, too.
-        (Some(StatusPhrase::HermesToolFailed), _, _) if status.tool.is_some() => {
-            let tool = status.tool.as_deref().unwrap_or_default();
-            let error = status.description.strip_prefix(&format!("Failed {tool}"));
-            l10n.tool_call_failed(tool) + error.unwrap_or_default()
-        }
-        _ => status.description.clone(),
-    }
 }
 
 /// What a tool call's line names after its tool ("Port Wren"): the first
@@ -680,18 +663,20 @@ impl AssistantRow {
         String,
         gpui_kit::Entity<gpui_kit::component::text::TextViewState>,
     )> {
-        // Text and alert bodies, in the answer's order (Find walks them
+        // Text, alert titles and bodies, in the answer's order (Find walks them
         // as drawn).
-        let mut texts: Vec<(bool, usize, String)> = vec![];
+        let mut texts: Vec<(Option<String>, usize, String)> = vec![];
         let (mut text_n, mut alert_n) = (0, 0);
         for b in &self.item.blocks {
             match b.kind {
                 MessageBlockKind::Text => {
-                    texts.push((false, text_n, b.markdown.clone().unwrap_or_default()));
+                    texts.push((None, text_n, b.markdown.clone().unwrap_or_default()));
                     text_n += 1;
                 }
                 MessageBlockKind::Alert => {
-                    texts.push((true, alert_n, b.markdown.clone().unwrap_or_default()));
+                    let kind = b.r#type.as_deref().unwrap_or_default();
+                    let title = super::note_title::label(kind, cx.l10n());
+                    texts.push((Some(title), alert_n, b.markdown.clone().unwrap_or_default()));
                     alert_n += 1;
                 }
                 _ => {}
@@ -700,8 +685,11 @@ impl AssistantRow {
         let now = cx.background_executor().now();
         let reduce_motion = cx.reduce_motion();
         let mut out = vec![];
-        for (alert, ordinal, md) in texts.iter() {
-            if *alert {
+        for (title, ordinal, md) in texts.iter() {
+            if let Some(title) = title {
+                let key = super::note_title::card_key(*ordinal);
+                let state = self.ensure_text(&key, title, cx);
+                out.push((key, state));
                 if !md.trim().is_empty() {
                     let key = format!("alert{ordinal}");
                     let state = self.ensure_text(&key, md, cx);
@@ -863,12 +851,26 @@ impl AssistantRow {
                     let md = if held { self.held(&state_key, md) } else { md };
                     let state = self.text_state(&state_key, md, window, cx);
                     vec![
-                        chat_answer_text(&state, key.clone().into(), server, part(state_key), live)
-                            .into_any_element(),
+                        chat_answer_text(
+                            &state,
+                            key.clone().into(),
+                            server,
+                            part(state_key),
+                            live,
+                            &l10n,
+                        )
+                        .into_any_element(),
                     ]
                 } else {
                     let selected = self.has_selection(cx);
-                    let views = chunks
+                    let rooms: Vec<f32> = std::iter::once(0.)
+                        .chain(
+                            chunks
+                                .windows(2)
+                                .map(|two| room_between_texts(two[0], two[1], m.body)),
+                        )
+                        .collect();
+                    let views: Vec<AnyElement> = chunks
                         .iter()
                         .enumerate()
                         .map(|(k, chunk)| {
@@ -887,15 +889,16 @@ impl AssistantRow {
                                     server,
                                     part(state_key),
                                     tail,
+                                    &l10n,
                                 )
                                 .into_any_element();
                             }
                             // Made only if it is laid out.
                             let text = {
-                                let (state, key, part) =
-                                    (state.clone(), key.clone(), part(state_key));
+                                let (state, key, part, l10n) =
+                                    (state.clone(), key.clone(), part(state_key), l10n.clone());
                                 move || {
-                                    chat_answer_text(&state, key.into(), server, part, tail)
+                                    chat_answer_text(&state, key.into(), server, part, tail, &l10n)
                                         .into_any_element()
                                 }
                             };
@@ -904,13 +907,19 @@ impl AssistantRow {
                         })
                         .collect();
                     self.prune_places();
+                    // As far apart as if they were one text.
                     views
+                        .into_iter()
+                        .zip(rooms)
+                        .map(|(view, room)| {
+                            div().w_full().pt(px(room)).child(view).into_any_element()
+                        })
+                        .collect()
                 };
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(m.body * 0.8))
                     .text_size(px(m.body))
                     .line_height(relative(m.leading))
                     .text_color(r.text)
@@ -927,7 +936,7 @@ impl AssistantRow {
                     .flatten()
                     .map(|b| {
                         let state = self.text_state(&format!("reasoning{ordinal}"), &b, window, cx);
-                        chat_text_of(&state, key.clone().into(), server)
+                        chat_text_of(&state, key.clone().into(), server, &l10n)
                     });
                 // No gap: the space above the body opens with it (reveal).
                 div()
@@ -1023,6 +1032,8 @@ impl AssistantRow {
             MessageBlockKind::Alert => {
                 let kind = block.r#type.clone().unwrap_or_default();
                 let (label, glyph, color) = alert_style(&kind, &l10n, &t);
+                let title_key = super::note_title::card_key(ordinal);
+                let title = self.text_state(&title_key, &label, window, cx);
                 let md = block.markdown.clone().unwrap_or_default();
                 let body = (!md.trim().is_empty()).then(|| {
                     let state = self.text_state(&format!("alert{ordinal}"), &md, window, cx);
@@ -1030,7 +1041,7 @@ impl AssistantRow {
                         .text_size(px(m.body))
                         .line_height(relative(m.leading))
                         .text_color(r.text)
-                        .child(chat_text_of(&state, key.clone().into(), server))
+                        .child(chat_text_of(&state, key.clone().into(), server, &l10n))
                 });
                 div()
                     .id(ElementId::Name(format!("alert-{key}-{i}").into()))
@@ -1048,20 +1059,13 @@ impl AssistantRow {
                             .flex()
                             .flex_col()
                             .gap(px(4.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .child(icon(glyph, 16., color))
-                                    .child(
-                                        div()
-                                            .text_size(px(m.body))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(color)
-                                            .child(SharedString::from(label)),
-                                    ),
-                            )
+                            .child(super::note_title::card_line(
+                                &title,
+                                glyph,
+                                color,
+                                px(m.body),
+                                cx,
+                            ))
                             .children(body),
                     )
                     .into_any_element()
@@ -1143,7 +1147,7 @@ impl AssistantRow {
                     .flatten()
                     .map(|o| {
                         let state = self.text_state(&format!("output{ordinal}"), &o, window, cx);
-                        chat_text_of(&state, key.clone().into(), server)
+                        chat_text_of(&state, key.clone().into(), server, &l10n)
                     });
                 let title = code_title(block, &l10n);
                 let body = div()
@@ -1253,6 +1257,10 @@ impl AssistantRow {
                 )
                 .into_any_element()
             }
+            MessageBlockKind::PluginDrawing => {
+                let chat = self.host.chat_id(cx).unwrap_or_default();
+                super::plugin_drawing::line(format!("{key}-drawing-{i}"), &chat, server, cx)
+            }
             MessageBlockKind::Compaction => {
                 use super::compaction::{Stage, label, stage_line};
                 let stage = compaction_stage(block);
@@ -1308,7 +1316,7 @@ impl AssistantRow {
                         let state = self.text_state(&format!("details{ordinal}"), &b, window, cx);
                         div()
                             .text_size(px(m.control))
-                            .child(chat_text_of(&state, key.clone().into(), server))
+                            .child(chat_text_of(&state, key.clone().into(), server, &l10n))
                             .into_any_element()
                     });
                 let pending = block.pending == Some(true);
@@ -1469,26 +1477,7 @@ impl AssistantRow {
                                 .flex()
                                 .flex_col()
                                 .gap(px(3.))
-                                .when(!repeats, |d| {
-                                    d.child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.))
-                                            .text_size(px(m.control))
-                                            .text_color(r.text_subtle)
-                                            .child(icon(
-                                                if s.done {
-                                                    IconName::Check
-                                                } else {
-                                                    IconName::Circle
-                                                },
-                                                12.,
-                                                r.text_faint,
-                                            ))
-                                            .child(SharedString::from(said)),
-                                    )
-                                })
+                                .when(!repeats, |d| d.child(timeline_step(s, said, &t)))
                                 .when(!s.queries.is_empty(), |d| {
                                     d.child(
                                         div()
@@ -1580,6 +1569,9 @@ impl AssistantRow {
                 made_artifact_chips(&format!("{key}-{i}"), made, &self.host, &l10n, &t)
             }
             MessageBlockKind::MadeItems => made_item_chips(&key, i, block, &l10n, &t)?,
+            MessageBlockKind::HermesShown => {
+                hermes_shown_lines(&key, i, block, &l10n, &t, window, cx)?
+            }
             // Drawn by the row itself.
             MessageBlockKind::Sources | MessageBlockKind::FollowUps | MessageBlockKind::Unknown => {
                 return None;
@@ -1789,8 +1781,9 @@ impl AssistantRow {
     ) -> Div {
         let id = format!("{}-{i}", self.item.key);
         let shown = terminal_file_chips(&id, files, &self.host, l10n, t);
-        let server = self.host.server_id.as_deref();
-        file_list(&id, files, server, l10n, t, window, cx).children(shown)
+        let chat = self.host.chat_id(cx);
+        let of = self.host.files_of(&chat);
+        file_list(&id, files, of, l10n, t, window, cx).children(shown)
     }
 }
 
@@ -1804,10 +1797,9 @@ pub fn alert_style(
     t: &ConduitTheme,
 ) -> (String, IconName, gpui_kit::Hsla) {
     let r = t.roles;
-    match kind {
-        "tip" => (l10n.alert_tip(), IconName::Lightbulb, r.success),
+    let (glyph, color) = match kind {
+        "tip" => (IconName::Lightbulb, r.success),
         "important" => (
-            l10n.alert_important(),
             IconName::CircleAlert,
             if t.dark {
                 gpui_kit::hsla(270. / 360., 0.65, 0.72, 1.)
@@ -1815,12 +1807,11 @@ pub fn alert_style(
                 gpui_kit::hsla(270. / 360., 0.55, 0.48, 1.)
             },
         ),
-        "warning" => (l10n.alert_warning(), IconName::TriangleAlert, r.warning),
-        "caution" => (l10n.alert_caution(), IconName::OctagonAlert, r.danger),
+        "warning" => (IconName::TriangleAlert, r.warning),
+        "caution" => (IconName::OctagonAlert, r.danger),
         // Blue, as on the phone (the palette's info tone is teal, too
         // close to the tip's green).
         _ => (
-            l10n.alert_note(),
             IconName::Info,
             if t.dark {
                 gpui_kit::hsla(212. / 360., 0.85, 0.66, 1.)
@@ -1828,7 +1819,8 @@ pub fn alert_style(
                 gpui_kit::hsla(212. / 360., 0.80, 0.45, 1.)
             },
         ),
-    }
+    };
+    (super::note_title::label(kind, l10n), glyph, color)
 }
 
 /// The largest an inline image is drawn (it keeps its proportions); a
@@ -1848,12 +1840,12 @@ pub fn fit_image(width: f32, height: f32) -> (f32, f32) {
 /// their app, or a page here ([`held_file`]).
 ///
 /// A server image is a quiet tile while it loads, then the picture at its
-/// own proportions; one that cannot be loaded becomes a full-width tile
-/// with its name and Retry.
+/// own proportions; one that cannot be loaded becomes a tile as wide as its
+/// line, with its name and Retry.
 pub fn file_list(
     id: &str,
     files: &[ChatFileDto],
-    server_id: Option<&str>,
+    of: FilesOf<'_>,
     l10n: &L10n,
     t: &ConduitTheme,
     window: &mut Window,
@@ -1871,18 +1863,12 @@ pub fn file_list(
         .filter(|(_, f)| f.image)
         .filter_map(|(n, f)| {
             let name = f.name.clone();
-            let image = match (&f.data_url, server_id, &f.id) {
-                (Some(_), _, _) => crate::views::image_viewer::ViewerImage::Data {
+            let image = match (&f.data_url, of.file(f)) {
+                (Some(_), _) => crate::views::image_viewer::ViewerImage::Data {
                     image: decoded[n].clone()?,
                     name,
                 },
-                (None, Some(s), Some(id)) => crate::views::image_viewer::ViewerImage::File {
-                    file: FileRef {
-                        server_id: s.to_string(),
-                        file_id: id.clone(),
-                    },
-                    name,
-                },
+                (None, Some(file)) => crate::views::image_viewer::ViewerImage::File { file, name },
                 _ => return None,
             };
             Some((n, image))
@@ -1895,13 +1881,7 @@ pub fn file_list(
         if f.terminal.is_some() {
             continue;
         }
-        let file_ref = match (server_id, &f.id) {
-            (Some(s), Some(id)) => Some(FileRef {
-                server_id: s.to_string(),
-                file_id: id.clone(),
-            }),
-            _ => None,
-        };
+        let file_ref = of.file(f);
         let name = f.name.clone();
         let element_id = ElementId::Name(format!("file-{id}-{n}").into());
         if let Some(kind) = &f.library_kind {
@@ -1914,14 +1894,14 @@ pub fn file_list(
                     Some(image) => pictures::carried(image, window, cx),
                     None => ImageState::Failed,
                 },
-                (None, Some(file)) => match file_image_state(file, window, cx) {
+                (None, Some(file)) => match pictures::shown_picture(file, of, window, cx) {
                     Some(Ok(Tile {
                         render: image,
                         size,
                     })) => {
                         // Dark: a chart or diagram drawn on white is redrawn
                         // in the window's tones (see `diagram`).
-                        let image = if t.dark {
+                        let image = if t.dark && f.in_chat.is_none() {
                             super::diagram::themed(&image, r.raised, r.text).unwrap_or(image)
                         } else {
                             image
@@ -2145,7 +2125,11 @@ fn image_tile(
                     l10n.desktop_attachment_image(name),
                     l10n.desktop_image_load_failed()
                 )))
-                .w_full()
+                .debug_selector(|| "picture-failed".into())
+                // Never a share of the row's width: the row's height is
+                // worked out before that width is.
+                .flex_grow_1()
+                .max_w_full()
                 .min_h(px(52.))
                 .px(px(12.))
                 .py(px(8.))
@@ -2227,5 +2211,6 @@ fn text_mode(streaming: bool, paced: bool) -> (bool, bool) {
 }
 
 pub(crate) mod pictures;
+pub use pictures::FilesOf;
 #[cfg(test)]
 mod tests;

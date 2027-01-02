@@ -51,6 +51,7 @@ const Map<String, IconData> settingsMaterialIcons = {
   // Push.
   'bell.slash': Icons.notifications_off_outlined,
   'hand.tap': Icons.touch_app_outlined,
+  'phone.down': Icons.call_end_outlined,
   'doc.on.doc': Icons.copy_outlined,
   'bell.and.waves.left.and.right': Icons.notifications_active_outlined,
   'app.badge': Icons.mark_email_unread_outlined,
@@ -62,6 +63,7 @@ const Map<String, IconData> settingsMaterialIcons = {
   'globe': Icons.language,
   'bubble.left': Icons.chat_bubble_outline,
   'bubble.left.and.bubble.right': Icons.forum_outlined,
+  'bubble.left.and.text.bubble.right': Icons.question_answer_outlined,
   'quote.bubble': Icons.format_quote_outlined,
   'text.bubble': Icons.chat_outlined,
   'waveform': Icons.graphic_eq,

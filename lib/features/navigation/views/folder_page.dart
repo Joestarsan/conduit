@@ -2,14 +2,19 @@ import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
 
+import 'package:conduit/features/chat/widgets/chat_send_flight.dart';
 import 'package:conduit/shared/utils/chat_title_text.dart';
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
+import 'package:conduit/shared/widgets/platform_ui/src/label_over.dart';
+import 'package:conduit/shared/widgets/platform_ui/src/hint_lines.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import 'package:conduit_core/services/api_service.dart' show ApiService;
+import 'package:conduit_core/features/direct_connections/providers/direct_mcp_rest.dart';
 import 'package:conduit_core/auth/messages_on_their_way.dart';
 import 'package:conduit_core/features/chat/services/chat_backend_readiness.dart';
 import 'package:conduit_core/features/chat/composer/left_in_box.dart';
@@ -26,9 +31,9 @@ import 'package:conduit_core/providers/app_providers.dart';
 
 import '../../../core/services/haptic_service.dart';
 import '../../../core/services/native_sheet_bridge.dart';
+import '../../../core/utils/native_sheet_utils.dart' show nativeDiscardPrompt;
 import '../../../core/services/native_sheet_hydration_service.dart';
 import '../../../shared/services/navigation_service.dart';
-import '../../../shared/services/user_friendly_error_handler.dart';
 
 import 'package:conduit/features/workspace/providers/workspace_capabilities_provider.dart';
 import 'package:conduit/features/workspace/widgets/resource_sharing_sheet.dart';
@@ -53,13 +58,13 @@ import '../../../core/services/media_upload_controller.dart';
 
 import 'package:conduit_core/services/file_refusal.dart';
 import 'package:conduit_core/utils/debug_logger.dart';
-import 'package:conduit_core/utils/read_settled.dart';
 
 import '../../../shared/widgets/adaptive_route_shell.dart';
 import '../../../shared/widgets/adaptive_toolbar_components.dart';
 import '../../../shared/widgets/chrome_gradient_fade.dart';
 import '../../../shared/widgets/conduit_components.dart';
 import '../../../shared/widgets/conduit_loading.dart';
+import '../../../shared/widgets/discard_changes.dart';
 import '../../../shared/widgets/measure_size.dart';
 import '../../../shared/widgets/middle_ellipsis_text.dart';
 import '../../../shared/widgets/sidebar_layout_contract.dart';
@@ -94,15 +99,17 @@ import 'package:conduit_core/features/hermes/models/hermes_model.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_providers.dart';
 import 'package:conduit_core/features/librechat/models/librechat_model.dart'
     show isLibreChatModel;
-import 'package:conduit_core/features/tools/providers/tools_providers.dart';
 
 import '../providers/conversation_selection_provider.dart';
 import '../utils/chat_list_back.dart';
+import '../utils/open_listed_chat.dart';
 import '../widgets/sidebar_page_leading_button.dart';
 import '../widgets/conversation_tile.dart';
 import '../widgets/folder_emoji_field.dart';
 import '../widgets/folder_icon.dart';
 import '../widgets/folder_project_settings_sheet.dart';
+
+part 'folder_page_edit.dart';
 
 typedef FolderPastedAttachmentUploader = Future<void> Function(
   LocalAttachment attachment,
@@ -439,7 +446,7 @@ class _FolderPageState extends ConsumerState<FolderPage> with UncoveredPage {
       case newChatFolderAction:
         unawaited(switchNewChatFolder(ref, folder.id));
       case 'edit-folder':
-        unawaited(covering(_showEditFolderSheet(folder)));
+        unawaited(_FolderEditing(this, folder).open());
         return;
       case 'system-prompt':
         unawaited(covering(_showSystemPromptSheet(folder)));
@@ -603,14 +610,14 @@ class _FolderPageState extends ConsumerState<FolderPage> with UncoveredPage {
 
   Future<void> _refreshFolderContents() async {
     ConduitHaptics.lightImpact();
+    final container = ProviderScope.containerOf(context, listen: false);
+    final folderId = widget.folderId;
     refreshConversationsCache(ref, includeFolders: true);
     try {
       await ref.read(foldersProvider.future);
     } catch (_) {}
     try {
-      await ref.read(
-        folderConversationSummariesProvider(widget.folderId).future,
-      );
+      await readFolderConversationsAgain(container, folderId);
     } catch (_) {}
   }
 
@@ -726,10 +733,12 @@ class _FolderPageState extends ConsumerState<FolderPage> with UncoveredPage {
     final selection = container.read(conversationSelectionProvider).generation;
     chat.ChatSendPlaceholderHandle? pendingSend;
     void Function()? retireFiles;
-    // The message is in its chat, failed, and its files are in the tray still.
+    // The message is in its chat, failed: its files go out of the box with it,
+    // unless only the box can send it again.
     void leaveFiles() {
       final (id, retire) = (pendingSend?.userMessageId, retireFiles);
       if (id == null || retire == null) return;
+      if (!pendingSend!.backInBox) return retire();
       container.read(leftInBoxProvider).left(id, retire);
     }
 
@@ -772,7 +781,7 @@ class _FolderPageState extends ConsumerState<FolderPage> with UncoveredPage {
       );
       await untilUncovered();
       if (!_isShowing || !stillSends()) return null;
-      final toolIds = container.read(selectedToolIdsProvider);
+      final toolIds = container.read(toolIdsInUseProvider);
       final sendingModel = owner.model.now(container);
       ensureHermesFilesStayInHermesChats(
         toHermes: sendingModel != null && isHermesModel(sendingModel),
@@ -897,7 +906,7 @@ class _FolderPageState extends ConsumerState<FolderPage> with UncoveredPage {
 
     try {
       final uploadedFileIds = _uploadedFileIds(files);
-      final toolIds = container.read(selectedToolIdsProvider);
+      final toolIds = container.read(toolIdsInUseProvider);
 
       container.read(pendingFolderIdProvider.notifier).set(widget.folderId);
       container.read(activeConversationProvider.notifier).clear();
@@ -935,6 +944,7 @@ class _FolderPageState extends ConsumerState<FolderPage> with UncoveredPage {
             error,
             models: ref.read(modelsProvider).asData?.value,
           ),
+          isError: true,
         );
       }
       return;
@@ -1020,66 +1030,11 @@ class _FolderPageState extends ConsumerState<FolderPage> with UncoveredPage {
       return;
     }
 
-    if (Platform.isIOS) {
-      unawaited(() async {
-        try {
-          final container = ProviderScope.containerOf(context, listen: false);
-          forgetFailure(container, userFilesProvider);
-          final files = await readFirstAnswer(container, userFilesProvider);
-          if (!mounted || files.isEmpty) {
-            return;
-          }
-          final selectedId = await NativeSheetBridge.instance
-              .presentOptionsSelector(
-                title: AppLocalizations.of(context)!.files,
-                options: [
-                  for (final file in files)
-                    NativeSheetOptionConfig(
-                      id: file.id,
-                      label: file.displayName,
-                      subtitle: file.filename,
-                      sfSymbol: 'doc',
-                    ),
-                ],
-                rethrowErrors: true,
-              );
-          if (selectedId == null || !mounted) {
-            return;
-          }
-          for (final file in files) {
-            if (file.id == selectedId) {
-              ref.read(attachedFilesProvider.notifier).addRemoteFile(file);
-              break;
-            }
-          }
-          return;
-        } catch (_) {
-          if (!mounted) {
-            return;
-          }
-        }
-        ThemedSheets.showCustom<void>(
-          context: context,
-          routeSettings: const ClosesForChat(),
-          isScrollControlled: true,
-          builder: (_) => ServerFilePickerSheet(
-            onSelected: (file) {
-              ref.read(attachedFilesProvider.notifier).addRemoteFile(file);
-            },
-          ),
-        );
-      }());
-      return;
-    }
-
-    ThemedSheets.showCustom<void>(
-      context: context,
-      routeSettings: const ClosesForChat(),
-      isScrollControlled: true,
-      builder: (_) => ServerFilePickerSheet(
-        onSelected: (file) {
-          ref.read(attachedFilesProvider.notifier).addRemoteFile(file);
-        },
+    unawaited(
+      showServerFilePicker(
+        context,
+        onSelected: (file) =>
+            ref.read(attachedFilesProvider.notifier).addRemoteFile(file),
       ),
     );
   }
@@ -1217,6 +1172,7 @@ class _FolderPageState extends ConsumerState<FolderPage> with UncoveredPage {
             return ThemedDialogs.buildBase(
               context: innerContext,
               title: l10n.webPage,
+              scrollable: true,
               content: SizedBox(
                 width: 400,
                 child: Column(
@@ -1228,22 +1184,26 @@ class _FolderPageState extends ConsumerState<FolderPage> with UncoveredPage {
                       style: Theme.of(innerContext).textTheme.bodySmall,
                     ),
                     const SizedBox(height: 12),
-                    AdaptiveTextField(
-                      placeholder: 'https://example.com/article',
-                      decoration: innerContext.conduitInputStyles
-                          .standard(
-                            hint: 'https://example.com/article',
-                            error: errorText,
-                          )
-                          .copyWith(labelText: l10n.webpageUrlLabel),
-                      onChanged: (value) {
-                        url = value;
-                        if (errorText != null) {
-                          setError(null);
-                        }
-                      },
-                      autofocus: true,
-                      keyboardType: TextInputType.url,
+                    LabelOver(
+                      label: l10n.webpageUrlLabel,
+                      onIOS: false,
+                      builder: (label) => AdaptiveTextField(
+                        placeholder: 'https://example.com/article',
+                        decoration: innerContext.conduitInputStyles
+                            .standard(
+                              hint: 'https://example.com/article',
+                              error: errorText,
+                            )
+                            .copyWith(labelText: label),
+                        onChanged: (value) {
+                          url = value;
+                          if (errorText != null) {
+                            setError(null);
+                          }
+                        },
+                        autofocus: true,
+                        keyboardType: TextInputType.url,
+                      ),
                     ),
                   ],
                 ),
@@ -1317,195 +1277,8 @@ class _FolderPageState extends ConsumerState<FolderPage> with UncoveredPage {
     );
   }
 
-  Future<void> _showEditFolderSheet(Folder folder) async {
-    if (Platform.isIOS) {
-      final l10n = AppLocalizations.of(context)!;
-      final api = ref.read(apiServiceProvider);
-      var latestFolder = folder;
-      if (api != null) {
-        try {
-          final detail = await api.getFolderById(folder.id);
-          if (detail != null) {
-            latestFolder = Folder.fromJson(detail);
-          }
-        } catch (_) {}
-      }
-
-      final currentIconAlias = normalizeFolderIconAlias(
-        latestFolder.meta?['icon']?.toString(),
-      );
-      try {
-        final result = await NativeSheetBridge.instance.presentSheet(
-          root: NativeSheetDetailConfig(
-            id: 'folder-edit-sheet',
-            title: l10n.editFolder,
-            subtitle: l10n.editFolderDescription,
-            confirmActionId: 'save-folder',
-            items: [
-              NativeSheetItemConfig(
-                id: 'folder-name',
-                title: l10n.folderName,
-                sfSymbol: 'folder',
-                kind: NativeSheetItemKind.textField,
-                value: latestFolder.name,
-                placeholder: l10n.folderName,
-              ),
-              ...folderIconSheetItems(l10n, currentIconAlias),
-            ],
-          ),
-          rethrowErrors: true,
-        );
-        if (result?.actionId != 'save-folder') {
-          return;
-        }
-        if (!mounted) {
-          return;
-        }
-        if (api == null) {
-          UiUtils.showMessage(context, l10n.unableToConnectServer);
-          return;
-        }
-        final trimmedName = (result?.values['folder-name'] as String? ?? '')
-            .trim();
-        if (trimmedName.isEmpty) {
-          UiUtils.showMessage(context, l10n.validationMissingRequired);
-          return;
-        }
-        final nextMeta = Map<String, dynamic>.from(
-          latestFolder.meta ?? const {},
-        );
-        nextMeta['icon'] = folderIconFromSheet(result?.values);
-        try {
-          await api.updateFolder(
-            latestFolder.id,
-            name: trimmedName,
-            meta: nextMeta,
-          );
-          final detail = await api.getFolderById(latestFolder.id);
-          final updatedFolder = detail == null
-              ? latestFolder.copyWith(
-                  name: trimmedName,
-                  meta: nextMeta,
-                  updatedAt: DateTime.now(),
-                )
-              : Folder.fromJson(detail);
-          ref
-              .read(foldersProvider.notifier)
-              .upsertFolderFromRemote(updatedFolder);
-          if (!mounted) return;
-          UiUtils.showMessage(context, l10n.saved);
-        } catch (error) {
-          if (!mounted) return;
-          UiUtils.showMessage(
-            context,
-            failedOrNotReached(l10n, error, l10n.errorMessage),
-          );
-        }
-        return;
-      } catch (_) {
-        if (!mounted) {
-          return;
-        }
-      }
-    }
-
-    if (!mounted) {
-      return;
-    }
-
-    final updatedFolder = await ThemedSheets.showCustom<Folder>(
-      context: context,
-      isScrollControlled: true,
-      builder: (sheetContext) => _FolderEditSheet(folder: folder),
-    );
-
-    if (updatedFolder == null) {
-      return;
-    }
-
-    ref.read(foldersProvider.notifier).upsertFolderFromRemote(updatedFolder);
-  }
-
   Future<void> _showSystemPromptSheet(Folder folder) async {
-    if (Platform.isIOS) {
-      final l10n = AppLocalizations.of(context)!;
-      final api = ref.read(apiServiceProvider);
-      var latestFolder = folder;
-      if (api != null) {
-        try {
-          final detail = await api.getFolderById(folder.id);
-          if (detail != null) {
-            latestFolder = Folder.fromJson(detail);
-          }
-        } catch (_) {}
-      }
-
-      try {
-        final result = await NativeSheetBridge.instance.presentSheet(
-          root: NativeSheetDetailConfig(
-            id: 'folder-system-prompt-sheet',
-            title: l10n.folderSystemPromptTitle(latestFolder.name),
-            subtitle: l10n.folderSystemPromptEditorDescription,
-            confirmActionId: 'save-folder-system-prompt',
-            items: [
-              NativeSheetItemConfig(
-                id: 'folder-system-prompt-value',
-                title: l10n.systemPrompt,
-                subtitle: l10n.enterSystemPrompt,
-                sfSymbol: 'text.bubble',
-                kind: NativeSheetItemKind.multilineTextField,
-                value: _extractFolderSystemPrompt(latestFolder),
-                placeholder: l10n.enterSystemPrompt,
-              ),
-            ],
-          ),
-          rethrowErrors: true,
-        );
-        if (result?.actionId != 'save-folder-system-prompt') {
-          return;
-        }
-        if (!mounted) {
-          return;
-        }
-        if (api == null) {
-          UiUtils.showMessage(context, l10n.unableToConnectServer);
-          return;
-        }
-        final nextData = Map<String, dynamic>.from(
-          latestFolder.data ?? const {},
-        );
-        nextData['system_prompt'] =
-            (result?.values['folder-system-prompt-value'] as String? ?? '')
-                .trim();
-        try {
-          await api.updateFolder(latestFolder.id, data: nextData);
-          final detail = await api.getFolderById(latestFolder.id);
-          final updatedFolder = detail == null
-              ? latestFolder.copyWith(data: nextData, updatedAt: DateTime.now())
-              : Folder.fromJson(detail);
-          ref
-              .read(foldersProvider.notifier)
-              .upsertFolderFromRemote(updatedFolder);
-          if (!mounted) return;
-          UiUtils.showMessage(context, l10n.saved);
-        } catch (error) {
-          if (!mounted) return;
-          UiUtils.showMessage(
-            context,
-            failedOrNotReached(l10n, error, l10n.errorMessage),
-          );
-        }
-        return;
-      } catch (_) {
-        if (!mounted) {
-          return;
-        }
-      }
-    }
-
-    if (!mounted) {
-      return;
-    }
+    if (await _NativeFolderPrompt(this, folder).open() || !mounted) return;
 
     final updatedFolder = await ThemedSheets.showCustom<Folder>(
       context: context,
@@ -1530,41 +1303,10 @@ class _FolderPageState extends ConsumerState<FolderPage> with UncoveredPage {
     context.goNamed(RouteNames.folder, pathParameters: {'id': folderId});
   }
 
-  Future<void> _selectConversation(Conversation conversation) async {
-    final originRoute = NavigationService.currentRoute;
-    final originRouteRevision = NavigationService.currentRouteRevision;
-    final result = await ref
-        .read(conversationSelectionProvider.notifier)
-        .select(conversation);
-    switch (result.disposition) {
-      case ConversationSelectionDisposition.committed:
-        if (!mounted ||
-            (NavigationService.currentRoute != originRoute ||
-                NavigationService.currentRouteRevision !=
-                    originRouteRevision)) {
-          return;
-        }
-        NavigationService.router.go(Routes.chat);
-        return;
-      case ConversationSelectionDisposition.canceled:
-        return;
-      case ConversationSelectionDisposition.failed:
-        if (!mounted ||
-            result.error == null ||
-            (NavigationService.currentRoute != originRoute ||
-                NavigationService.currentRouteRevision !=
-                    originRouteRevision)) {
-          return;
-        }
-        UserFriendlyErrorHandler().showErrorSnackbar(
-          context,
-          result.error,
-          onRetry: () {
-            if (mounted) unawaited(_selectConversation(conversation));
-          },
-        );
-    }
-  }
+  final _sendFlight = ChatPageSendFlight();
+
+  Future<void> _selectConversation(Conversation conversation) =>
+      openSidebarConversation(context, ref, conversation);
 
   @override
   Widget build(BuildContext context) {
@@ -1592,7 +1334,8 @@ class _FolderPageState extends ConsumerState<FolderPage> with UncoveredPage {
         backgroundColor: context.conduitTheme.surfaceBackground,
         extendBodyBehindAppBar: true,
         appBar: _buildAdaptiveAppBar(context, l10n, folder),
-        body: _buildBody(context, foldersAsync),
+        // The words sent from here stand until the chat opens.
+        body: _sendFlight.scope(context, _buildBody(context, foldersAsync)),
       ),
     );
   }
@@ -1688,7 +1431,11 @@ class _FolderPageState extends ConsumerState<FolderPage> with UncoveredPage {
         .watch(conversationsProvider)
         .maybeWhen(
           data: (conversations) => conversations
-              .where((conversation) => conversation.folderId == folder.id)
+              .where(
+                (conversation) =>
+                    conversation.folderId == folder.id &&
+                    !conversation.archived,
+              )
               .toList(growable: false),
           orElse: () => const <Conversation>[],
         );
@@ -1696,14 +1443,15 @@ class _FolderPageState extends ConsumerState<FolderPage> with UncoveredPage {
     final folderConversationsAsync = ref.watch(
       folderConversationSummariesProvider(folder.id),
     );
-    final folderConversations = folderConversationsAsync.maybeWhen(
-      data: (conversations) => conversations,
-      orElse: () => cachedConversations,
-    );
+    // One that is known stays while it is read again.
+    final folderConversations =
+        folderConversationsAsync.value ?? cachedConversations;
     final sortedConversations = [...folderConversations]
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     final isLoadingConversations =
-        folderConversationsAsync.isLoading && sortedConversations.isEmpty;
+        folderConversationsAsync.isLoading &&
+        !folderConversationsAsync.hasValue &&
+        sortedConversations.isEmpty;
 
     final topPadding =
         MediaQuery.of(context).padding.top +
@@ -1988,7 +1736,7 @@ String _extractFolderSystemPrompt(Folder folder) {
 
 InputDecoration _buildFolderFieldDecoration({
   required BuildContext context,
-  required String label,
+  required String? label,
   String? hint,
 }) {
   final theme = context.conduitTheme;
@@ -2010,19 +1758,24 @@ InputDecoration _buildFolderFieldDecoration({
   );
 }
 
+/// A folder's form. It asks before what [isEdited] is thrown away.
 class _FolderSheetFrame extends StatelessWidget {
   const _FolderSheetFrame({
     required this.title,
     required this.description,
     required this.isBusy,
-    required this.onClose,
+    required this.words,
+    required this.isEdited,
     required this.child,
   });
 
   final String title;
   final String description;
   final bool isBusy;
-  final VoidCallback onClose;
+
+  /// What is typed in it.
+  final Listenable words;
+  final bool Function() isEdited;
   final Widget child;
 
   @override
@@ -2037,7 +1790,7 @@ class _FolderSheetFrame extends StatelessWidget {
       color: theme.sidebarForeground.withValues(alpha: 0.72),
     );
 
-    return AnimatedPadding(
+    final sheet = AnimatedPadding(
       duration: AnimationDuration.microInteraction,
       curve: AnimationCurves.microInteraction,
       padding: EdgeInsets.only(bottom: bottomInset),
@@ -2067,7 +1820,9 @@ class _FolderSheetFrame extends StatelessWidget {
                   children: [
                     Expanded(child: Text(title, style: titleStyle)),
                     SheetCloseButton(
-                      onPressed: isBusy ? null : onClose,
+                      onPressed: isBusy
+                          ? null
+                          : () => Navigator.of(context).maybePop(),
                       color: theme.iconPrimary,
                     ),
                   ],
@@ -2081,13 +1836,33 @@ class _FolderSheetFrame extends StatelessWidget {
         ),
       ),
     );
+    return ListenableBuilder(
+      listenable: words,
+      builder: (context, sheet) {
+        final edited = isEdited();
+        return DiscardChangesScope(
+          dirty: edited,
+          busy: isBusy,
+          child: SheetDismissGuard(guarded: edited || isBusy, child: sheet!),
+        );
+      },
+      child: sheet,
+    );
   }
 }
 
+TextEditingValue _atItsEnd(String text) => TextEditingValue(
+  text: text,
+  selection: TextSelection.collapsed(offset: text.length),
+);
+
 class _FolderEditSheet extends ConsumerStatefulWidget {
-  const _FolderEditSheet({required this.folder});
+  const _FolderEditSheet({required this.folder, this.typed});
 
   final Folder folder;
+
+  /// Chosen before.
+  final _FolderEdit? typed;
 
   @override
   ConsumerState<_FolderEditSheet> createState() => _FolderEditSheetState();
@@ -2095,20 +1870,22 @@ class _FolderEditSheet extends ConsumerStatefulWidget {
 
 class _FolderEditSheetState extends ConsumerState<_FolderEditSheet> {
   late final TextEditingController _nameController;
-  late Folder _folder;
+  late Folder _folder = widget.folder;
   String? _selectedIconAlias;
   bool _isLoadingDetails = false;
-  bool _isSaving = false;
+
+  /// The name that another folder has.
+  String? _taken;
 
   @override
   void initState() {
     super.initState();
-    _folder = widget.folder;
-    _nameController = TextEditingController(text: _folder.name);
+    final (:folder, :typed) = (folder: widget.folder, typed: widget.typed);
+    _nameController = TextEditingController(text: typed?.name ?? folder.name);
     _selectedIconAlias = normalizeFolderIconAlias(
-      _folder.meta?['icon']?.toString(),
+      typed?.icon ?? folder.meta?['icon']?.toString(),
     );
-    _loadLatestFolder();
+    if (typed == null) _loadLatestFolder();
   }
 
   @override
@@ -2131,14 +1908,16 @@ class _FolderEditSheetState extends ConsumerState<_FolderEditSheet> {
       }
 
       final latestFolder = Folder.fromJson(detail);
+      String? iconOf(Folder folder) =>
+          normalizeFolderIconAlias(folder.meta?['icon']?.toString());
+      // Not over what was typed or chosen meanwhile.
+      if (_nameController.text == _folder.name) {
+        _nameController.value = _atItsEnd(latestFolder.name);
+      }
+      if (_selectedIconAlias == iconOf(_folder)) {
+        _selectedIconAlias = iconOf(latestFolder);
+      }
       _folder = latestFolder;
-      _nameController.text = latestFolder.name;
-      _nameController.selection = TextSelection.collapsed(
-        offset: _nameController.text.length,
-      );
-      _selectedIconAlias = normalizeFolderIconAlias(
-        latestFolder.meta?['icon']?.toString(),
-      );
     } catch (_) {
       if (!mounted) {
         return;
@@ -2151,63 +1930,33 @@ class _FolderEditSheetState extends ConsumerState<_FolderEditSheet> {
     }
   }
 
-  Future<void> _save() async {
-    if (_isSaving) {
-      return;
-    }
-
+  void _save() {
     final l10n = AppLocalizations.of(context)!;
-    final api = ref.read(apiServiceProvider);
-    if (api == null) {
+    if (ref.read(apiServiceProvider) == null) {
       _showSnackBar(l10n.unableToConnectServer);
       return;
     }
-
-    final trimmedName = _nameController.text.trim();
-    if (trimmedName.isEmpty) {
-      _showSnackBar(l10n.validationMissingRequired);
+    final name = _nameController.text.trim();
+    if (name.isEmpty) {
+      _showSnackBar(
+        l10n.validationMissingRequired,
+        type: AdaptiveSnackBarType.info,
+      );
       return;
     }
-
-    setState(() => _isSaving = true);
-    final overlay = Overlay.maybeOf(context, rootOverlay: true);
-
-    final nextMeta = Map<String, dynamic>.from(_folder.meta ?? const {});
-    nextMeta['icon'] = _selectedIconAlias ?? '';
-
-    try {
-      await api.updateFolder(_folder.id, name: trimmedName, meta: nextMeta);
-
-      final detail = await api.getFolderById(_folder.id);
-      final updatedFolder = detail == null
-          ? _folder.copyWith(
-              name: trimmedName,
-              meta: nextMeta,
-              updatedAt: DateTime.now(),
-            )
-          : Folder.fromJson(detail);
-
-      if (!mounted) {
-        return;
-      }
-
-      Navigator.of(context).pop(updatedFolder);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (overlay?.mounted ?? false) {
-          AdaptiveSnackBar.show(overlay!.context, message: l10n.saved);
-        }
-      });
-    } catch (error) {
-      if (!mounted) {
-        return;
-      }
-      setState(() => _isSaving = false);
-      _showSnackBar(failedOrNotReached(l10n, error, l10n.errorMessage));
+    final edit = _changedIn(_folder, name, _selectedIconAlias ?? '');
+    if (_isTaken(ref.container, _folder, edit)) {
+      setState(() => _taken = name);
+      return;
     }
+    Navigator.of(context).pop(edit);
   }
 
-  void _showSnackBar(String message) {
-    AdaptiveSnackBar.show(context, message: message);
+  void _showSnackBar(
+    String message, {
+    AdaptiveSnackBarType type = AdaptiveSnackBarType.error,
+  }) {
+    AdaptiveSnackBar.show(context, message: message, type: type);
   }
 
   void _selectIcon(String? alias) {
@@ -2224,11 +1973,15 @@ class _FolderEditSheetState extends ConsumerState<_FolderEditSheet> {
       color: theme.sidebarForeground,
       fontWeight: FontWeight.w700,
     );
+    final nameLines = HintLines(context, hint: l10n.folderName, maxLines: 1);
     return _FolderSheetFrame(
       title: l10n.editFolder,
       description: l10n.editFolderDescription,
-      isBusy: _isSaving,
-      onClose: () => Navigator.of(context).pop(),
+      isBusy: false,
+      words: _nameController,
+      isEdited: () =>
+          _nameController.text.trim() != _folder.name.trim() ||
+          (_selectedIconAlias ?? '') != _iconOf(_folder),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -2255,16 +2008,31 @@ class _FolderEditSheetState extends ConsumerState<_FolderEditSheet> {
               ),
               const SizedBox(width: Spacing.md),
               Expanded(
-                child: TextField(
-                  magnifierConfiguration: nativeIosTextMagnifierConfiguration,
-                  key: const ValueKey<String>('folder-edit-name-field'),
-                  controller: _nameController,
-                  enabled: !_isSaving,
-                  textInputAction: TextInputAction.next,
-                  decoration: _buildFolderFieldDecoration(
-                    context: context,
-                    label: l10n.folderName,
-                    hint: l10n.folderName,
+                child: LabelOver(
+                  label: l10n.folderName,
+                  builder: (label) => TextField(
+                    magnifierConfiguration: nativeIosTextMagnifierConfiguration,
+                    key: const ValueKey<String>('folder-edit-name-field'),
+                    controller: _nameController,
+                    maxLines: nameLines.maxLines,
+                    minLines: nameLines.minLines,
+                    keyboardType: nameLines.keyboardType,
+                    inputFormatters: nameLines.inputFormatters,
+                    textInputAction: TextInputAction.next,
+                    onChanged: (_) {
+                      if (_taken != null) setState(() => _taken = null);
+                    },
+                    decoration: _buildFolderFieldDecoration(
+                      context: context,
+                      label: label,
+                      hint: l10n.folderName,
+                    ).copyWith(
+                      errorText: _taken == null
+                          ? null
+                          : l10n.folderNameTaken(_taken!),
+                      errorMaxLines: 3,
+                      maintainHintSize: nameLines.maintainHintSize,
+                    ),
                   ),
                 ),
               ),
@@ -2294,11 +2062,17 @@ class _FolderEditSheetState extends ConsumerState<_FolderEditSheet> {
                       color: theme.textPrimary,
                     ),
                     const SizedBox(width: Spacing.xs),
-                    Text(l10n.defaultLabel),
+                    Flexible(
+                      child: Text(
+                        l10n.defaultLabel,
+                        maxLines: 3,
+                        softWrap: true,
+                      ),
+                    ),
                   ],
                 ),
                 selected: _selectedIconAlias == null,
-                onSelected: _isSaving ? null : (_) => _selectIcon(null),
+                onSelected: (_) => _selectIcon(null),
               ),
               // An icon chosen on the web stays the folder's choice.
               if (customFolderIconAlias(_folder.meta?['icon']?.toString())
@@ -2306,7 +2080,7 @@ class _FolderEditSheetState extends ConsumerState<_FolderEditSheet> {
                 AdaptiveChip.choice(
                   label: Text(customFolderIconLabel(custom)),
                   selected: _selectedIconAlias == custom,
-                  onSelected: _isSaving ? null : (_) => _selectIcon(custom),
+                  onSelected: (_) => _selectIcon(custom),
                 ),
               for (final option in folderIconOptions)
                 AdaptiveChip.choice(
@@ -2319,36 +2093,37 @@ class _FolderEditSheetState extends ConsumerState<_FolderEditSheet> {
                         color: theme.textPrimary,
                       ),
                       const SizedBox(width: Spacing.xs),
-                      Text(localizedFolderIconLabel(l10n, option)),
+                      // Longer than the sheet is wide at a large text size.
+                      Flexible(
+                        child: Text(
+                          localizedFolderIconLabel(l10n, option),
+                          maxLines: 3,
+                          softWrap: true,
+                        ),
+                      ),
                     ],
                   ),
                   selected: _selectedIconAlias == option.alias,
-                  onSelected: _isSaving
-                      ? null
-                      : (_) => _selectIcon(option.alias),
+                  onSelected: (_) => _selectIcon(option.alias),
                 ),
             ],
           ),
           const SizedBox(height: Spacing.sm),
           FolderEmojiField(
             icon: _selectedIconAlias,
-            enabled: !_isSaving,
             onChanged: _selectIcon,
           ),
           const SizedBox(height: Spacing.lg),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          ConduitButtonRow(
             children: [
               ConduitTextButton(
-                onPressed: _isSaving ? null : () => Navigator.of(context).pop(),
+                onPressed: () => Navigator.of(context).maybePop(),
                 text: l10n.cancel,
               ),
-              const SizedBox(width: Spacing.sm),
               ConduitButton(
-                onPressed: _isSaving ? null : _save,
+                onPressed: _save,
                 text: l10n.save,
                 isCompact: true,
-                isLoading: _isSaving,
               ),
             ],
           ),
@@ -2405,11 +2180,13 @@ class _FolderSystemPromptSheetState
       }
 
       final latestFolder = Folder.fromJson(detail);
+      // Not over what was typed meanwhile.
+      if (_systemPromptController.text == _extractFolderSystemPrompt(_folder)) {
+        _systemPromptController.value = _atItsEnd(
+          _extractFolderSystemPrompt(latestFolder),
+        );
+      }
       _folder = latestFolder;
-      _systemPromptController.text = _extractFolderSystemPrompt(latestFolder);
-      _systemPromptController.selection = TextSelection.collapsed(
-        offset: _systemPromptController.text.length,
-      );
     } catch (_) {
       if (!mounted) {
         return;
@@ -2417,6 +2194,7 @@ class _FolderSystemPromptSheetState
       AdaptiveSnackBar.show(
         context,
         message: AppLocalizations.of(context)!.unableToLoadFolder,
+        type: AdaptiveSnackBarType.error,
       );
     } finally {
       if (mounted) {
@@ -2433,7 +2211,11 @@ class _FolderSystemPromptSheetState
     final l10n = AppLocalizations.of(context)!;
     final api = ref.read(apiServiceProvider);
     if (api == null) {
-      AdaptiveSnackBar.show(context, message: l10n.unableToConnectServer);
+      AdaptiveSnackBar.show(
+        context,
+        message: l10n.unableToConnectServer,
+        type: AdaptiveSnackBarType.error,
+      );
       return;
     }
 
@@ -2468,6 +2250,7 @@ class _FolderSystemPromptSheetState
       AdaptiveSnackBar.show(
         context,
         message: failedOrNotReached(l10n, error, l10n.errorMessage),
+        type: AdaptiveSnackBarType.error,
       );
     }
   }
@@ -2480,7 +2263,10 @@ class _FolderSystemPromptSheetState
       title: l10n.folderSystemPromptTitle(_folder.name),
       description: l10n.folderSystemPromptEditorDescription,
       isBusy: _isSaving,
-      onClose: () => Navigator.of(context).pop(),
+      words: _systemPromptController,
+      isEdited: () =>
+          _systemPromptController.text.trim() !=
+          _extractFolderSystemPrompt(_folder).trim(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -2491,29 +2277,32 @@ class _FolderSystemPromptSheetState
             ),
             const SizedBox(height: Spacing.md),
           ],
-          TextField(
-            magnifierConfiguration: nativeIosTextMagnifierConfiguration,
-            key: const ValueKey<String>('folder-system-prompt-field'),
-            controller: _systemPromptController,
-            readOnly: _isSaving,
-            minLines: 6,
-            maxLines: 10,
-            textInputAction: TextInputAction.newline,
-            decoration: _buildFolderFieldDecoration(
-              context: context,
-              label: l10n.systemPrompt,
-              hint: l10n.enterSystemPrompt,
+          LabelOver(
+            label: l10n.systemPrompt,
+            builder: (label) => TextField(
+              magnifierConfiguration: nativeIosTextMagnifierConfiguration,
+              key: const ValueKey<String>('folder-system-prompt-field'),
+              controller: _systemPromptController,
+              readOnly: _isSaving,
+              minLines: 6,
+              maxLines: 10,
+              textInputAction: TextInputAction.newline,
+              decoration: _buildFolderFieldDecoration(
+                context: context,
+                label: label,
+                hint: l10n.enterSystemPrompt,
+              ),
             ),
           ),
           const SizedBox(height: Spacing.lg),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          ConduitButtonRow(
             children: [
               ConduitTextButton(
-                onPressed: _isSaving ? null : () => Navigator.of(context).pop(),
+                onPressed: _isSaving
+                    ? null
+                    : () => Navigator.of(context).maybePop(),
                 text: l10n.cancel,
               ),
-              const SizedBox(width: Spacing.sm),
               ConduitButton(
                 onPressed: _isSaving ? null : _save,
                 text: l10n.save,

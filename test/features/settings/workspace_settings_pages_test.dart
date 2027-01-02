@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:checks/checks.dart';
 import 'package:conduit/core/services/native_sheet_bridge.dart';
 import 'package:conduit/core/utils/native_sheet_utils.dart';
+import 'package:conduit/features/settings/pages/workspace_model_labels.dart';
 import 'package:conduit/features/settings/pages/workspace_model_settings_pages.dart';
 import 'package:conduit/features/settings/pages/workspace_page_ids.dart';
 import 'package:conduit/features/settings/pages/workspace_prompt_settings_pages.dart';
@@ -34,6 +35,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:share_plus/share_plus.dart';
 
+import 'drawn_switch.dart';
+
+part 'workspace_prompt_live_cases.dart';
+part 'workspace_settings_pages_fakes.dart';
+
 final AppLocalizations _l10n = lookupAppLocalizations(const Locale('en'));
 
 const _server = ServerConfig(
@@ -41,27 +47,6 @@ const _server = ServerConfig(
   name: 'Home server',
   url: 'https://owui.example',
 );
-
-User _user({String role = 'user'}) =>
-    User(id: 'user-1', username: 'ada', email: 'ada@example.com', role: role);
-
-const _newModel = '$workspaceModelPagePrefix$workspaceNewKey';
-const _newPrompt = '$workspacePromptPagePrefix$workspaceNewKey';
-final _model1 = workspaceModelPageId('model-1');
-final _prompt1 = workspacePromptPageId('prompt-1');
-final _model1Key = workspaceEditorKey('model-1');
-final _prompt1Key = workspaceEditorKey('prompt-1');
-
-WorkspaceModelSummary _writableModel({bool active = true}) =>
-    WorkspaceModelSummary(
-      id: 'model-1',
-      name: 'Orbit Model',
-      userId: 'user-1',
-      baseModelId: 'base-1',
-      writeAccess: true,
-      isActive: active,
-      meta: const {'description': 'Answers about orbits'},
-    );
 
 const _readOnlyModel = WorkspaceModelSummary(
   id: 'model-1',
@@ -77,293 +62,6 @@ List<WorkspaceAccessGrantInput> _withoutEveryone(
   for (final grant in grants)
     if (grant.principalId != '*') grant,
 ];
-
-WorkspacePromptSummary _prompt({
-  bool writeAccess = true,
-  List<String> tags = const ['travel'],
-  String? versionId = 'v2',
-  String content = 'List what to pack for {{destination}}.',
-}) => WorkspacePromptSummary(
-  id: 'prompt-1',
-  command: 'packing-list',
-  name: 'Packing List',
-  content: content,
-  userId: 'user-1',
-  tags: tags,
-  versionId: versionId,
-  writeAccess: writeAccess,
-  accessGrants: const [
-    WorkspaceAccessGrant(
-      principalType: WorkspacePrincipalType.group,
-      principalId: 'group-1',
-      permission: WorkspaceGrantPermission.read,
-    ),
-  ],
-);
-
-final class _Models extends WorkspaceModels {
-  _Models([this.items = const []]);
-
-  final List<WorkspaceModelSummary> items;
-  final created = <WorkspaceModelForm>[];
-  final updated = <WorkspaceModelForm>[];
-  final deleted = <String>[];
-  final toggled = <String>[];
-  final accessSaves = <List<WorkspaceAccessGrantInput>>[];
-  final queries = <String>[];
-  final imported = <Map<String, dynamic>>[];
-  Completer<void>? importGate;
-  bool failAccess = false;
-
-  /// What the server keeps of a list sent: all of it unless a test says.
-  List<WorkspaceAccessGrantInput> Function(List<WorkspaceAccessGrantInput>)
-  keepAccess = (grants) => grants;
-
-  /// Holds an access save, when a test sets it.
-  Completer<void>? accessGate;
-  Completer<void>? saveGate;
-
-  @override
-  Future<WorkspaceCollectionState<WorkspaceModelSummary>> build() async =>
-      WorkspaceCollectionState(items: items, total: items.length);
-
-  /// The list read again, as after a change made elsewhere.
-  void reread() =>
-      state = AsyncData(WorkspaceCollectionState(items: items, total: 1));
-
-  @override
-  Future<WorkspaceModelDetail> create(WorkspaceModelForm form) async {
-    created.add(form);
-    await saveGate?.future;
-    return WorkspaceModelSummary(id: form.id, name: form.name, userId: 'u');
-  }
-
-  @override
-  Future<WorkspaceModelDetail> updateItem(WorkspaceModelForm form) async {
-    updated.add(form);
-    await saveGate?.future;
-    return WorkspaceModelSummary(id: form.id, name: form.name, userId: 'u');
-  }
-
-  @override
-  Future<WorkspaceModelDetail> updateAccess(
-    String id,
-    String name,
-    List<WorkspaceAccessGrantInput> grants,
-  ) async {
-    accessSaves.add(grants);
-    await accessGate?.future;
-    if (failAccess) throw StateError('refused');
-    return WorkspaceModelSummary(
-      id: id,
-      name: name,
-      userId: 'u',
-      accessGrants: [
-        for (final grant in keepAccess(grants))
-          WorkspaceAccessGrant(
-            principalType: grant.principalType,
-            principalId: grant.principalId,
-            permission: grant.permission,
-          ),
-      ],
-    );
-  }
-
-  @override
-  Future<WorkspaceModelDetail> toggle(String id) async {
-    toggled.add(id);
-    return WorkspaceModelSummary(id: id, name: id, userId: 'u');
-  }
-
-  @override
-  Future<void> delete(String id) async => deleted.add(id);
-
-  @override
-  Future<List<WorkspaceModelDetail>> exportAll() async => items;
-
-  @override
-  Future<bool> importItems(List<Map<String, dynamic>> items) async {
-    imported.addAll(items);
-    final gate = importGate;
-    importGate = null;
-    await gate?.future;
-    return true;
-  }
-
-  @override
-  Future<void> setQuery(String query) async => queries.add(query);
-
-  @override
-  Future<void> refresh() async {}
-}
-
-final class _Prompts extends WorkspacePrompts {
-  final List<WorkspacePromptSummary> items = const [];
-  final created = <WorkspacePromptForm>[];
-  final updated = <WorkspacePromptForm>[];
-  final toggled = <String>[];
-  final deleted = <String>[];
-  final liveSet = <String>[];
-  Object? createError;
-  List<WorkspacePromptHistoryEntry> versions = const [];
-  Object? liveError;
-
-  /// Holds a version made live or deleted, when a test sets it.
-  Completer<void>? versionGate;
-
-  final accessSaves = <List<WorkspaceAccessGrantInput>>[];
-
-  /// What the server keeps of a list sent: all of it unless a test says.
-  List<WorkspaceAccessGrantInput> Function(List<WorkspaceAccessGrantInput>)
-  keepAccess = (grants) => grants;
-
-  /// Holds an access save, when a test sets it.
-  Completer<void>? accessGate;
-
-  @override
-  Future<WorkspacePromptDetail> updateAccess(
-    String id,
-    List<WorkspaceAccessGrantInput> grants,
-  ) async {
-    accessSaves.add(grants);
-    await accessGate?.future;
-    final prompt = _prompt();
-    return WorkspacePromptSummary(
-      id: prompt.id,
-      command: prompt.command,
-      name: prompt.name,
-      content: prompt.content,
-      userId: prompt.userId,
-      tags: prompt.tags,
-      versionId: prompt.versionId,
-      writeAccess: prompt.writeAccess,
-      accessGrants: [
-        for (final grant in keepAccess(grants))
-          WorkspaceAccessGrant(
-            principalType: grant.principalType,
-            principalId: grant.principalId,
-            permission: grant.permission,
-          ),
-      ],
-    );
-  }
-
-  @override
-  Future<WorkspaceCollectionState<WorkspacePromptSummary>> build() async =>
-      WorkspaceCollectionState(items: items, total: items.length);
-
-  @override
-  Future<WorkspacePromptDetail> create(WorkspacePromptForm form) async {
-    final error = createError;
-    if (error != null) throw error;
-    created.add(form);
-    return WorkspacePromptSummary(
-      id: 'new',
-      command: form.command,
-      name: form.name,
-      content: form.content,
-      userId: 'u',
-    );
-  }
-
-  @override
-  Future<WorkspacePromptDetail> updateItem(
-    String id,
-    WorkspacePromptForm form,
-  ) async {
-    updated.add(form);
-    return _prompt();
-  }
-
-  @override
-  Future<WorkspacePromptDetail> toggle(String id) async {
-    toggled.add(id);
-    return _prompt();
-  }
-
-  @override
-  Future<WorkspacePromptDetail> updateMetadata(
-    String id, {
-    required String name,
-    required String command,
-    List<String> tags = const [],
-  }) async => _prompt();
-
-  @override
-  Future<void> delete(String id) async => deleted.add(id);
-
-  @override
-  Future<WorkspacePromptDetail> setProductionVersion(
-    String id,
-    String versionId,
-  ) async {
-    liveSet.add(versionId);
-    await versionGate?.future;
-    final error = liveError;
-    if (error != null) throw error;
-    final live = versions.where((entry) => entry.id == versionId).firstOrNull;
-    return _prompt(
-      versionId: versionId,
-      content: live?.snapshot['content'] as String? ?? _prompt().content,
-    );
-  }
-
-  final diffs = <(String, String)>[];
-  Object? diffError;
-
-  @override
-  Future<Map<String, dynamic>> historyDiff(
-    String id, {
-    required String fromId,
-    required String toId,
-  }) async {
-    diffs.add((fromId, toId));
-    final error = diffError;
-    if (error != null) throw error;
-    return {
-      'content_diff': [
-        '--- v$fromId',
-        '+++ v$toId',
-        '@@ -1,2 +1,2 @@',
-        ' Packing list',
-        '-Pack a towel.',
-        '+Pack a hat.',
-      ],
-      'name_changed': true,
-    };
-  }
-
-  Object? historyError;
-  Completer<void>? historyGate;
-
-  @override
-  Future<List<WorkspacePromptHistoryEntry>> history(
-    String id, {
-    int page = 0,
-  }) async {
-    final gate = historyGate;
-    historyGate = null;
-    await gate?.future;
-    final error = historyError;
-    if (error != null) throw error;
-    return versions
-        .skip(page * workspacePromptHistoryPageSize)
-        .take(workspacePromptHistoryPageSize)
-        .toList();
-  }
-
-  @override
-  Future<void> deleteHistoryEntry(String id, String historyId) async {
-    await versionGate?.future;
-    versions = [
-      for (final entry in versions)
-        if (entry.id != historyId) entry,
-    ];
-  }
-
-  @override
-  Future<void> refresh() async {}
-}
 
 final class _Tools extends WorkspaceTools {
   @override
@@ -444,6 +142,16 @@ final class _Surface extends SettingsSurface {
 
   final asked = <String>[];
   String? answer;
+  final said = <String>[];
+
+  @override
+  Future<void> say(
+    AppLocalizations l10n,
+    String message, {
+    bool isError = false,
+    bool foreignWords = false,
+    bool Function()? whileMeant,
+  }) async => said.add(message);
 
   /// Holds each page update, when a test sets it.
   Completer<void>? gate;
@@ -488,81 +196,6 @@ final class _Export extends WorkspaceExportController {
   }
 }
 
-final class _Rig {
-  _Rig(this.tester, this.container, this.surface, this.export);
-
-  final WidgetTester tester;
-  final ProviderContainer container;
-  final _Surface surface;
-  final _Export export;
-
-  T module<T extends SettingsPageModule>() =>
-      container.read(settingsPageModulesProvider).whereType<T>().single;
-
-  SettingsPageModule _owner(String id) => container
-      .read(settingsPageModulesProvider)
-      .firstWhere((module) => module.ownsPage(id));
-
-  NativeSheetDetailConfig page(String id) =>
-      container.read(settingsPagesProvider)[id]!;
-
-  List<NativeSheetItemConfig> rows(String id) {
-    final detail = page(id);
-    return [...detail.items, for (final s in detail.sections) ...s.items];
-  }
-
-  NativeSheetItemConfig? row(String pageId, String rowId) =>
-      rows(pageId).where((row) => row.id == rowId).firstOrNull;
-
-  Iterable<String> titles(String pageId) => rows(pageId).map((r) => r.title);
-
-  List<String> get closed => [
-    for (final MapEntry(:key, :value)
-        in container.read(settingsPagesProvider).closeRequests.entries)
-      for (var i = 0; i < value; i++) key,
-  ];
-
-  Future<void> open(String id) async {
-    if (!container.read(settingsPagesProvider).contains(id)) {
-      container.read(settingsPagesProvider.notifier).register([
-        buildNativeLoadingDetail(l10n: _l10n, id: id, title: ''),
-      ]);
-    }
-    await settle(_owner(id).hydrate(id, _l10n));
-  }
-
-  /// A row change, handed to the modules as the controller does.
-  Future<void> change(
-    String id, [
-    Object? value = true,
-    AppLocalizations? l10n,
-  ]) => settle(() async {
-    for (final module in container.read(settingsPageModulesProvider)) {
-      if (await module.handleChange(id, value, l10n ?? _l10n)) return;
-    }
-  }());
-
-  void leave(String id) => _owner(id).pageLeft(id);
-
-  Future<void> settle(Future<Object?> work) async {
-    var done = false;
-    unawaited(work.whenComplete(() => done = true));
-    for (var round = 0; round < 60 && !done; round++) {
-      await tester.pump(const Duration(milliseconds: 10));
-    }
-    for (var round = 0; round < 3; round++) {
-      await tester.pump(const Duration(milliseconds: 10));
-    }
-    await work;
-  }
-}
-
-String _modelRow(String field, [String? key, String? extra]) =>
-    workspaceRowId('model-$field', key ?? workspaceNewKey, extra);
-
-String _promptRow(String field, [String? key, String? extra]) =>
-    workspaceRowId('prompt-$field', key ?? workspaceNewKey, extra);
-
 void main() {
   late ApiService api;
 
@@ -585,12 +218,16 @@ void main() {
     String? importFile,
     Future<String?> Function()? picker,
     Future<List<WorkspaceRelationshipOption>> Function()? baseModels,
+    Future<List<WorkspaceFunctionRef>> Function()? functions,
+    Duration? triesAgain,
   }) async {
     late final _Surface surface;
     final export = _Export();
     final container = ProviderContainer(
-      retry: (_, _) => null,
+      retry: (_, _) => triesAgain,
       overrides: [
+        if (functions != null)
+          workspaceFunctionsProvider.overrideWith((ref) => functions()),
         reviewerModeProvider.overrideWithValue(reviewer),
         currentUserProvider2.overrideWith(
           (ref) => ref.watch(_signedInProvider) ?? _user(role: role),
@@ -618,7 +255,7 @@ void main() {
         ),
         for (final entry in modelDetails.entries)
           workspaceModelDetailProvider(entry.key)
-              .overrideWith((ref) async => entry.value),
+              .overrideWith((ref) => _readModel(entry.value)),
         for (final entry in promptDetails.entries)
           workspacePromptDetailProvider(entry.key)
               .overrideWith((ref) async => entry.value),
@@ -722,40 +359,46 @@ void main() {
       check(models.queries).deepEquals(['orbit']);
     });
 
-    testWidgets('a row change is not sent once another account signed in '
-        'while the row was drawn busy', (tester) async {
-      final models = _Models([_writableModel()]);
-      final rig = await pump(tester, models: models);
-      await rig.open(modelsPage);
-      final gate = rig.surface.gate = Completer<void>();
+    for (final switched in [false, true]) {
+      testWidgets('a delete from the list takes the row at once and hands over '
+          'the next press; refused, it is said by name '
+          '${switched ? 'to nobody else' : 'over the list'}', (tester) async {
+        final models = _Models([_writableModel()])
+          ..deleteGate = Completer<void>();
+        final rig = await pump(tester, models: models);
+        await rig.open(modelsPage);
+        final name = rig.row(modelsPage, _model1)!.title;
 
-      final deleting = rig.module<WorkspaceSettingsPages>().handleChange(
-        workspaceRowId('list-delete', 'models', 'model-1'),
-        true,
-        _l10n,
-      );
-      await tester.pump(const Duration(milliseconds: 20));
-      rig.container
-          .read(_signedInProvider.notifier)
-          .use(
-            const User(
-              id: 'user-2',
-              username: 'grace',
-              email: 'grace@example.com',
-              role: 'user',
-            ),
-          );
-      await tester.pump(const Duration(milliseconds: 20));
-      rig.surface.gate = null;
-      gate.complete();
-      await rig.settle(deleting);
+        var done = false;
+        unawaited(
+          rig
+              .module<WorkspaceSettingsPages>()
+              .handleChange(
+                workspaceRowId('list-delete', 'models', 'model-1'),
+                true,
+                _l10n,
+              )
+              .then((_) => done = true),
+        );
+        await rig.settle(Future<void>.value());
+        check(done).isTrue();
+        check(models.deleted).deepEquals(['model-1']);
+        check(rig.row(modelsPage, _model1)).isNull();
+        check(rig.page(modelsPage).announcement).isNull();
 
-      check(models.deleted).isEmpty();
-      // Its row, drawn busy, is ready again.
-      final row = rig.row(modelsPage, workspaceModelPageId('model-1'))!;
-      check(row.pending).not((it) => it.equals(true));
-      check(row.rowActions).isNotEmpty();
-    });
+        if (switched) {
+          rig.container
+              .read(_signedInProvider.notifier)
+              .use(_grace);
+        }
+        models.deleteGate!.completeError(StateError('refused'));
+        await rig.settle(Future<void>.value());
+        check(rig.surface.said).deepEquals([
+          if (!switched) _l10n.deleteRefused(name),
+        ]);
+        if (!switched) check(rig.row(modelsPage, _model1)).isNotNull();
+      });
+    }
 
     testWidgets('a row menu deletes or switches off its model', (tester) async {
       final models = _Models([_writableModel()]);
@@ -840,6 +483,25 @@ void main() {
       check(ids).not((it) => it.contains('$modelsPage-empty'));
     });
 
+    test('a list that could not be read again keeps its rows, with Retry '
+        'below', () {
+      for (final section in WorkspaceSection.values) {
+        final page = buildWorkspaceListPage(
+          _l10n,
+          WorkspaceListState(
+            section: section,
+            items: [WorkspaceListItem.model(_writableModel())],
+            loadFailed: true,
+          ),
+        );
+        final rows = page.sections
+            .map((part) => part.items)
+            .singleWhere((rows) => rows.first.title == _writableModel().name);
+        check(rows).length.equals(2);
+        check(rows.last.id).equals(workspaceRowId('list-retry', section.name));
+      }
+    });
+
     testWidgets('a file chosen as another account signs in is not imported', (
       tester,
     ) async {
@@ -851,14 +513,7 @@ void main() {
         picker: () async {
           rig.container
               .read(_signedInProvider.notifier)
-              .use(
-                const User(
-                  id: 'user-2',
-                  username: 'grace',
-                  email: 'grace@example.com',
-                  role: 'user',
-                ),
-              );
+              .use(_grace);
           return jsonEncode([
             {'id': 'imported-1', 'name': 'Imported One'},
           ]);
@@ -896,14 +551,7 @@ void main() {
 
       // Another account signs in while the first item imports, then the
       // first account again.
-      signedIn.use(
-        const User(
-          id: 'user-2',
-          username: 'grace',
-          email: 'grace@example.com',
-          role: 'user',
-        ),
-      );
+      signedIn.use(_grace);
       await tester.pump(const Duration(milliseconds: 20));
       signedIn.use(_user());
       await tester.pump(const Duration(milliseconds: 20));
@@ -950,14 +598,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 20));
       rig.container
           .read(_signedInProvider.notifier)
-          .use(
-            const User(
-              id: 'user-2',
-              username: 'grace',
-              email: 'grace@example.com',
-              role: 'user',
-            ),
-          );
+          .use(_grace);
       await tester.pump(const Duration(milliseconds: 20));
       rig.surface.gate = null;
       gate.complete();
@@ -1002,6 +643,33 @@ void main() {
       check(models.created.single.name).equals('My Model');
       check(models.created.single.baseModelId).equals('base-1');
       check(rig.closed).deepEquals([_newModel]);
+    });
+
+    testWidgets("a new model's id follows its name until it is typed", (
+      tester,
+    ) async {
+      final rig = await pump(tester);
+      await rig.open(_newModel);
+      String? id() => rig.row(_newModel, _modelRow('id'))!.value as String?;
+      await rig.change(_modelRow('name'), 'Café');
+      await rig.change(_modelRow('name'), 'Café Guide 3.5');
+      check(id()).equals('cafe-guide-35');
+      await rig.change(_modelRow('name'), 'Мой бот');
+      await rig.change(_modelRow('save'));
+      check(rig.page(_newModel).announcement)
+          .equals(_l10n.workspaceModelIdRequired);
+      await rig.change(_modelRow('id'), 'guide');
+      check(id()).equals('guide');
+      await rig.change(_modelRow('name'), 'Harbour Guide');
+      await rig.change(_modelRow('base'), 'base-1');
+      check(id()).equals('guide');
+
+      // Done with the id, the page was drawn while these waited their turn.
+      for (final field in ['description', 'system', 'name']) {
+        await rig.change(_modelRow(field), 'Of the tides');
+        check(rig.row(_newModel, _modelRow(field))!.value)
+            .equals('Of the tides');
+      }
     });
 
     testWidgets('saves nothing while a required field is empty', (
@@ -1125,6 +793,7 @@ void main() {
       check(models.toggled).deepEquals(['model-1']);
     });
 
+    _switchCases(pump);
     testWidgets('a duplicate is not made from parameters that are not JSON', (
       tester,
     ) async {
@@ -1196,14 +865,7 @@ void main() {
 
       rig.container
           .read(_signedInProvider.notifier)
-          .use(
-            const User(
-              id: 'user-2',
-              username: 'grace',
-              email: 'grace@example.com',
-              role: 'user',
-            ),
-          );
+          .use(_grace);
       rig.leave(_newModel);
       await rig.open(_newModel);
 
@@ -1285,14 +947,7 @@ void main() {
 
       rig.container
           .read(_signedInProvider.notifier)
-          .use(
-            const User(
-              id: 'user-2',
-              username: 'grace',
-              email: 'grace@example.com',
-              role: 'user',
-            ),
-          );
+          .use(_grace);
       rig.leave(_newModel);
       await rig.open(_newModel);
       firstRead.complete();
@@ -1301,6 +956,45 @@ void main() {
       check(reads).equals(2);
       check(rig.row(_newModel, _modelRow('base', workspaceNewKey))!.disabled)
           .isFalse();
+    });
+
+    testWidgets('a refused list is said at once, and a try behind it takes '
+        'that back', (tester) async {
+      var offline = true;
+      const base = WorkspaceRelationshipOption(id: 'base-1', label: 'One');
+      const action = WorkspaceFunctionRef(
+        id: 'tidy',
+        name: 'Tidy',
+        type: 'action',
+      );
+      Future<List<T>> read<T>(T one) async =>
+          offline ? throw StateError('offline') : [one];
+      final rig = await pump(
+        tester,
+        baseModels: () => read(base),
+        functions: () => read(action),
+        triesAgain: const Duration(seconds: 5),
+      );
+      const kind = WorkspaceModelRelationshipKind.actions;
+      final actions = workspaceModelRelationshipPageId(kind, workspaceNewKey);
+      final refused = [
+        (_newModel, _modelRow('base-retry')),
+        (actions, _modelRow('relationship-retry', null, kind.name)),
+      ];
+      await rig.open(_newModel);
+      await rig.open(actions);
+      for (final (page, row) in refused) {
+        check(rig.row(page, row)).isNotNull();
+      }
+
+      offline = false;
+      await tester.pump(const Duration(seconds: 5));
+      await rig.settle(Future<void>.value());
+      for (final (page, row) in refused) {
+        check(rig.row(page, row)).isNull();
+      }
+      check(rig.row(_newModel, _modelRow('base'))!.disabled).isFalse();
+      check(rig.titles(actions)).contains('Tidy');
     });
 
     testWidgets('base models that could not be read offer Retry', (
@@ -1316,7 +1010,7 @@ void main() {
       );
       await rig.open(_model1);
       final retry = _modelRow('base-retry', _model1Key);
-      check(rig.row(_model1, retry)).isNotNull();
+      check(rig.row(_model1, retry)?.title).equals('Unable to load models.');
       check(rig.row(_model1, _modelRow('base', _model1Key))!.disabled).isTrue();
 
       offline = false;
@@ -1325,6 +1019,22 @@ void main() {
       check(rig.row(_model1, retry)).isNull();
       check(rig.row(_model1, _modelRow('base', _model1Key))!.disabled)
           .isFalse();
+    });
+
+    testWidgets('a base model the account may not use stays the chosen one', (
+      tester,
+    ) async {
+      final rig = await pump(
+        tester,
+        modelDetails: {'model-1': _writableModel()},
+        baseModels: () async => const [
+          WorkspaceRelationshipOption(id: 'base-2', label: 'Two'),
+        ],
+      );
+      await rig.open(_model1);
+      final base = rig.row(_model1, _modelRow('base', _model1Key))!;
+      check(base.value).equals('base-1');
+      check(base.options.map((option) => option.id)).contains('base-1');
     });
 
     testWidgets("an editor kept from another account is not shown to the "
@@ -1338,14 +1048,7 @@ void main() {
 
       rig.container
           .read(_signedInProvider.notifier)
-          .use(
-            const User(
-              id: 'user-2',
-              username: 'grace',
-              email: 'grace@example.com',
-              role: 'user',
-            ),
-          );
+          .use(_grace);
       await rig.open(_model1);
 
       check(rig.row(_model1, _modelRow('name', _model1Key))?.value)
@@ -1381,14 +1084,7 @@ void main() {
 
       rig.container
           .read(_signedInProvider.notifier)
-          .use(
-            const User(
-              id: 'user-2',
-              username: 'grace',
-              email: 'grace@example.com',
-              role: 'user',
-            ),
-          );
+          .use(_grace);
       // Settings forgets what it drew once another account signs in, and
       // the pages still on screen ask for themselves again.
       rig.container.read(settingsPagesProvider.notifier).clear();
@@ -1764,14 +1460,7 @@ void main() {
           check(rig.surface.drawn.last).equals(editorPage);
           rig.container
               .read(_signedInProvider.notifier)
-              .use(
-                const User(
-                  id: 'user-2',
-                  username: 'grace',
-                  email: 'grace@example.com',
-                  role: 'user',
-                ),
-              );
+              .use(_grace);
           await tester.pump(const Duration(milliseconds: 20));
           final before = rig.surface.drawn.length;
           rig.surface.gate = null;
@@ -1906,7 +1595,11 @@ void main() {
 
       await rig.change(_promptRow('name'), 'Weekend Plans');
       await rig.change(_promptRow('command'), '/weekend');
+      check(rig.row(_newPrompt, _promptRow('command'))!.value)
+          .equals('/weekend');
       await rig.change(_promptRow('content'), 'Plan a weekend.');
+      check(rig.row(_newPrompt, _promptRow('content'))!.value)
+          .equals('Plan a weekend.');
       await rig.change(_promptRow('save'));
 
       check(prompts.created.single.command).equals('weekend');
@@ -2040,14 +1733,7 @@ void main() {
 
       rig.container
           .read(_signedInProvider.notifier)
-          .use(
-            const User(
-              id: 'user-2',
-              username: 'grace',
-              email: 'grace@example.com',
-              role: 'user',
-            ),
-          );
+          .use(_grace);
       // Settings forgets what it drew once another account signs in, and
       // the pages still on screen ask for themselves again.
       rig.container.read(settingsPagesProvider.notifier).clear();
@@ -2085,14 +1771,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 20));
       rig.container
           .read(_signedInProvider.notifier)
-          .use(
-            const User(
-              id: 'user-2',
-              username: 'grace',
-              email: 'grace@example.com',
-              role: 'user',
-            ),
-          );
+          .use(_grace);
       await tester.pump(const Duration(milliseconds: 20));
       rig.surface.gate = null;
       gate.complete();
@@ -2166,7 +1845,10 @@ void main() {
       );
       await rig.open(_prompt1);
 
-      await rig.change(_promptRow('active', _prompt1Key));
+      final row = _promptRow('active', _prompt1Key);
+      await rig.change(row);
+      check(rig.row(_prompt1, row)!.title)
+          .equals(_l10n.workspacePromptActivate);
       await rig.change(_promptRow('delete', _prompt1Key));
 
       check(prompts.toggled).deepEquals(['prompt-1']);
@@ -2269,14 +1951,7 @@ void main() {
           await tester.pump(const Duration(milliseconds: 20));
           rig.container
               .read(_signedInProvider.notifier)
-              .use(
-                const User(
-                  id: 'user-2',
-                  username: 'grace',
-                  email: 'grace@example.com',
-                  role: 'user',
-                ),
-              );
+              .use(_grace);
           await tester.pump(const Duration(milliseconds: 20));
           final before = rig.surface.drawn.length;
           rig.surface.gate = null;
@@ -2284,7 +1959,8 @@ void main() {
           await rig.settle(changing);
 
           check(rig.surface.drawn.skip(before)).isEmpty();
-          check(rig.closed).not((it) => it.contains(version));
+          // A deleted one closes as it is asked for.
+          check(rig.closed).deepEquals([if (action == 'delete') version]);
         });
       }
 
@@ -2373,8 +2049,8 @@ void main() {
             .contains(_l10n.workspacePromptHistoryDiffNameChanged);
       });
 
-      testWidgets('a version that could not be made live says so on its '
-          'page', (tester) async {
+      testWidgets('a version is marked live at once; one that could not be made '
+          'live no longer, and says so on its page', (tester) async {
         final prompts = _Prompts()
           ..versions = versions
           ..liveError = StateError('refused');
@@ -2387,12 +2063,30 @@ void main() {
         await rig.open(history);
         final version = workspacePromptVersionPageId(_prompt1Key, 'v1');
         await rig.open(version);
+        await _refusedLive(tester, rig, prompts, history, version);
+      });
 
-        await rig.change(_promptRow('version-live', _prompt1Key, 'v1'));
+      testWidgets('a deleted version is gone at once, and back in its place '
+          'where that is refused', (tester) async {
+        final prompts = _Prompts()..versions = versions;
+        final rig = await pump(
+          tester,
+          prompts: prompts,
+          promptDetails: {'prompt-1': _prompt()},
+        );
+        final version = workspacePromptVersionPageId(_prompt1Key, 'v1');
+        await rig.open(_prompt1);
+        await rig.open(history);
+        await rig.open(version);
+        final request = prompts.versionGate = Completer<void>();
+        await rig.change(_promptRow('version-delete', _prompt1Key, 'v1'));
+        check(rig.titles(history)).deepEquals(['Now']);
+        check(rig.closed).deepEquals([version]);
 
-        check(rig.page(version).announcement)
-            .equals(_l10n.workspacePromptSaveFailed);
-        check(rig.titles(version)).contains(_l10n.workspacePromptSaveFailed);
+        request.completeError(StateError('refused'));
+        await tester.pumpAndSettle();
+        check(rig.titles(history)).deepEquals(['Now', 'First']);
+        check(rig.surface.said).deepEquals([_l10n.deleteRefused('First')]);
       });
 
       testWidgets('a deleted version brings in the one after the page', (

@@ -1,6 +1,8 @@
+import 'package:checks/checks.dart';
 import 'package:conduit/features/hermes/widgets/hermes_clarify_form_card.dart';
 import 'package:conduit/features/hermes/widgets/hermes_message_interactions.dart';
 import 'package:conduit/l10n/app_localizations.dart';
+import 'package:conduit/l10n/app_localizations_en.dart';
 import 'package:conduit/l10n/conduit_localizations.dart';
 import 'package:conduit/shared/theme/app_theme.dart';
 import 'package:conduit/shared/theme/tweakcn_themes.dart';
@@ -8,10 +10,13 @@ import 'package:conduit_core/features/chat/providers/chat_providers.dart';
 import 'package:conduit_core/features/hermes/models/hermes_clarify_form.dart';
 import 'package:conduit_core/features/hermes/models/hermes_run_event.dart';
 import 'package:conduit_core/features/hermes/services/hermes_run_transport.dart';
+import 'package:conduit_core/features/hermes/services/hermes_session_provenance.dart'
+    show markNativeHermesConversation;
 import 'package:conduit_core/models/chat_message.dart';
 import 'package:conduit_core/models/conversation.dart';
 import 'package:conduit_core/providers/app_providers.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -44,12 +49,14 @@ Finder _submit() => find.byKey(const ValueKey('hermes-clarify-submit'));
 
 class _ActiveConversation extends ActiveConversationNotifier {
   @override
-  Conversation? build() => Conversation(
-    id: 'conversation',
-    title: 'Conversation',
-    createdAt: DateTime(2030),
-    updatedAt: DateTime(2030),
-    metadata: const {'hermesSessionId': 'session'},
+  Conversation? build() => markNativeHermesConversation(
+    Conversation(
+      id: 'conversation',
+      title: 'Conversation',
+      createdAt: DateTime(2030),
+      updatedAt: DateTime(2030),
+      metadata: const {'hermesSessionId': 'session'},
+    ),
   );
 }
 
@@ -59,6 +66,50 @@ class _Messages extends ChatMessagesNotifier {
 }
 
 void main() {
+  testWidgets('a screen reader gets a heading, the question, its choices, and '
+      'a button of its own to send', (tester) async {
+    final semantics = tester.ensureSemantics();
+    try {
+      await tester.pumpWidget(
+        _app(
+          HermesClarifyFormCard(
+            questions: _questions.take(1).toList(),
+            onSubmit: (_) async =>
+                HermesDecisionAnswerOutcome.answered,
+          ),
+        ),
+      );
+      List<(String, SemanticsData)> read() => [
+        for (final node in tester.semantics.simulatedAccessibilityTraversal())
+          (node.label.split('\n').first, node.getSemanticsData()),
+      ];
+      final [title, question, teal, amber, ...] = read();
+      check(title.$1).equals('Hermes Needs Clarification');
+      check(title.$2.flagsCollection.isHeader).isTrue();
+      check(title.$2.flagsCollection.isButton).isFalse();
+      check(question.$1).equals('Which colour?');
+      for (final said in [title, question]) {
+        check(said.$2.flagsCollection.isLiveRegion).isTrue();
+      }
+      check(teal.$1).startsWith('Teal');
+      check(amber.$1).equals('Amber');
+      for (final choice in [teal, amber]) {
+        check(choice.$2.flagsCollection.isButton).isTrue();
+        check(choice.$2.hasAction(SemanticsAction.tap)).isTrue();
+        check(choice.$2.flagsCollection.isLiveRegion).isFalse();
+      }
+      final send = read().last;
+      check(send.$1).equals('Send Response');
+      check(send.$2.flagsCollection.isButton).isTrue();
+
+      tester.semantics.tap(find.semantics.byLabel('Amber'));
+      await tester.pump();
+      check(read()[3].$2.flagsCollection.isSelected.toBoolOrNull()).equals(true);
+    } finally {
+      semantics.dispose();
+    }
+  });
+
   testWidgets('answers every question with one submit', (tester) async {
     Map<String, String?>? sent;
     await tester.pumpWidget(
@@ -67,7 +118,7 @@ void main() {
           questions: _questions,
           onSubmit: (answers) async {
             sent = answers;
-            return true;
+            return HermesDecisionAnswerOutcome.answered;
           },
         ),
       ),
@@ -120,7 +171,7 @@ void main() {
           questions: [_questions.first],
           onSubmit: (answers) async {
             sent = answers;
-            return true;
+            return HermesDecisionAnswerOutcome.answered;
           },
         ),
       ),
@@ -163,7 +214,7 @@ void main() {
           ),
           onSubmit: (answers) async {
             sent = answers;
-            return true;
+            return HermesDecisionAnswerOutcome.answered;
           },
         ),
       ),
@@ -172,10 +223,7 @@ void main() {
     expect(find.text('Small, Large'), findsOneWidget);
     expect(find.text('Skipped'), findsOneWidget);
     expect(find.text('2 of 3 done'), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('hermes-clarify-q1-skip')),
-      findsNothing,
-    );
+    expect(find.byKey(const ValueKey('hermes-clarify-q1-skip')), findsNothing);
 
     await tester.enterText(
       find.byKey(const ValueKey('hermes-clarify-q0-text')),
@@ -197,7 +245,9 @@ void main() {
           questions: [_questions.last],
           onSubmit: (_) async {
             attempts++;
-            return false;
+            return attempts == 1 || attempts == 4
+                ? HermesDecisionAnswerOutcome.failed
+                : HermesDecisionAnswerOutcome.unsure;
           },
         ),
       ),
@@ -214,6 +264,27 @@ void main() {
     expect(attempts, 1);
     expect(find.text("Couldn't send your answers. Try again."), findsOneWidget);
     expect(find.text('keep this'), findsOneWidget);
+
+    // Nobody knows whether the next one arrived: only the same goes out again.
+    await tester.tap(_submit());
+    await tester.pumpAndSettle();
+    expect(find.text('keep this'), findsOneWidget);
+    expect(find.textContaining('may or may not'), findsOneWidget);
+    expect(_submit(), findsNothing);
+    await tester.tap(find.text('Send Again'));
+    await tester.pumpAndSettle();
+    expect(attempts, 3);
+
+    // That it failed then says nothing of the first.
+    await tester.tap(find.text('Send Again'));
+    await tester.pumpAndSettle();
+    expect(attempts, 4);
+    expect(find.textContaining('may or may not'), findsOneWidget);
+    expect(
+      find.text(AppLocalizationsEn().hermesClarifySendFailed),
+      findsOneWidget,
+    );
+    expect(_submit(), findsNothing);
     expect(find.text('Response sent'), findsNothing);
   });
 
@@ -320,17 +391,19 @@ void main() {
           ),
           child: HermesClarifyFormCard(
             questions: questions,
-            onSubmit: (_) async => true,
+            onSubmit: (_) async =>
+                HermesDecisionAnswerOutcome.answered,
           ),
         ),
       ),
     );
 
+    await tester.pumpAndSettle();
     final scroll = find.descendant(
       of: find.byType(HermesClarifyFormCard),
       matching: find.byType(SingleChildScrollView),
     );
     // Its share of the 400 points above the keyboard, not of the screen.
-    expect(tester.getSize(scroll.first).height, lessThanOrEqualTo(180));
+    expect(tester.getSize(scroll.last).height, lessThanOrEqualTo(180));
   });
 }

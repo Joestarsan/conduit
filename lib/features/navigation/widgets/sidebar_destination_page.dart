@@ -138,7 +138,7 @@ class _SidebarDestinationPageState
       if (previous == true && !enabled) _leaveWhenNoLongerOpened();
     });
     // The words go with the account they were typed in.
-    ref.listen(primaryAccountProvider, (_, _) {
+    ref.listen(personInChargeProvider, (_, _) {
       setState(_searchController.clear);
     });
     ref.listen(nativeDrawerChosenProvider, (previous, chosen) {
@@ -174,7 +174,7 @@ class _SidebarDestinationPageState
       }
       return const SizedBox.shrink();
     }
-    final tab = sidebarTabDescriptor(widget.destination);
+    final tab = shownSidebarTab(ref.watch, widget.destination);
     final l10n = AppLocalizations.of(context)!;
     final color = context.conduitTheme.textPrimary;
     final contextualActions = _searchExpanded
@@ -227,13 +227,16 @@ class _SidebarDestinationPageState
           menuButtonKey: ValueKey<String>('destination-menu-button'),
         ),
         title: _searchExpanded
-            ? ConduitGlassSearchField(
-                controller: _searchController,
-                focusNode: _searchFocus,
-                hintText: tab.searchHint(l10n),
-                query: _searchController.text,
-                onChanged: (_) => setState(() {}),
-                onClear: () => setState(_searchController.clear),
+            ? MediaQuery.withClampedTextScaling(
+                maxScaleFactor: ConduitGlassSearchField.barMaxTextScaleFactor,
+                child: ConduitGlassSearchField(
+                  controller: _searchController,
+                  focusNode: _searchFocus,
+                  hintText: tab.searchHint(l10n),
+                  query: _searchController.text,
+                  onChanged: (_) => setState(() {}),
+                  onClear: () => setState(_searchController.clear),
+                ),
               )
             : Text(tab.label(l10n)),
         actions: buildConduitAdaptiveToolbarActionWidgets([

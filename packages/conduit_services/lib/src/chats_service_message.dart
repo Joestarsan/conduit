@@ -10,6 +10,12 @@ extension _ChatsServiceMessage on ChatsService {
 
   ChatMessageDto _message(
     core.ChatMessage message, {
+    required String chatId,
+    // Of the whole answer, for the last of its messages.
+    required List<core.ChatStatusUpdate> tools,
+    // Whether its answer has others.
+    required bool isStep,
+    required bool hermesIsHere,
     required int index,
     required AnswerPresentations answers,
     core.ChatMessage? parent,
@@ -93,6 +99,8 @@ extension _ChatsServiceMessage on ChatsService {
             blocks: MessageBlocks.opened(
               parsedVersions[index]?.blocks ?? const <MessageBlockDto>[],
               opening,
+              shown: const [],
+              hermesIsHere: hermesIsHere,
             ),
             artifacts:
                 parsedVersions[index]?.artifacts ?? const <ArtifactDto>[],
@@ -121,9 +129,19 @@ extension _ChatsServiceMessage on ChatsService {
         _ => null,
       },
       files: chatFileDtos(message.files),
-      blocks: MessageBlocks.opened(
-        parsedMessage?.blocks ?? const <MessageBlockDto>[],
-        opening,
+      blocks: withToolLines(
+        _container,
+        message.id,
+        MessageBlocks.opened(
+          isStep && parsedMessage != null
+              ? MessageBlocks.withFilesChangedBy(tools, parsedMessage.blocks)
+              : parsedMessage?.blocks ?? const <MessageBlockDto>[],
+          opening,
+          shown: isAnswerOfHermes(conversation, message, chatId: chatId)
+              ? hermesShown(tools)
+              : const [],
+          hermesIsHere: hermesIsHere,
+        ),
       ),
       artifacts: parsedMessage?.artifacts ?? const <ArtifactDto>[],
       parentId: message.metadata?['parentId']?.toString(),

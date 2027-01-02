@@ -29,8 +29,14 @@ final class FolderProjectOwner {
 // PullResult.
 @Riverpod(keepAlive: true)
 class Folders extends _$Folders {
+  /// As they are stored; [state] has the changes on their way as well.
+  List<Folder>? _stored;
+
+  List<Folder>? get _known => _stored ?? state.asData?.value;
+
   @override
   Future<List<Folder>> build() async {
+    _stored = null;
     if (!ref.watch(isAuthenticatedProvider2)) {
       DebugLogger.log('skip-unauthed', scope: 'folders');
       return const [];
@@ -44,7 +50,8 @@ class Folders extends _$Folders {
     final completer = Completer<List<Folder>>();
     final subscription = db.foldersDao.watchFolders().listen(
       (rows) {
-        final folders = _sort([for (final row in rows) folderFromRow(row)]);
+        final stored = _stored = [for (final row in rows) folderFromRow(row)];
+        final folders = _sort(_foldersAsAsked(db, stored));
         if (!completer.isCompleted) {
           completer.complete(folders);
           return;
@@ -95,7 +102,7 @@ class Folders extends _$Folders {
   void upsertFolder(Folder folder) {
     _replaceState(
       _upsertItemById(
-        state.asData?.value ?? const <Folder>[],
+        _known ?? const <Folder>[],
         folder,
         idOf: (item) => item.id,
       ),
@@ -107,7 +114,7 @@ class Folders extends _$Folders {
   void upsertFolderFromRemote(Folder folder) => upsertFolder(folder);
 
   void updateFolder(String id, Folder Function(Folder folder) transform) {
-    final current = state.asData?.value;
+    final current = _known;
     final update = current == null
         ? null
         : _transformItemById(current, id, transform, idOf: (f) => f.id);
@@ -372,32 +379,58 @@ class Folders extends _$Folders {
     await saveFolderExpanded(folderId, isExpanded);
   }
 
-  /// Renames a folder the account owns. Returns false, sending nothing, when
-  /// the trimmed [name] is the one it has.
+  Future<bool> renameFolder(String id, String name) =>
+      editFolder(id, name: name);
+
+  /// Gives a folder the account owns another [name] or [icon] (an alias of
+  /// [normalizeFolderIconAlias], or empty for none). Returns false, sending
+  /// nothing, when it has the trimmed name and the icon.
   ///
   /// Throws [FolderActionException] before sending anything when it cannot be
-  /// done; a refusal from the server is rethrown as it came.
-  Future<bool> renameFolder(String id, String name) async {
-    final trimmed = name.trim();
-    if (trimmed.isEmpty) {
+  /// done, and when only the server knows that the name is taken; any other
+  /// refusal from there is rethrown as it came.
+  Future<bool> editFolder(String id, {String? name, String? icon}) async {
+    final trimmed = name?.trim();
+    if (trimmed != null && trimmed.isEmpty) {
       throw const FolderActionException(FolderActionFailure.emptyName);
     }
     return _changeFolders((account, folders) async {
       final folder = _ownFolder(folders, id);
-      if (folder.name == trimmed) return false;
-      _refuseTakenName(
-        folders,
-        name: trimmed,
-        parentId: folder.parentId,
-        except: id,
+      // One it has is not sent: it would undo what another device changed since.
+      final newName = trimmed == folder.name ? null : trimmed;
+      final had = normalizeFolderIconAlias(folder.meta?['icon']?.toString());
+      final newIcon = icon == (had ?? '') ? null : icon;
+      if (newName == null && newIcon == null) return false;
+      if (newName != null) {
+        _refuseTakenName(
+          folders,
+          name: newName,
+          parentId: folder.parentId,
+          except: id,
+        );
+      }
+      Folder edited(Folder current) => current.copyWith(
+        name: newName ?? current.name,
+        meta: newIcon == null
+            ? current.meta
+            : {...?current.meta, 'icon': newIcon},
       );
-      await account.send((api) => api.updateFolder(id, name: trimmed));
-      await _storeConfirmed(
-        account,
-        id,
-        (current) => current.copyWith(name: trimmed),
-        name: Value(trimmed),
-      );
+      await _changeAtOnce(account, _FolderChange.of(id, 'name', edited), () async {
+        await account.send(
+          (api) => api.updateFolder(
+            id,
+            name: newName,
+            meta: newIcon == null ? null : edited(folder).meta,
+          ),
+        );
+        await _storeConfirmed(
+          account,
+          id,
+          edited,
+          name: Value.absentIfNull(newName),
+          icon: newIcon,
+        );
+      });
       return true;
     });
   }
@@ -436,18 +469,16 @@ class Folders extends _$Folders {
         parentId: target,
         except: id,
       );
-      await account.send((api) => api.updateFolderParent(id, target));
-      await _storeConfirmed(
-        account,
-        id,
-        (current) => current.copyWith(parentId: target),
-        parentId: Value(target),
-      );
+      Folder moved(Folder current) => current.copyWith(parentId: target);
+      await _changeAtOnce(account, _FolderChange.of(id, 'parent', moved), () async {
+        await account.send((api) => api.updateFolderParent(id, target));
+        await _storeConfirmed(account, id, moved, parentId: Value(target));
+      });
       return true;
     });
   }
 
-  /// A rename or move the server took: shown at once, and stored over the
+  /// An edit or move the server took: shown at once, and stored over the
   /// row as it is when the answer arrives, under the folder's lock. The list
   /// here can lag the database, and writing its copy back would drop what
   /// was stored meanwhile (an unsent project edit's dirty mark).
@@ -457,9 +488,10 @@ class Folders extends _$Folders {
     Folder Function(Folder folder) shown, {
     Value<String> name = const Value.absent(),
     Value<String?> parentId = const Value.absent(),
+    String? icon,
   }) async {
     if (account.isCurrent) {
-      final current = state.asData?.value;
+      final current = _known;
       final update = current == null
           ? null
           : _transformItemById(current, id, shown, idOf: (f) => f.id);
@@ -468,10 +500,11 @@ class Folders extends _$Folders {
     await account.store(
       (db) => folderLocksOf(db).runExclusive(id, () async {
         if (!account.mayStore) return;
-        await db.foldersDao.recordServerNameOrParent(
+        await db.foldersDao.recordServerEdit(
           id,
           name: name,
           parentId: parentId,
+          icon: icon,
         );
       }),
     );
@@ -495,11 +528,23 @@ class Folders extends _$Folders {
     folders,
   ) async {
     _ownFolder(folders, id);
-    // Worked out before the request: a pull that lands while it is out
-    // already drops the subfolders from the list.
-    final subtree = folderSubtree(folders, id);
-    await account.send((api) => api.deleteFolderRaw(id, deleteContents: false));
-    await _removeFolderTree(account, subtree);
+    final container = ref.container;
+    final subtree = <String>{};
+    await _changeAtOnce(account, _FolderChange.delete(id, subtree), () async {
+      // The server deletes what is in the folder as it has it, so not by what
+      // is only shown. Worked out before the request: a pull that lands while
+      // it is out already drops the subfolders from the list.
+      subtree.addAll(
+        folderSubtree(
+          container.read(foldersProvider.notifier)._known ?? folders,
+          id,
+        ),
+      );
+      await account.send(
+        (api) => api.deleteFolderRaw(id, deleteContents: false),
+      );
+      await _removeFolderTree(account, subtree);
+    });
     if (account.isCurrent) refreshConversationsCache(ref, includeFolders: true);
   });
 
@@ -508,24 +553,83 @@ class Folders extends _$Folders {
   ///
   /// Throws [OpenWebUiAccountChangedException] when the account changed
   /// meanwhile: the next one does not list the folder.
+  /// Throws [FolderActionException] when the server has one of that name there.
   Future<Folder> createFolder(String name, {String? parentId}) {
     final container = ref.container;
-    return OpenWebUiAccountHold.during(container, (account) async {
-      final created = await account.send(
-        (api) => api.createFolder(name: name, parentId: parentId),
-      );
-      final folder = Folder.fromJson(Map<String, dynamic>.from(created));
-      account.require();
-      try {
-        await _listed(container);
-      } catch (_) {
-        // The folder is made: the refresh below reads the list again.
+    return OpenWebUiAccountHold.during(
+      container,
+      (account) => container
+          .read(foldersBeingMadeProvider.notifier)
+          ._during(account, name, parentId, (wasListed) async {
+            final created = await _tellTaken(
+              account,
+              container,
+              account.send(
+                (api) => api.createFolder(name: name, parentId: parentId),
+              ),
+            );
+            final folder = Folder.fromJson(Map<String, dynamic>.from(created));
+            account.require();
+            try {
+              await _listed(container);
+            } catch (_) {
+              // The folder is made: the refresh below reads the list again.
+            }
+            account.require();
+            // Listed already, it can have been changed since, or deleted.
+            if (!wasListed()) {
+              container
+                  .read(foldersProvider.notifier)
+                  .upsertFolderFromRemote(folder);
+            }
+            refreshConversationsCache(container, includeFolders: true);
+            return folder;
+          }),
+    );
+  }
+
+  /// Shows [change] in the list at once and makes it with [make], after those
+  /// asked for before of the same part of the folder; a delete after every move,
+  /// which can take a folder out of it or into it. Refused, or without an
+  /// answer, it shows no longer.
+  Future<void> _changeAtOnce(
+    OpenWebUiAccountHold account,
+    _FolderChange change,
+    Future<void> Function() make,
+  ) async {
+    final container = ref.container;
+    final db = account.database;
+    final changes = db == null ? null : _folderChanges[db] ??= [];
+    void show({required bool tell}) {
+      if (!_isInCharge(container, db)) return;
+      final folders = container.read(foldersProvider.notifier);
+      if (folders._known case final known?) folders._replaceState(known);
+      if (tell) container.read(foldersShownOtherwiseProvider.notifier)._count();
+    }
+
+    final before = [
+      for (final other in changes ?? const <_FolderChange>[])
+        if (other.id == change.id && other.part == change.part ||
+            change.part == 'folder' && other.part == 'parent')
+          other.answered.future,
+    ];
+    changes?.add(change);
+    show(tell: true);
+    try {
+      if (before.isNotEmpty) {
+        await Future.wait(before);
+        account.require();
       }
-      account.require();
-      upsertFolderFromRemote(folder);
-      refreshConversationsCache(container, includeFolders: true);
-      return folder;
-    });
+      await make();
+      changes?.remove(change);
+      show(tell: false);
+    } on Object {
+      changes?.remove(change);
+      show(tell: true);
+      rethrow;
+    } finally {
+      change.answered.complete();
+    }
   }
 
   /// Runs [change] of the signed-in account's folders for that account
@@ -544,13 +648,37 @@ class Folders extends _$Folders {
         final folders = await _listed(container);
         account.require();
         if (container.read(apiServiceProvider) != null) {
-          return change(account, folders);
+          return _tellTaken(account, container, change(account, folders));
         }
         // The client went while they were read, and its folders with it.
         await account.send((_) async {});
         account.require();
       }
     });
+  }
+
+  /// [change], with the server's refusal of a name as the one from here. The
+  /// folder that has it came from elsewhere and is not listed yet: the list is
+  /// read again, or the next try would be sent and refused as well.
+  static Future<T> _tellTaken<T>(
+    OpenWebUiAccountHold account,
+    ProviderContainer container,
+    Future<T> change,
+  ) async {
+    try {
+      return await change;
+    } on DioException catch (error) {
+      final said = error.response?.data;
+      if (error.response?.statusCode != 400 ||
+          said is! Map ||
+          !'${said['detail']}'.contains('Folder already exists')) {
+        rethrow;
+      }
+      if (account.isCurrent) {
+        refreshConversationsCache(container, includeFolders: true);
+      }
+      throw const FolderActionException(FolderActionFailure.nameTaken);
+    }
   }
 
   /// The folders, listened to while they are read: a read cut off by a rebuild
@@ -582,9 +710,35 @@ class Folders extends _$Folders {
     return folder;
   }
 
+  /// Whether another folder beside folder [id] has [name], as far as the list
+  /// knows: a form can say so before it goes.
+  bool nameIsTaken(String id, String name) {
+    final folders = state.asData?.value ?? const <Folder>[];
+    final folder = folders.where((f) => f.id == id).firstOrNull;
+    return folder != null &&
+        folder.name != name.trim() &&
+        _isTaken(
+          folders,
+          name: name.trim(),
+          parentId: folder.parentId,
+          except: id,
+        );
+  }
+
+  static void _refuseTakenName(
+    List<Folder> folders, {
+    required String name,
+    required String? parentId,
+    required String except,
+  }) {
+    if (_isTaken(folders, name: name, parentId: parentId, except: except)) {
+      throw const FolderActionException(FolderActionFailure.nameTaken);
+    }
+  }
+
   /// Open WebUI keeps one folder of a name (in any case) per parent, and
   /// answers a second with a bare 400.
-  static void _refuseTakenName(
+  static bool _isTaken(
     List<Folder> folders, {
     required String name,
     required String? parentId,
@@ -594,20 +748,17 @@ class Folders extends _$Folders {
     String? parentOf(String? id) => id == null || id.isEmpty ? null : id;
     final lower = name.toLowerCase();
     final parent = parentOf(parentId);
-    final taken = folders.any(
+    return folders.any(
       (f) =>
           f.id != except &&
           !f.shared &&
           parentOf(f.parentId) == parent &&
           f.name.toLowerCase() == lower,
     );
-    if (taken) {
-      throw const FolderActionException(FolderActionFailure.nameTaken);
-    }
   }
 
   void removeFolder(String id) {
-    final current = state.asData?.value;
+    final current = _known;
     if (current != null) {
       final removal = _removeItemById(current, id, idOf: (f) => f.id);
       if (removal.didRemove) {
@@ -667,7 +818,7 @@ class Folders extends _$Folders {
   }
 
   void _showWithoutFolders(Set<String> subtree) {
-    final folders = state.asData?.value ?? const <Folder>[];
+    final folders = _known ?? const <Folder>[];
     final kept = folders.where((f) => !subtree.contains(f.id)).toList();
     if (kept.length != folders.length) _replaceState(kept);
     // An open chat writes its own copy back to the list and the database
@@ -766,7 +917,10 @@ class Folders extends _$Folders {
   }
 
   void _replaceState(List<Folder> folders) {
-    state = AsyncData<List<Folder>>(_sort(folders));
+    _stored = folders;
+    state = AsyncData<List<Folder>>(
+      _sort(_foldersAsAsked(ref.read(appDatabaseProvider), folders)),
+    );
   }
 }
 

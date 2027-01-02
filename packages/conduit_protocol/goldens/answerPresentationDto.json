@@ -12,5 +12,13 @@
   "inlineActionIds": [
     "copy"
   ],
-  "moreActionIds": []
+  "moreActionIds": [],
+  "question": {
+    "options": [
+      "High",
+      "Low"
+    ],
+    "danger": true,
+    "several": true
+  }
 }

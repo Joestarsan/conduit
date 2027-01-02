@@ -52,7 +52,38 @@ typedef ComposerDraftKey = ({
   String chatId,
 });
 
-/// Non-chat composers keep input local to the mounted editor and authenticated owner.
+/// Everything kept of the message boxes of a channel and its threads.
+String channelDraftScope(String channelId) => 'channel:$channelId';
+
+/// The message box of a channel, or of the thread of message [threadId] in it: kept as
+/// a chat's is, in the database of the account the channel is of.
+ComposerDraftContext channelDraftContext(
+  ComposerDraftRead read, {
+  required String channelId,
+  String? threadId,
+}) {
+  final database = demoIsOn(read) ? null : read(appDatabaseProvider);
+  return (
+    owner: (
+      backend: 'channel',
+      account: '',
+      principal: '',
+      session: (
+        read(apiServiceProvider),
+        read(openWebUiAuthSessionEpochProvider),
+      ),
+    ),
+    scope: channelDraftScope(channelId),
+    chatId: threadId ?? channelId,
+    store: database == null
+        ? null
+        : read(_composerDraftStoreProvider(database)),
+    temporary: database == null,
+  );
+}
+
+/// Composers that belong to nothing stored keep input local to the mounted editor and
+/// authenticated owner.
 ComposerDraftContext ephemeralComposerDraftContext({
   required String scope,
   required String chatId,
@@ -64,6 +95,12 @@ ComposerDraftContext ephemeralComposerDraftContext({
   store: null,
   temporary: true,
 );
+
+/// Whether drafts of [owner] are the demo's: they are stored nowhere.
+bool isDemoDraftOwner(ComposerDraftOwner owner) =>
+    owner.backend == 'account' && owner.account.startsWith(_demoAccount);
+
+const _demoAccount = 'demo ';
 
 ComposerDraftKey composerDraftKey(ComposerDraftContext context) =>
     (owner: context.owner, scope: context.scope, chatId: context.chatId);
@@ -116,14 +153,19 @@ typedef ComposerDraftRead = T Function<T>(ProviderListenable<T> provider);
 /// Stored chats use the same account/provenance database as their messages.
 /// Draft rows stay outside chat history, sync payloads, and the send queue.
 final composerDraftContextProvider = Provider<ComposerDraftContext>(
-  (ref) => resolveComposerDraftContext(
-    ref.watch,
-    active: ref.watch(activeConversationProvider),
-    selected: ref.watch(selectedModelProvider),
-    pendingFolderId: ref.watch(newChatDraftFolderProvider),
-    temporaryEnabled: openChatIsTemporary(ref.watch),
-  ),
+  openChatDraftContext,
 );
+
+/// [composerDraftContextProvider] of the chat open where [ref] is: a chat scope
+/// makes its own.
+ComposerDraftContext openChatDraftContext(Ref ref) =>
+    resolveComposerDraftContext(
+      ref.watch,
+      active: ref.watch(activeConversationProvider),
+      selected: ref.watch(selectedModelProvider),
+      pendingFolderId: ref.watch(newChatDraftFolderProvider),
+      temporaryEnabled: openChatIsTemporary(ref.watch),
+    );
 
 /// Where [active]'s composer draft lives (or a new chat's, in
 /// [pendingFolderId], when [active] is null): its owner, scope, chat id and
@@ -179,7 +221,10 @@ ComposerDraftContext resolveComposerDraftContext(
             : 'chat'
       : '${hermes ? 'new:hermes:$hermesOwner' : 'new'}:${pendingFolderId ?? ''}';
   AppDatabase? database;
-  if (!temporary && !readOnly && !(hermes && hermesOwner == null)) {
+  if (!temporary &&
+      !readOnly &&
+      !(hermes && hermesOwner == null) &&
+      !demoIsOn(read)) {
     if (active != null) {
       if (chatStorageKindOf(active) == ChatStorageKind.libreChat) {
         database = read(libreChatDatabaseProvider);
@@ -305,16 +350,25 @@ bool _isDirect(ComposerDraftRead read, Model? model) => model == null
     : read(directModelRegistryProvider).resolve(model) != null;
 
 /// The account that has the chats, as the owner of what is no Hermes draft.
-ComposerDraftOwner _accountDraftOwner(ComposerDraftRead read) => (
-  backend: 'account',
-  // Two LibreChat accounts share the rest of the owner: without its own id,
-  // one's unsent text would stay in the other's composer.
-  account: read(primaryAccountKindProvider) == PrimaryAccountKind.libreChat
-      ? read(activeLibreChatAccountProvider)?.id ?? 'librechat:'
-      : read(activeServerProvider).value?.id ?? 'local',
-  principal: _userId(read),
-  session: read(openWebUiAuthSessionEpochProvider),
-);
+ComposerDraftOwner _accountDraftOwner(ComposerDraftRead read) => demoIsOn(read)
+    // The demo is nobody's, whichever account it is shown over: that one's session
+    // is another after a sign-in that was given up.
+    ? (
+        backend: 'account',
+        account: '$_demoAccount${read(demoRunProvider)}',
+        principal: '',
+        session: null,
+      )
+    : (
+        backend: 'account',
+        // Two LibreChat accounts share the rest of the owner: without its own id,
+        // one's unsent text would stay in the other's composer.
+        account: read(primaryAccountKindProvider) == PrimaryAccountKind.libreChat
+            ? read(activeLibreChatAccountProvider)?.id ?? 'librechat:'
+            : read(activeServerProvider).value?.id ?? 'local',
+        principal: _userId(read),
+        session: read(openWebUiAuthSessionEpochProvider),
+      );
 
 /// Where a new chat's draft is kept: with the account that has the chats,
 /// or [onDevice], where no Open WebUI account can keep it.
@@ -323,6 +377,8 @@ AppDatabase? _newChatDatabase(
   required bool hermes,
   required bool Function() onDevice,
 }) {
+  // Nothing of the demo is kept: it would be there after it.
+  if (demoIsOn(read)) return null;
   if (!hermes &&
       read(primaryAccountKindProvider) == PrimaryAccountKind.libreChat) {
     // The account's, whatever model is picked, or none yet (offline after a

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:conduit_core/sync/chat_update_edits.dart';
 import 'package:meta/meta.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
@@ -47,8 +48,10 @@ import 'package:conduit_core/sync/primary_sync.dart';
 import 'package:conduit_core/sync/pull_sync.dart';
 import 'package:conduit_core/sync/push_sync.dart';
 import 'package:conduit_core/sync/refused_chat_changes.dart';
+import 'package:conduit_core/sync/refused_folder_changes.dart';
 import 'package:conduit_core/sync/request_completion_runner_provider.dart';
 import 'package:conduit_core/sync/search_index_build.dart';
+import 'package:conduit_core/sync/sends_ahead.dart';
 import 'package:conduit_core/auth/proxy_sign_in_needed.dart';
 import 'package:conduit_core/sync/server_print.dart' show messagePrintsOn;
 import 'package:conduit_core/sync/sync_api_client.dart';
@@ -530,6 +533,24 @@ class SyncEngine extends _$SyncEngine implements PrimarySync {
         }
       });
 
+  /// Saves chat [chatId] of [expectedDatabase] with the message it ends at, now
+  /// and queued nowhere: refused, it leaves nothing that waits.
+  Future<void> saveNowForDatabase(
+    AppDatabase expectedDatabase,
+    String chatId,
+  ) => _whileOpen(() async {
+    if (!_refreshBoundDependencies() ||
+        _inert ||
+        !identical(_boundDb, expectedDatabase)) {
+      return;
+    }
+    await _buildPushSync()?.pushUpdateChat(
+      chatId,
+      edits: ChatUpdateEdits.ended,
+      opSeq: PushSync.notQueued,
+    );
+  });
+
   /// Waits until chat [chatId], made here and not yet stored by the server,
   /// has had its creation tried by the drain running now: its create op
   /// done, failed or tried once more, or that drain over, whichever comes
@@ -565,6 +586,9 @@ class SyncEngine extends _$SyncEngine implements PrimarySync {
   /// One round at a time for each account: a call meanwhile joins its own.
   Future<void> askForHeldNotes() => _askForHeldNotes(ref);
   final _heldNotesAsked = <String?, Future<void>>{};
+
+  /// By database, the refused new notes sent once more since the notes were last off.
+  final _refusedNotesAsked = Expando<Set<int>>();
 
   Future<void> _drainOutbox({
     bool retries = true,
@@ -646,9 +670,14 @@ class SyncEngine extends _$SyncEngine implements PrimarySync {
     return _tracked(() => pull.pullChat(chatId, storeIf: storeIf));
   }
 
-  PullSync? _buildPullSync({SyncItemProgressCallback? onProgress}) {
+  /// With [ofSync] its reads let messages pass ([forSync]).
+  PullSync? _buildPullSync({
+    SyncItemProgressCallback? onProgress,
+    bool ofSync = false,
+  }) {
     final db = _boundDb;
-    final client = db == null ? null : _boundClient?.ownedBy(db);
+    final owned = db == null ? null : _boundClient?.ownedBy(db);
+    final client = ofSync ? forSync(owned) : owned;
     final chatLocks = _boundChatLocks;
     if (db == null || client == null || chatLocks == null) return null;
     final remapper = _ensureRemapper();
@@ -730,9 +759,10 @@ class SyncEngine extends _$SyncEngine implements PrimarySync {
   /// Engine-internal: the note pull driver (Phase 5, D-11). Shares the engine's
   /// IdRemapper (the §7.3 remap stream is single) + the SEPARATE noteLocks
   /// domain. Null until db/client/remapper are ready.
-  NotePullSync? _buildNotePullSync({int? sessionEpoch}) {
+  NotePullSync? _buildNotePullSync({int? sessionEpoch, bool ofSync = false}) {
     final db = _boundDb;
-    final client = db == null ? null : _boundClient?.ownedBy(db);
+    final owned = db == null ? null : _boundClient?.ownedBy(db);
+    final client = ofSync ? forSync(owned) : owned;
     final noteLocks = _boundNoteLocks;
     if (db == null || client == null || noteLocks == null) return null;
     final remapper = _ensureRemapper();
@@ -818,8 +848,9 @@ class SyncEngine extends _$SyncEngine implements PrimarySync {
               ref.mounted && identical(ref.read(appDatabaseProvider), db)
               ? ref.read(openWebUiAuthSessionEpochProvider)
               : null,
-          tell: (refusal, title) => _tellRefused(ref, refusal, title),
+          tell: (refusal, of, title) => _tellRefused(ref, refusal, of, title),
         ),
+        refusedFolders: ref._refusedFolders(db, _boundFolderLocks!, _boundClient!),
       ),
       NoteAdapter(pull: notePull, push: notePush),
     ];
@@ -846,9 +877,7 @@ class SyncEngine extends _$SyncEngine implements PrimarySync {
     final clock = _boundClock;
     final backoff = _boundBackoff;
     final completion = _boundCompletionRunner;
-    // The drainer pushes through the PushSync instances embedded in adapters;
-    // _buildAdapters() already builds (and null-guards on) PushSync internally,
-    // so a separate _buildPushSync() here would be a discarded duplicate.
+    // This builds, and null-guards on, the PushSync that the drainer pushes through.
     final adapters = _buildAdapters();
     if (db == null ||
         client == null ||
@@ -905,27 +934,9 @@ class SyncEngine extends _$SyncEngine implements PrimarySync {
         if (!identical(_drainer, drainer) || _closed || !ref.mounted) return;
         wake.set(timed: timed, retry: retry);
       },
+      onTried: (op) => sendTried(db, client, op),
       testGate: ref.read(outboxDrainGateProvider),
     );
-  }
-
-  void _retireActiveDrainerRemapperForCleanup() {
-    final drainer = _drainer;
-    final remapper = _remapper;
-    final forward = _remapForward;
-    if (drainer != null && remapper != null) {
-      (_retiredDrainerRemappers[drainer] ??= <IdRemapper>[]).add(remapper);
-      if (forward != null) {
-        (_retiredDrainerRemapForwards[drainer] ??=
-                <StreamSubscription<RemapEvent>>[])
-            .add(forward);
-      }
-    } else {
-      unawaited(forward?.cancel());
-      unawaited(remapper?.dispose());
-    }
-    _remapForward = null;
-    _remapper = null;
   }
 
   void _disposeRetiredDrainerRemappers() {
@@ -1053,8 +1064,9 @@ class SyncEngine extends _$SyncEngine implements PrimarySync {
   }
 
   /// The notes the server no longer has leave this device, asked for now that
-  /// one was found gone.
-  Future<void> letGoneNotesGo() => _whileOpen(() => _letGoneNotesGo(ref));
+  /// one was found gone: [found] first, if it is known.
+  Future<void> letGoneNotesGo({String? found}) =>
+      _whileOpen(() => _letGoneNotesGo(ref, found));
 
   /// Manual pull-to-refresh deletion reconcile (bypasses the 24h throttle) for
   /// both chats and notes. Safe to call ad hoc; no-op until db/client are ready.
@@ -1224,6 +1236,7 @@ class SyncEngine extends _$SyncEngine implements PrimarySync {
     final db = _boundDb;
     final clock = _boundClock;
     final pull = _buildPullSync(
+      ofSync: true,
       onProgress: (completed, total) => _publishProgress(
         cycleEpoch,
         stage: SyncStage.chats,
@@ -1285,11 +1298,7 @@ class SyncEngine extends _$SyncEngine implements PrimarySync {
         );
         askForHeldNotes().ignore();
         // Before the outbox: a note whose delete goes out there was held.
-        final listed = noteAdapter.listedIds;
-        if (listed.isNotEmpty) {
-          final held = await db.notesDao.heldNoteDates();
-          notesLacking = listed.difference(held.keys.toSet());
-        }
+        notesLacking = await _notesLacking(db, noteAdapter.listedIds);
         DebugLogger.log(
           'note-cycle-done',
           scope: 'sync/notes',
@@ -1300,6 +1309,10 @@ class SyncEngine extends _$SyncEngine implements PrimarySync {
             'watermarkAdvanced': noteResult.watermarkAdvanced,
           },
         );
+        if (noteResult.success && _cycleStillBound(cycleEpoch, 'note-pins')) {
+          await noteAdapter.sendRefusedAgain(_refusedNotesAsked, clock);
+          await noteAdapter.readPinsFurtherDown();
+        }
       } catch (error, stackTrace) {
         DebugLogger.error(
           'note-pull-failed',
@@ -1483,18 +1496,5 @@ class SyncEngine extends _$SyncEngine implements PrimarySync {
         if (cycleEpoch == _sessionEpoch) _ftsBuildInFlight = false;
       }),
     );
-  }
-
-  Future<int?> _readWatermark(int cycleEpoch) async {
-    final db = _boundDb;
-    if (db == null) return null;
-    if (!_cycleStillBound(cycleEpoch, 'before-watermark-state-read')) {
-      return null;
-    }
-    final watermark = await db.syncMetaDao.getPullWatermark();
-    if (!_cycleStillBound(cycleEpoch, 'after-watermark-state-read')) {
-      return null;
-    }
-    return watermark;
   }
 }

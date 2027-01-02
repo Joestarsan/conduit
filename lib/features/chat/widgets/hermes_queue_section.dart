@@ -23,9 +23,9 @@ Future<void> showHermesQueueSheet(BuildContext context, String storedId) {
 
 /// The messages a Hermes Desktop Gateway queued behind the running turn,
 /// as it lists them, with Edit where the gateway takes new words and
-/// Delete. There is no Send Now, Undo or files: the gateway has no "run
-/// this now", a cancelled message cannot be put back, and these messages
-/// carry text only.
+/// Delete, with Undo where its words are all there is of it
+/// ([HermesChatQueueController.undoOf]). There is no Send Now or files: the
+/// gateway has no "run this now", and these messages carry text only.
 class HermesQueueSheet extends ConsumerStatefulWidget {
   const HermesQueueSheet({super.key, required this.storedId});
 
@@ -36,7 +36,8 @@ class HermesQueueSheet extends ConsumerStatefulWidget {
   ConsumerState<HermesQueueSheet> createState() => _HermesQueueSheetState();
 }
 
-class _HermesQueueSheetState extends ConsumerState<HermesQueueSheet> {
+class _HermesQueueSheetState extends ConsumerState<HermesQueueSheet>
+    with HoldsOpen {
   final TextEditingController _editController = TextEditingController();
 
   /// The message being edited, as it was listed when Edit was tapped: kept
@@ -75,15 +76,14 @@ class _HermesQueueSheetState extends ConsumerState<HermesQueueSheet> {
     _connection = ref.read(hermesApiServiceProvider);
     _insertion = ref.read(composerTextInsertionProvider.notifier);
     _scope = ProviderScope.containerOf(context, listen: false);
-    NavigationService.unsavedHolders.add(_holdsEdit);
   }
 
-  bool _holdsEdit() =>
+  @override
+  bool get holdsOpen =>
       _editing != null && _editController.text.trim().isNotEmpty;
 
   @override
   void dispose() {
-    NavigationService.unsavedHolders.remove(_holdsEdit);
     _editController.dispose();
     super.dispose();
   }
@@ -154,7 +154,12 @@ class _HermesQueueSheetState extends ConsumerState<HermesQueueSheet> {
     if (words.isEmpty || _saving) return;
     final l10n = AppLocalizations.of(context)!;
     final report = Navigator.of(context, rootNavigator: true).context;
-    setState(() => _saving = true);
+    // Listed with its new words at once, it needs its editor only if that fails.
+    final atOnce = _queue.showsEditsAtOnce;
+    setState(() {
+      _saving = true;
+      if (atOnce) _editing = null;
+    });
     // An id is one edit's: saved again with other words, it is a new edit,
     // or Hermes would answer for the first and these would be lost.
     if (words != _editWords) _editId = null;
@@ -167,51 +172,30 @@ class _HermesQueueSheetState extends ConsumerState<HermesQueueSheet> {
       switch (result?.outcome) {
         case HermesQueueOutcome.done:
           break;
-        case null || HermesQueueOutcome.unknown:
+        case null:
           _giveBack(words, onlyIntoEmpty: true);
         case final HermesQueueOutcome outcome:
           final given = _intoBox(words);
           if (!report.mounted) break;
-          final notice = _editNotice(l10n, outcome, copy: !given)!;
-          if (given) {
-            AdaptiveSnackBar.show(
-              report,
-              message: notice,
-              type: AdaptiveSnackBarType.warning,
-            );
-          } else {
-            // Nothing else holds the words now: they stay on screen, to
-            // copy, until the person closes this.
-            unawaited(
-              AdaptiveAlertDialog.show(
-                context: report,
-                title: notice,
-                message: words,
-                actions: [
-                  AlertAction(
-                    title: l10n.close,
-                    onPressed: () {},
-                    style: AlertActionStyle.cancel,
-                  ),
-                  AlertAction(
-                    title: l10n.copy,
-                    onPressed: () => _copy(words),
-                    style: AlertActionStyle.primary,
-                  ),
-                ],
-              ),
-            );
-          }
+          final notice =
+              _editNotice(l10n, outcome, copy: !given) ??
+              l10n.hermesQueueEditUnknown;
+          _sayUnused(report, l10n, words, notice, inBox: given);
       }
       return;
     }
-    setState(() => _saving = false);
+    setState(() {
+      _saving = false;
+      if (atOnce && result?.outcome != HermesQueueOutcome.done) _editing = turn;
+    });
+    if (result?.outcome == HermesQueueOutcome.done) {
+      ConduitHaptics.success();
+      _cancelEdit();
+      return;
+    }
     // Another connection: the sheet closes on it, giving the words back.
     if (result == null || _editing?.id != turn.id) return;
     switch (result.outcome) {
-      case HermesQueueOutcome.done:
-        ConduitHaptics.success();
-        _cancelEdit();
       case HermesQueueOutcome.unknown:
         setState(() => _editId = result.submissionId);
       case final outcome:
@@ -233,6 +217,46 @@ class _HermesQueueSheetState extends ConsumerState<HermesQueueSheet> {
     }
   }
 
+  /// Says [notice] of [words] that Hermes did not use, which are in the
+  /// message box now or not.
+  void _sayUnused(
+    BuildContext report,
+    AppLocalizations l10n,
+    String words,
+    String notice, {
+    required bool inBox,
+  }) {
+    if (inBox) {
+      AdaptiveSnackBar.show(
+        report,
+        message: notice,
+        type: AdaptiveSnackBarType.warning,
+      );
+      return;
+    }
+    // Nothing else holds the words now: they stay on screen, to copy, until
+    // the person closes this.
+    unawaited(
+      AdaptiveAlertDialog.show(
+        context: report,
+        title: notice,
+        message: words,
+        actions: [
+          AlertAction(
+            title: l10n.close,
+            onPressed: () {},
+            style: AlertActionStyle.cancel,
+          ),
+          AlertAction(
+            title: l10n.copy,
+            onPressed: () => _copy(words),
+            style: AlertActionStyle.primary,
+          ),
+        ],
+      ),
+    );
+  }
+
   static String? _editNotice(
     AppLocalizations l10n,
     HermesQueueOutcome outcome, {
@@ -252,6 +276,7 @@ class _HermesQueueSheetState extends ConsumerState<HermesQueueSheet> {
   Future<void> _remove(HermesQueuedTurn turn) async {
     final l10n = AppLocalizations.of(context)!;
     final report = Navigator.of(context, rootNavigator: true).context;
+    final undo = _queue.undoOf(turn);
     setState(() => _removing.add(turn.id));
     final outcome = await _queue.remove(turn.id);
     if (mounted) setState(() => _removing.remove(turn.id));
@@ -262,15 +287,41 @@ class _HermesQueueSheetState extends ConsumerState<HermesQueueSheet> {
       HermesQueueOutcome.unknown ||
       HermesQueueOutcome.unsupported => l10n.hermesQueueRemoveUnknown,
     };
-    if (outcome == HermesQueueOutcome.done) ConduitHaptics.success();
+    if (outcome == HermesQueueOutcome.done) {
+      ConduitHaptics.success();
+      if (undo != null && report.mounted) {
+        AdaptiveSnackBar.show(
+          _shown ? context : report,
+          message: l10n.queuedDraftRemoved,
+          action: l10n.queuedDraftUndo,
+          onActionPressed: () =>
+              unawaited(_putBack(turn.text, undo, report, l10n)),
+        );
+      }
+    }
     if (notice == null || !report.mounted) return;
     AdaptiveSnackBar.show(
-      mounted ? context : report,
+      _shown ? context : report,
       message: notice,
       type: outcome == HermesQueueOutcome.gone
           ? AdaptiveSnackBarType.info
           : AdaptiveSnackBarType.warning,
     );
+  }
+
+  /// Undo of [_remove], also once the sheet is gone.
+  Future<void> _putBack(
+    String words,
+    Future<bool> Function() undo,
+    BuildContext report,
+    AppLocalizations l10n,
+  ) async {
+    if (await undo()) return;
+    // The box is for the words being edited, which go there as the sheet closes.
+    final inBox = _editing == null && !_saving && _intoBox(words);
+    if (!report.mounted) return;
+    final notice = l10n.namedActionFailed(l10n.queuedDraftUndo);
+    _sayUnused(_shown ? context : report, l10n, words, notice, inBox: inBox);
   }
 
   @override
@@ -317,11 +368,9 @@ class _HermesQueueSheetState extends ConsumerState<HermesQueueSheet> {
               Row(
                 children: [
                   Expanded(
-                    child: Text(
+                    child: SheetTitle(
                       l10n.queuedDraftsTitle,
                       style: theme.headingSmall,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                   SheetCloseButton(tooltip: l10n.close, onPressed: _close),
@@ -402,8 +451,8 @@ class _HermesQueueSheetState extends ConsumerState<HermesQueueSheet> {
               ),
             ),
           const SizedBox(height: Spacing.xs),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          ConduitButtonRow(
+            spacing: Spacing.xs,
             children: editing
                 ? [
                     ConduitButton(
@@ -412,7 +461,6 @@ class _HermesQueueSheetState extends ConsumerState<HermesQueueSheet> {
                       isCompact: true,
                       onPressed: _saving ? null : _cancelEdit,
                     ),
-                    const SizedBox(width: Spacing.xs),
                     if (_copyNotice != null)
                       ConduitButton(
                         key: Key('hermes-queued-copy-${turn.id}'),
@@ -438,28 +486,34 @@ class _HermesQueueSheetState extends ConsumerState<HermesQueueSheet> {
                       ),
                   ]
                 : [
-                    if (turn.editable)
-                      ConduitIconButton(
-                        key: Key('hermes-queued-edit-${turn.id}'),
-                        tooltip: l10n.edit,
-                        isCompact: true,
-                        icon: Platform.isIOS
-                            ? CupertinoIcons.pencil
-                            : Icons.edit_outlined,
-                        onPressed: removing || _editing != null
-                            ? null
-                            : () => _startEdit(turn),
-                      ),
-                    ConduitIconButton(
-                      key: Key('hermes-queued-delete-${turn.id}'),
-                      tooltip: l10n.delete,
-                      isCompact: true,
-                      icon: Platform.isIOS
-                          ? CupertinoIcons.trash
-                          : Icons.delete_outline,
-                      onPressed: removing
-                          ? null
-                          : () => unawaited(_remove(turn)),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (turn.editable)
+                          ConduitIconButton(
+                            key: Key('hermes-queued-edit-${turn.id}'),
+                            tooltip: l10n.edit,
+                            isCompact: true,
+                            icon: Platform.isIOS
+                                ? CupertinoIcons.pencil
+                                : Icons.edit_outlined,
+                            onPressed:
+                                removing || _saving || _editing != null
+                                ? null
+                                : () => _startEdit(turn),
+                          ),
+                        ConduitIconButton(
+                          key: Key('hermes-queued-delete-${turn.id}'),
+                          tooltip: l10n.delete,
+                          isCompact: true,
+                          icon: Platform.isIOS
+                              ? CupertinoIcons.trash
+                              : Icons.delete_outline,
+                          onPressed: removing
+                              ? null
+                              : () => unawaited(_remove(turn)),
+                        ),
+                      ],
                     ),
                   ],
           ),

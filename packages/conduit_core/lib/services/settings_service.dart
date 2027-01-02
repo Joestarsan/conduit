@@ -5,19 +5,19 @@ import 'package:riverpod/riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../persistence/account_scoped_preferences.dart';
-import '../providers/app_providers.dart' show settledActiveAccountIdProvider;
+import '../providers/app_providers.dart' show activePersonProvider;
 import '../persistence/persistence_keys.dart';
 import '../persistence/preferences_store.dart';
 
 import 'package:conduit_core/features/chat/server_speech/direct_voice_provider_settings.dart';
 import 'package:conduit_core/features/web_search/models/web_search_preferences.dart';
-import 'package:conduit_core/models/animation_settings.dart';
 import 'package:conduit_ddgs/conduit_ddgs.dart' show SafeSearch;
 
 import 'tts_speed.dart';
 
 export 'tts_speed.dart';
 
+part 'settings_service_account_notifications.dart';
 part 'settings_service_host_defaults.dart';
 part 'settings_service.g.dart';
 
@@ -57,11 +57,8 @@ class SettingsService {
   static const int minVoiceSilenceDurationMs = 300;
   static const int defaultVoiceSilenceDurationMs = 2000;
   static const int maxVoiceSilenceDurationMs = 5000;
-  static const String _reduceMotionKey = PreferenceKeys.reduceMotion;
-  static const String _animationSpeedKey = PreferenceKeys.animationSpeed;
   static const String _disableHapticsWhileStreamingKey =
       PreferenceKeys.disableHapticsWhileStreaming;
-  static const String _highContrastKey = PreferenceKeys.highContrast;
   static const String _darkModeKey = PreferenceKeys.darkMode;
   static const String _defaultModelKey = PreferenceKeys.defaultModel;
   static const String _openRouterImageGenerationModelKey =
@@ -127,30 +124,7 @@ class SettingsService {
     if (value == null && scoped != key) {
       await settleDeviceSettingsCopy(accountId, clearing: [key]);
     }
-    await PreferencesStore.put(scoped, value);
-  }
-
-  /// Get reduced motion preference
-  static Future<bool> getReduceMotion() {
-    final value = _getPreference<bool>(_reduceMotionKey);
-    return Future.value(value ?? false);
-  }
-
-  /// Set reduced motion preference
-  static Future<void> setReduceMotion(bool value) {
-    return _putPreference(_reduceMotionKey, value);
-  }
-
-  /// Get animation speed multiplier (0.5 - 2.0)
-  static Future<double> getAnimationSpeed() {
-    final value = _getPreference<num>(_animationSpeedKey);
-    return Future.value((value?.toDouble() ?? 1.0).clamp(0.5, 2.0));
-  }
-
-  /// Set animation speed multiplier
-  static Future<void> setAnimationSpeed(double value) {
-    final sanitized = value.clamp(0.5, 2.0).toDouble();
-    return _putPreference(_animationSpeedKey, sanitized);
+    await PreferencesStore.putOrKeep(scoped, value);
   }
 
   /// Get streaming haptics suppression preference.
@@ -176,9 +150,9 @@ class SettingsService {
 
   /// Sets the active Open WebUI account's notifications switch, or the
   /// device-level one without an account. With an account, the device-level
-  /// switch, which Hermes and Direct notifications follow, is set as well, so
-  /// it is always the value the user chose last; the server's copy of an
-  /// account's switch, mirrored in by itself, leaves it alone.
+  /// switch, which Hermes, Direct and LibreChat notifications follow, is set
+  /// as well; the server's copy of an account's switch, mirrored in by itself,
+  /// leaves it alone.
   static Future<void> setNotificationsEnabled(bool value) async {
     // Both started at once: each lands in the preference cache before
     // anything awaited here yields, so a reader woken by the change sees
@@ -186,7 +160,7 @@ class SettingsService {
     await Future.wait([
       _putPreference(_notificationsEnabledKey, value),
       if (currentPreferenceAccountId() != null)
-        PreferencesStore.put(_notificationsEnabledKey, value),
+        PreferencesStore.putOrKeep(_notificationsEnabledKey, value),
     ]);
   }
 
@@ -265,17 +239,6 @@ class SettingsService {
     return _putPreference(_notificationCalendarEnabledKey, value);
   }
 
-  /// Get high contrast preference
-  static Future<bool> getHighContrast() {
-    final value = _getPreference<bool>(_highContrastKey);
-    return Future.value(value ?? false);
-  }
-
-  /// Set high contrast preference
-  static Future<void> setHighContrast(bool value) {
-    return _putPreference(_highContrastKey, value);
-  }
-
   /// Whether the optional sliding sidebar replaces the tabbed layout.
   static Future<bool> getSlidingSidebarEnabled() {
     return Future.value(
@@ -308,10 +271,10 @@ class SettingsService {
     final accountId = currentPreferenceAccountId();
     final key = scopedPreferenceWriteKey(_defaultModelKey);
     if (modelId != null) {
-      return PreferencesStore.put(key, modelId);
+      return PreferencesStore.putOrKeep(key, modelId);
     }
     await settleDeviceSettingsCopy(accountId, clearing: [_defaultModelKey]);
-    await PreferencesStore.remove(key);
+    await PreferencesStore.putOrKeep(key, null);
   }
 
   /// Set the model used by OpenRouter's dedicated Image API.
@@ -320,13 +283,13 @@ class SettingsService {
     final accountId = currentPreferenceAccountId();
     final key = scopedPreferenceWriteKey(_openRouterImageGenerationModelKey);
     if (normalized != null && normalized.isNotEmpty) {
-      return PreferencesStore.put(key, normalized);
+      return PreferencesStore.putOrKeep(key, normalized);
     }
     await settleDeviceSettingsCopy(
       accountId,
       clearing: [_openRouterImageGenerationModelKey],
     );
-    await PreferencesStore.remove(key);
+    await PreferencesStore.putOrKeep(key, null);
   }
 
   /// Load all settings
@@ -341,13 +304,12 @@ class SettingsService {
     if (!PreferencesStore.isReady) return;
     // The layout has its own setter so stale bulk snapshots cannot undo it.
     final updates = <String, Object?>{
-      _reduceMotionKey: settings.reduceMotion,
-      _animationSpeedKey: settings.animationSpeed,
       _disableHapticsWhileStreamingKey: settings.disableHapticsWhileStreaming,
       PreferenceKeys.citationShowTitles: settings.citationShowTitles,
-      _highContrastKey: settings.highContrast,
       _darkModeKey: settings.darkMode,
       _voiceHoldToTalkKey: settings.voiceHoldToTalk,
+      PreferenceKeys.assistantCallEndsAfterAnswer:
+          settings.assistantCallEndsAfterAnswer,
       _voiceAutoSendKey: settings.voiceAutoSendFinal,
       PreferenceKeys.voiceBargeInEnabled: settings.voiceBargeInEnabled,
       PreferenceKeys.voiceCallMode: settings.voiceCallMode.name,
@@ -448,7 +410,9 @@ class SettingsService {
   }) async {
     // Web search and composer appearance are written by their own setters, so a
     // bulk save of a stale snapshot can't undo a concurrent change.
-    await PreferencesStore.putAll(scopedUpdates);
+    for (final MapEntry(:key, :value) in scopedUpdates.entries) {
+      await PreferencesStore.putOrKeep(key, value);
+    }
 
     await _putOrRemove(_chatWebSearchEnabledKey, settings.chatWebSearchEnabled);
     await _putOrRemove(
@@ -492,11 +456,8 @@ class SettingsService {
     );
   }
 
-  static Future<void> _putOrRemove(String key, Object? value) {
-    return value == null
-        ? PreferencesStore.remove(key)
-        : PreferencesStore.put(key, value);
-  }
+  static Future<void> _putOrRemove(String key, Object? value) =>
+      PreferencesStore.putOrKeep(key, value);
 
   static TtsEngine _parseTtsEngine(String? raw) {
     switch ((raw ?? '').toLowerCase()) {
@@ -638,6 +599,9 @@ class SettingsService {
   static Future<void> setVoiceHoldToTalk(bool value) {
     return _putPreference(_voiceHoldToTalkKey, value);
   }
+
+  static Future<void> setAssistantCallEndsAfterAnswer(bool value) =>
+      _putPreference(PreferenceKeys.assistantCallEndsAfterAnswer, value);
 
   static Future<bool> getVoiceAutoSendFinal() {
     final value = _getPreference<bool>(_voiceAutoSendKey);
@@ -794,16 +758,12 @@ class SettingsService {
     List<String>? getStringList(String key) =>
         PreferencesStore.getStringList(scopedPreferenceReadKey(key));
     return AppSettings(
-      reduceMotion: get<bool>(_reduceMotionKey) ?? false,
-      animationSpeed:
-          get<num>(_animationSpeedKey)?.toDouble() ?? 1.0,
       disableHapticsWhileStreaming:
           get<bool>(_disableHapticsWhileStreamingKey) ?? false,
       citationShowTitles:
           get<bool>(PreferenceKeys.citationShowTitles) ??
           false,
       citationBackground: get<bool>(PreferenceKeys.citationBackground) ?? true,
-      highContrast: get<bool>(_highContrastKey) ?? false,
       computerEnabled: get<bool>(PreferenceKeys.computerEnabled) ?? true,
       showComposerNotesButton:
           get<bool>(PreferenceKeys.showComposerNotesButton) ?? true,
@@ -811,6 +771,8 @@ class SettingsService {
           get<bool>(PreferenceKeys.showModelNameInComposer) ?? false,
       hermesShowScheduledSessions:
           get<bool>(PreferenceKeys.hermesShowScheduledSessions) ?? true,
+      hermesGroupByProject:
+          get<bool>(PreferenceKeys.hermesGroupByProject) ?? false,
       darkMode: get<bool>(_darkModeKey) ?? true,
       slidingSidebarEnabled:
           get<bool>(PreferenceKeys.slidingSidebarEnabled) ?? false,
@@ -822,6 +784,8 @@ class SettingsService {
         get<String>(_voiceLocaleKey),
       ),
       voiceHoldToTalk: get<bool>(_voiceHoldToTalkKey) ?? false,
+      assistantCallEndsAfterAnswer:
+          get<bool>(PreferenceKeys.assistantCallEndsAfterAnswer) ?? false,
       voiceAutoSendFinal:
           get<bool>(_voiceAutoSendKey) ?? false,
       voiceBargeInEnabled:
@@ -963,13 +927,10 @@ const defaultInlineMessageActions = ['copy', 'tts', 'regenerate'];
 
 /// Data class for app settings
 class AppSettings {
-  final bool reduceMotion;
-  final double animationSpeed;
   final bool disableHapticsWhileStreaming;
   final bool citationShowTitles;
   /// Whether inline citations use the filled Sources badge surface.
   final bool citationBackground;
-  final bool highContrast;
   final bool computerEnabled;
   final bool showComposerNotesButton;
 
@@ -980,12 +941,19 @@ class AppSettings {
   /// Whether the Hermes chat list shows the sessions scheduled jobs (cron)
   /// start, one per run. On by default.
   final bool hermesShowScheduledSessions;
+
+  /// The Hermes chats stand under their projects.
+  final bool hermesGroupByProject;
   final bool darkMode;
   final bool slidingSidebarEnabled;
   final String? defaultModel;
   final String? openRouterImageGenerationModel;
   final String? voiceLocaleId;
   final bool voiceHoldToTalk;
+
+  /// A call the Android assistant, Siri or a Shortcut begins ends by itself
+  /// once it has answered.
+  final bool assistantCallEndsAfterAnswer;
   final bool voiceAutoSendFinal;
   final bool voiceBargeInEnabled;
   final VoiceCallMode voiceCallMode;
@@ -1044,22 +1012,21 @@ class AppSettings {
   /// chats, or `null` when none is chosen.
   final DirectVoiceProviderSettings? directVoiceProvider;
   const AppSettings({
-    this.reduceMotion = false,
-    this.animationSpeed = 1.0,
     this.disableHapticsWhileStreaming = false,
     this.citationShowTitles = false,
     this.citationBackground = true,
-    this.highContrast = false,
     this.computerEnabled = true,
     this.showComposerNotesButton = true,
     this.showModelNameInComposer = false,
     this.hermesShowScheduledSessions = true,
+    this.hermesGroupByProject = false,
     this.darkMode = true,
     this.slidingSidebarEnabled = false,
     this.defaultModel,
     this.openRouterImageGenerationModel,
     this.voiceLocaleId,
     this.voiceHoldToTalk = false,
+    this.assistantCallEndsAfterAnswer = false,
     this.voiceAutoSendFinal = false,
     this.voiceBargeInEnabled = false,
     this.voiceCallMode = VoiceCallMode.auto,
@@ -1103,22 +1070,21 @@ class AppSettings {
   });
 
   AppSettings copyWith({
-    bool? reduceMotion,
-    double? animationSpeed,
     bool? disableHapticsWhileStreaming,
     bool? citationShowTitles,
     bool? citationBackground,
-    bool? highContrast,
     bool? computerEnabled,
     bool? showComposerNotesButton,
     bool? showModelNameInComposer,
     bool? hermesShowScheduledSessions,
+    bool? hermesGroupByProject,
     bool? darkMode,
     bool? slidingSidebarEnabled,
     Object? defaultModel = const _DefaultValue(),
     Object? openRouterImageGenerationModel = const _DefaultValue(),
     Object? voiceLocaleId = const _DefaultValue(),
     bool? voiceHoldToTalk,
+    bool? assistantCallEndsAfterAnswer,
     bool? voiceAutoSendFinal,
     bool? voiceBargeInEnabled,
     VoiceCallMode? voiceCallMode,
@@ -1161,13 +1127,10 @@ class AppSettings {
     Object? directVoiceProvider = const _DefaultValue(),
   }) {
     return AppSettings(
-      reduceMotion: reduceMotion ?? this.reduceMotion,
-      animationSpeed: animationSpeed ?? this.animationSpeed,
       disableHapticsWhileStreaming:
           disableHapticsWhileStreaming ?? this.disableHapticsWhileStreaming,
       citationShowTitles: citationShowTitles ?? this.citationShowTitles,
       citationBackground: citationBackground ?? this.citationBackground,
-      highContrast: highContrast ?? this.highContrast,
       computerEnabled: computerEnabled ?? this.computerEnabled,
       showComposerNotesButton:
           showComposerNotesButton ?? this.showComposerNotesButton,
@@ -1175,6 +1138,7 @@ class AppSettings {
           showModelNameInComposer ?? this.showModelNameInComposer,
       hermesShowScheduledSessions:
           hermesShowScheduledSessions ?? this.hermesShowScheduledSessions,
+      hermesGroupByProject: hermesGroupByProject ?? this.hermesGroupByProject,
       darkMode: darkMode ?? this.darkMode,
       slidingSidebarEnabled:
           slidingSidebarEnabled ?? this.slidingSidebarEnabled,
@@ -1189,6 +1153,8 @@ class AppSettings {
           ? this.voiceLocaleId
           : voiceLocaleId as String?,
       voiceHoldToTalk: voiceHoldToTalk ?? this.voiceHoldToTalk,
+      assistantCallEndsAfterAnswer:
+          assistantCallEndsAfterAnswer ?? this.assistantCallEndsAfterAnswer,
       voiceAutoSendFinal: voiceAutoSendFinal ?? this.voiceAutoSendFinal,
       voiceBargeInEnabled: voiceBargeInEnabled ?? this.voiceBargeInEnabled,
       voiceCallMode: voiceCallMode ?? this.voiceCallMode,
@@ -1265,16 +1231,14 @@ class AppSettings {
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
     return other is AppSettings &&
-        other.reduceMotion == reduceMotion &&
-        other.animationSpeed == animationSpeed &&
         other.disableHapticsWhileStreaming == disableHapticsWhileStreaming &&
         other.citationShowTitles == citationShowTitles &&
         other.citationBackground == citationBackground &&
-        other.highContrast == highContrast &&
         other.computerEnabled == computerEnabled &&
         other.showComposerNotesButton == showComposerNotesButton &&
         other.showModelNameInComposer == showModelNameInComposer &&
         other.hermesShowScheduledSessions == hermesShowScheduledSessions &&
+        other.hermesGroupByProject == hermesGroupByProject &&
         other.darkMode == darkMode &&
         other.slidingSidebarEnabled == slidingSidebarEnabled &&
         other.defaultModel == defaultModel &&
@@ -1282,6 +1246,7 @@ class AppSettings {
             openRouterImageGenerationModel &&
         other.voiceLocaleId == voiceLocaleId &&
         other.voiceHoldToTalk == voiceHoldToTalk &&
+        other.assistantCallEndsAfterAnswer == assistantCallEndsAfterAnswer &&
         other.voiceAutoSendFinal == voiceAutoSendFinal &&
         other.voiceBargeInEnabled == voiceBargeInEnabled &&
         other.voiceCallMode == voiceCallMode &&
@@ -1329,22 +1294,21 @@ class AppSettings {
   @override
   int get hashCode {
     return Object.hashAll([
-      reduceMotion,
-      animationSpeed,
       disableHapticsWhileStreaming,
       citationShowTitles,
       citationBackground,
-      highContrast,
       computerEnabled,
       showComposerNotesButton,
       showModelNameInComposer,
       hermesShowScheduledSessions,
+      hermesGroupByProject,
       darkMode,
       slidingSidebarEnabled,
       defaultModel,
       openRouterImageGenerationModel,
       voiceLocaleId,
       voiceHoldToTalk,
+      assistantCallEndsAfterAnswer,
       voiceAutoSendFinal,
       voiceBargeInEnabled,
       voiceCallMode,
@@ -1405,14 +1369,16 @@ bool _listEquals(List<String> a, List<String> b) {
 
 /// Provider for app settings
 @Riverpod(keepAlive: true)
-class AppSettingsNotifier extends _$AppSettingsNotifier {
+class AppSettingsNotifier extends _$AppSettingsNotifier
+    with _AccountNotificationPrefs {
   Future<void>? _pendingLoad;
 
   @override
   AppSettings build() {
     // Model and chat defaults belong to the active Open WebUI account, so a
     // settled switch reloads them. Device-wide settings read the same values.
-    ref.watch(settledActiveAccountIdProvider);
+    ref.watch(activePersonProvider);
+    _out.clear();
     final hostDefaults = ref.watch(appSettingsHostDefaultsProvider);
     if (PreferencesStore.isReady) {
       return SettingsService._loadSettingsSync(hostDefaults);
@@ -1443,192 +1409,80 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
     }
   }
 
-  Future<void> setReduceMotion(bool value) async {
-    state = state.copyWith(reduceMotion: value);
-    await SettingsService.setReduceMotion(value);
-  }
-
-  Future<void> setAnimationSpeed(double value) async {
-    state = state.copyWith(animationSpeed: value);
-    await SettingsService.setAnimationSpeed(value);
-  }
-
   Future<void> setDisableHapticsWhileStreaming(bool value) async {
-    state = state.copyWith(disableHapticsWhileStreaming: value);
-    await SettingsService.setDisableHapticsWhileStreaming(value);
+    await _show(
+      (s) => s.copyWith(disableHapticsWhileStreaming: value),
+      SettingsService.setDisableHapticsWhileStreaming(value),
+    );
   }
 
   Future<void> setCitationShowTitles(bool value) async {
-    state = state.copyWith(citationShowTitles: value);
-    await SettingsService._putPreference(
-      PreferenceKeys.citationShowTitles,
-      value,
+    await _show(
+      (s) => s.copyWith(citationShowTitles: value),
+      SettingsService._putPreference(
+        PreferenceKeys.citationShowTitles,
+        value,
+      ),
     );
   }
 
   Future<void> setCitationBackground(bool value) async {
     if (!await _awaitHydration()) return;
-    state = state.copyWith(citationBackground: value);
     // Bulk saves may contain an older snapshot of this appearance setting.
-    await SettingsService._putPreference(
-      PreferenceKeys.citationBackground,
-      value,
+    await _show(
+      (s) => s.copyWith(citationBackground: value),
+      SettingsService._putPreference(
+        PreferenceKeys.citationBackground,
+        value,
+      ),
     );
-  }
-
-  Future<void> setNotificationsEnabled(bool value) async {
-    state = state.copyWith(notificationsEnabled: value);
-    await SettingsService.setNotificationsEnabled(value);
-  }
-
-  Future<void> setNotificationSound(bool value) async {
-    state = state.copyWith(notificationSound: value);
-    await SettingsService.setNotificationSound(value);
-  }
-
-  Future<void> setNotificationSoundAlways(bool value) async {
-    state = state.copyWith(notificationSoundAlways: value);
-    await SettingsService.setNotificationSoundAlways(value);
-  }
-
-  Future<void> setNotificationInAppBanner(bool value) async {
-    state = state.copyWith(notificationInAppBanner: value);
-    await SettingsService.setNotificationInAppBanner(value);
-  }
-
-  Future<void> setNotificationSystem(bool value) async {
-    state = state.copyWith(notificationSystem: value);
-    await SettingsService.setNotificationSystem(value);
-  }
-
-  Future<void> setNotificationChatEnabled(bool value) async {
-    state = state.copyWith(notificationChatEnabled: value);
-    await SettingsService.setNotificationChatEnabled(value);
-  }
-
-  Future<void> setNotificationChannelEnabled(bool value) async {
-    state = state.copyWith(notificationChannelEnabled: value);
-    await SettingsService.setNotificationChannelEnabled(value);
-  }
-
-  Future<void> setNotificationScheduledEnabled(bool value) async {
-    state = state.copyWith(notificationScheduledEnabled: value);
-    await SettingsService.setNotificationScheduledEnabled(value);
-  }
-
-  Future<void> setNotificationWaitingEnabled(bool value) async {
-    state = state.copyWith(notificationWaitingEnabled: value);
-    await SettingsService._putPreference(
-      SettingsService._notificationWaitingEnabledKey,
-      value,
-    );
-  }
-
-  Future<void> setNotificationOpenWebUiScheduledEnabled(bool value) async {
-    // Stored first: notifications read the stored choice, as soon as the
-    // change is seen. The store holds it at once (a sign-out clearing refuses
-    // it): what it holds is shown, and only then the disk is waited for.
-    final stored = SettingsService.setNotificationOpenWebUiScheduledEnabled(
-      value,
-    );
-    const key = SettingsService._notificationOpenWebUiScheduledKey;
-    state = state.copyWith(
-      notificationOpenWebUiScheduledEnabled:
-          SettingsService._getPreference<bool>(key) ?? false,
-    );
-    await stored;
   }
 
   Future<void> setNotificationChannelMentionsOnly(bool value) async {
     // Before the store has loaded, the write would be lost and the loaded
     // value would replace the choice.
     if (!await _awaitHydration()) return;
-    state = state.copyWith(notificationChannelMentionsOnly: value);
-    await SettingsService.setNotificationChannelMentionsOnly(value);
+    await _show(
+      (s) => s.copyWith(notificationChannelMentionsOnly: value),
+      SettingsService.setNotificationChannelMentionsOnly(value),
+    );
   }
 
   Future<void> setNotificationCalendarEnabled(bool value) async {
     if (!await _awaitHydration()) return;
-    state = state.copyWith(notificationCalendarEnabled: value);
-    await SettingsService.setNotificationCalendarEnabled(value);
-  }
-
-  /// Applies the three server-synced notification prefs fetched from Open WebUI
-  /// without echoing them back to the server. Used at bootstrap so the server
-  /// stays authoritative for cross-device parity. Only writes when a value
-  /// actually changed to avoid spurious rebuilds.
-  ///
-  /// They are stored under [accountId], the account they were fetched for:
-  /// a switch can complete before or while they are written, and they must
-  /// not land under the account that took over.
-  Future<void> applyServerNotificationPrefs({
-    required String accountId,
-    bool? enabled,
-    bool? sound,
-    bool? soundAlways,
-  }) async {
-    void show() {
-      if (currentPreferenceAccountId() != accountId) return;
-      final next = state.copyWith(
-        notificationsEnabled: enabled,
-        notificationSound: sound,
-        notificationSoundAlways: soundAlways,
-      );
-      if (next != state) state = next;
-    }
-
-    show();
-    String key(String baseKey) =>
-        accountScopedPreferenceKey(baseKey, accountId);
-    final written = {
-      key(SettingsService._notificationsEnabledKey): ?enabled,
-      key(SettingsService._notificationSoundKey): ?sound,
-      key(SettingsService._notificationSoundAlwaysKey): ?soundAlways,
-    };
-    // Read from the server for an account that can be signed out of and
-    // removed meanwhile: what lands for it then goes too.
-    try {
-      await PreferencesStore.putAll(written);
-    } finally {
-      await removeClearedAccountPreferences(written.keys);
-    }
-    // Switching away and back while these were written reloads the settings
-    // from the ones written by then. Show what is stored once they all are:
-    // a choice the user made meanwhile is stored after the server's, and
-    // stays.
-    if (currentPreferenceAccountId() != accountId) return;
-    bool? stored(String baseKey) => PreferencesStore.getBool(key(baseKey));
-    final next = state.copyWith(
-      notificationsEnabled: stored(SettingsService._notificationsEnabledKey),
-      notificationSound: stored(SettingsService._notificationSoundKey),
-      notificationSoundAlways: stored(
-        SettingsService._notificationSoundAlwaysKey,
-      ),
+    await _show(
+      (s) => s.copyWith(notificationCalendarEnabled: value),
+      SettingsService.setNotificationCalendarEnabled(value),
     );
-    if (next != state) state = next;
   }
 
   Future<void> setComputerEnabled(bool value) async {
     if (!await _awaitHydration()) return;
-    state = state.copyWith(computerEnabled: value);
-    await SettingsService._putPreference(PreferenceKeys.computerEnabled, value);
+    await _show(
+      (s) => s.copyWith(computerEnabled: value),
+      SettingsService._putPreference(PreferenceKeys.computerEnabled, value),
+    );
   }
 
   Future<void> setShowComposerNotesButton(bool value) async {
     if (!await _awaitHydration()) return;
-    state = state.copyWith(showComposerNotesButton: value);
-    await SettingsService._putPreference(
-      PreferenceKeys.showComposerNotesButton,
-      value,
+    await _show(
+      (s) => s.copyWith(showComposerNotesButton: value),
+      SettingsService._putPreference(
+        PreferenceKeys.showComposerNotesButton,
+        value,
+      ),
     );
   }
 
   Future<void> setShowModelNameInComposer(bool value) async {
     if (!await _awaitHydration()) return;
-    state = state.copyWith(showModelNameInComposer: value);
-    await SettingsService._putPreference(
-      PreferenceKeys.showModelNameInComposer,
-      value,
+    await _show(
+      (s) => s.copyWith(showModelNameInComposer: value),
+      SettingsService._putPreference(
+        PreferenceKeys.showModelNameInComposer,
+        value,
+      ),
     );
   }
 
@@ -1637,32 +1491,51 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
   /// throws and leaves it as it is.
   Future<void> setHermesShowScheduledSessions(bool value) async {
     if (!await _awaitHydration()) return;
-    await PreferencesStore.putChecked(
-      scopedPreferenceWriteKey(PreferenceKeys.hermesShowScheduledSessions),
-      value,
+    final was = state.hermesShowScheduledSessions;
+    await _kept(
+      PreferencesStore.putOrKeep(
+        scopedPreferenceWriteKey(PreferenceKeys.hermesShowScheduledSessions),
+        value,
+      ),
+      (s) => s.copyWith(hermesShowScheduledSessions: was),
     );
     state = state.copyWith(hermesShowScheduledSessions: value);
   }
 
-  Future<void> setHighContrast(bool value) async {
-    state = state.copyWith(highContrast: value);
-    await SettingsService.setHighContrast(value);
+  /// Saved first, then shown; one that was not saved does not count later either.
+  Future<void> setHermesGroupByProject(bool value) async {
+    if (!await _awaitHydration()) return;
+    final was = state.hermesGroupByProject;
+    await _kept(
+      PreferencesStore.putOrKeep(
+        scopedPreferenceWriteKey(PreferenceKeys.hermesGroupByProject),
+        value,
+      ),
+      (s) => s.copyWith(hermesGroupByProject: was),
+    );
+    state = state.copyWith(hermesGroupByProject: value);
   }
 
   Future<void> setSlidingSidebarEnabled(bool value) async {
     if (!await _awaitHydration()) return;
-    state = state.copyWith(slidingSidebarEnabled: value);
-    await SettingsService.setSlidingSidebarEnabled(value);
+    await _show(
+      (s) => s.copyWith(slidingSidebarEnabled: value),
+      SettingsService.setSlidingSidebarEnabled(value),
+    );
   }
 
   Future<void> setDarkMode(bool value) async {
-    state = state.copyWith(darkMode: value);
-    await SettingsService.setDarkMode(value);
+    await _show(
+      (s) => s.copyWith(darkMode: value),
+      SettingsService.setDarkMode(value),
+    );
   }
 
   Future<void> setDefaultModel(String? modelId) async {
-    state = state.copyWith(defaultModel: modelId);
-    await SettingsService.setDefaultModel(modelId);
+    await _show(
+      (s) => s.copyWith(defaultModel: modelId),
+      SettingsService.setDefaultModel(modelId),
+    );
   }
 
   Future<void> setOpenRouterImageGenerationModel(String? modelId) async {
@@ -1673,23 +1546,40 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
     }
     final normalized = modelId?.trim();
     final value = normalized == null || normalized.isEmpty ? null : normalized;
-    state = state.copyWith(openRouterImageGenerationModel: value);
-    await SettingsService.setOpenRouterImageGenerationModel(value);
+    await _show(
+      (s) => s.copyWith(openRouterImageGenerationModel: value),
+      SettingsService.setOpenRouterImageGenerationModel(value),
+    );
   }
 
   Future<void> setVoiceLocaleId(String? localeId) async {
     final normalized = SettingsService.normalizeVoiceLocaleId(localeId);
-    state = state.copyWith(voiceLocaleId: normalized);
-    await SettingsService.setVoiceLocaleId(normalized);
+    await _show(
+      (s) => s.copyWith(voiceLocaleId: normalized),
+      SettingsService.setVoiceLocaleId(normalized),
+    );
   }
 
   Future<void> setVoiceHoldToTalk(bool value) async {
-    state = state.copyWith(voiceHoldToTalk: value);
-    await SettingsService.setVoiceHoldToTalk(value);
+    await _show(
+      (s) => s.copyWith(voiceHoldToTalk: value),
+      SettingsService.setVoiceHoldToTalk(value),
+    );
+  }
+
+  Future<void> setAssistantCallEndsAfterAnswer(bool value) async {
+    await _show(
+      (s) => s.copyWith(assistantCallEndsAfterAnswer: value),
+      SettingsService.setAssistantCallEndsAfterAnswer(value),
+    );
   }
 
   Future<void> setVoiceAutoSendFinal(bool value) async {
-    await SettingsService.setVoiceAutoSendFinal(value);
+    final was = state.voiceAutoSendFinal;
+    await _kept(
+      SettingsService.setVoiceAutoSendFinal(value),
+      (s) => s.copyWith(voiceAutoSendFinal: was),
+    );
     if (ref.mounted) state = state.copyWith(voiceAutoSendFinal: value);
   }
 
@@ -1701,20 +1591,22 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
     if (sanitized != 'polling' && sanitized != 'ws') {
       sanitized = 'polling';
     }
-    if (state.socketTransportMode != sanitized) {
-      state = state.copyWith(socketTransportMode: sanitized);
-    }
-    await SettingsService.setSocketTransportMode(sanitized);
+    await _show(
+      (s) => s.copyWith(socketTransportMode: sanitized),
+      SettingsService.setSocketTransportMode(sanitized),
+    );
   }
 
   Future<void> setInlineMessageActions(List<String>? actions) async {
     await _pendingLoad;
     if (!ref.mounted) return;
     final saved = actions == null ? null : List<String>.unmodifiable(actions.toSet());
-    state = state.copyWith(inlineMessageActions: saved);
-    await SettingsService._putOrRemove(
-      PreferenceKeys.inlineMessageActions,
-      saved,
+    await _show(
+      (s) => s.copyWith(inlineMessageActions: saved),
+      SettingsService._putOrRemove(
+        PreferenceKeys.inlineMessageActions,
+        saved,
+      ),
     );
   }
 
@@ -1731,18 +1623,24 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
   Future<void> setQuickPills(List<String> pills) async {
     // Accept arbitrary server tool IDs plus built-ins
     // Platform-specific limits are enforced in the UI layer
-    state = state.copyWith(quickPills: pills);
-    await SettingsService.setQuickPills(pills);
+    await _show(
+      (s) => s.copyWith(quickPills: pills),
+      SettingsService.setQuickPills(pills),
+    );
   }
 
   Future<void> setChatWebSearchEnabled(bool value) async {
-    state = state.copyWith(chatWebSearchEnabled: value);
-    await SettingsService.setChatWebSearchEnabled(value);
+    await _show(
+      (s) => s.copyWith(chatWebSearchEnabled: value),
+      SettingsService.setChatWebSearchEnabled(value),
+    );
   }
 
   Future<void> setChatImageGenerationEnabled(bool value) async {
-    state = state.copyWith(chatImageGenerationEnabled: value);
-    await SettingsService.setChatImageGenerationEnabled(value);
+    await _show(
+      (s) => s.copyWith(chatImageGenerationEnabled: value),
+      SettingsService.setChatImageGenerationEnabled(value),
+    );
   }
 
   /// Waits for startup hydration so a write can't be overwritten by the
@@ -1756,19 +1654,23 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
 
   Future<void> setWebSearchEngine(WebSearchEngineChoice value) async {
     if (!await _awaitHydration()) return;
-    state = state.copyWith(webSearchEngine: value);
-    await SettingsService._putPreference(
-      PreferenceKeys.webSearchEngine,
-      value.name,
+    await _show(
+      (s) => s.copyWith(webSearchEngine: value),
+      SettingsService._putPreference(
+        PreferenceKeys.webSearchEngine,
+        value.name,
+      ),
     );
   }
 
   Future<void> setWebSearchSafeSearch(SafeSearch value) async {
     if (!await _awaitHydration()) return;
-    state = state.copyWith(webSearchSafeSearch: value);
-    await SettingsService._putPreference(
-      PreferenceKeys.webSearchSafeSearch,
-      value.name,
+    await _show(
+      (s) => s.copyWith(webSearchSafeSearch: value),
+      SettingsService._putPreference(
+        PreferenceKeys.webSearchSafeSearch,
+        value.name,
+      ),
     );
   }
 
@@ -1777,8 +1679,10 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
   Future<void> setWebSearchRegion(String? code) async {
     if (!await _awaitHydration()) return;
     final value = code == kWebSearchRegionAuto ? null : code;
-    state = state.copyWith(webSearchRegion: value);
-    await SettingsService._putOrRemove(PreferenceKeys.webSearchRegion, value);
+    await _show(
+      (s) => s.copyWith(webSearchRegion: value),
+      SettingsService._putOrRemove(PreferenceKeys.webSearchRegion, value),
+    );
   }
 
   /// Chooses the Voice provider for Direct and Apple chats; `null` clears it.
@@ -1786,21 +1690,27 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
     DirectVoiceProviderSettings? value,
   ) async {
     if (!await _awaitHydration()) return;
-    state = state.copyWith(directVoiceProvider: value);
-    await SettingsService._putOrRemove(
-      PreferenceKeys.directVoiceProvider,
-      value == null ? null : jsonEncode(value.toJson()),
+    await _show(
+      (s) => s.copyWith(directVoiceProvider: value),
+      SettingsService._putOrRemove(
+        PreferenceKeys.directVoiceProvider,
+        value == null ? null : jsonEncode(value.toJson()),
+      ),
     );
   }
 
   Future<void> setSendOnEnter(bool value) async {
-    state = state.copyWith(sendOnEnter: value);
-    await SettingsService.setSendOnEnter(value);
+    await _show(
+      (s) => s.copyWith(sendOnEnter: value),
+      SettingsService.setSendOnEnter(value),
+    );
   }
 
   Future<void> setTemporaryChatByDefault(bool value) async {
-    state = state.copyWith(temporaryChatByDefault: value);
-    await SettingsService.setTemporaryChatByDefault(value);
+    await _show(
+      (s) => s.copyWith(temporaryChatByDefault: value),
+      SettingsService.setTemporaryChatByDefault(value),
+    );
   }
 
   Future<void> setAdvancedFeaturesEnabled(bool value) async {
@@ -1809,14 +1719,18 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
       await pendingLoad;
       if (!ref.mounted) return;
     }
-    state = state.copyWith(advancedFeaturesEnabled: value);
-    await SettingsService.setAdvancedFeaturesEnabled(value);
+    await _show(
+      (s) => s.copyWith(advancedFeaturesEnabled: value),
+      SettingsService.setAdvancedFeaturesEnabled(value),
+    );
   }
 
   Future<void> setPinnedModels(List<String> modelIds) async {
     final sanitized = SettingsService.sanitizePinnedModels(modelIds);
-    state = state.copyWith(pinnedModels: sanitized);
-    await SettingsService.setPinnedModels(sanitized);
+    await _show(
+      (s) => s.copyWith(pinnedModels: sanitized),
+      SettingsService.setPinnedModels(sanitized),
+    );
   }
 
   Future<void> togglePinnedModel(String modelId) async {
@@ -1830,31 +1744,33 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
         ? current.where((id) => id != trimmed).toList(growable: false)
         : SettingsService.sanitizePinnedModels([...current, trimmed]);
 
-    state = state.copyWith(pinnedModels: updated);
-    await SettingsService.setPinnedModels(updated);
+    await _show(
+      (s) => s.copyWith(pinnedModels: updated),
+      SettingsService.setPinnedModels(updated),
+    );
   }
 
   Future<void> setSttPreference(SttPreference preference) async {
     if (state.sttPreference == preference) {
       return;
     }
-    state = state.copyWith(sttPreference: preference);
-    await SettingsService.saveSettings(state);
+    await _showAll((s) => s.copyWith(sttPreference: preference));
   }
 
   Future<void> setVoiceCallMode(VoiceCallMode mode) async {
-    state = state.copyWith(voiceCallMode: mode);
     // Only this key: a whole snapshot could put back an older value of
     // another setting saved meanwhile.
-    await SettingsService._putPreference(
-      PreferenceKeys.voiceCallMode,
-      mode.name,
+    await _show(
+      (s) => s.copyWith(voiceCallMode: mode),
+      SettingsService._putPreference(
+        PreferenceKeys.voiceCallMode,
+        mode.name,
+      ),
     );
   }
 
   Future<void> setVoiceBargeInEnabled(bool value) async {
-    state = state.copyWith(voiceBargeInEnabled: value);
-    await SettingsService.saveSettings(state);
+    await _showAll((s) => s.copyWith(voiceBargeInEnabled: value));
   }
 
   Future<void> setSttLanguageCode(String? languageCode) async {
@@ -1862,70 +1778,62 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
     if (state.sttLanguageCode == normalized) {
       return;
     }
-    state = state.copyWith(sttLanguageCode: normalized);
-    await SettingsService.saveSettings(state);
+    await _showAll((s) => s.copyWith(sttLanguageCode: normalized));
   }
 
   Future<void> setTtsVoice(String? voice) async {
-    state = state.copyWith(ttsVoice: voice);
-    await SettingsService.saveSettings(state);
+    await _showAll((s) => s.copyWith(ttsVoice: voice));
   }
 
   Future<void> setTtsVoiceName(String? name) async {
-    state = state.copyWith(ttsVoiceName: name);
-    await SettingsService.saveSettings(state);
+    await _showAll((s) => s.copyWith(ttsVoiceName: name));
   }
 
   Future<void> setTtsDeviceVoiceSelection(String? id, String? name) async {
-    state = state.copyWith(ttsVoice: id, ttsVoiceName: name);
-    await SettingsService.saveSettings(state);
+    await _showAll((s) => s.copyWith(ttsVoice: id, ttsVoiceName: name));
   }
 
   Future<void> setTtsSpeed(double speed) async {
-    state = state.copyWith(ttsSpeed: speed);
-    await SettingsService.saveSettings(state);
+    await _showAll((s) => s.copyWith(ttsSpeed: speed));
   }
 
   Future<void> setTtsPitch(double pitch) async {
-    state = state.copyWith(ttsPitch: pitch);
-    await SettingsService.saveSettings(state);
+    await _showAll((s) => s.copyWith(ttsPitch: pitch));
   }
 
   Future<void> setTtsVolume(double volume) async {
-    state = state.copyWith(ttsVolume: volume);
-    await SettingsService.saveSettings(state);
+    await _showAll((s) => s.copyWith(ttsVolume: volume));
   }
 
   Future<void> setTtsEngine(TtsEngine engine) async {
-    state = state.copyWith(ttsEngine: engine);
-    await SettingsService.saveSettings(state);
+    await _showAll((s) => s.copyWith(ttsEngine: engine));
   }
 
   Future<void> setTtsEngineSelection(TtsEngine engine) async {
-    state = engine == TtsEngine.server
-        ? state.copyWith(ttsEngine: engine, ttsVoice: null, ttsVoiceName: null)
-        : state.copyWith(ttsEngine: engine);
-    await SettingsService.saveSettings(state);
+    await _showAll(
+      (s) => engine == TtsEngine.server
+        ? s.copyWith(ttsEngine: engine, ttsVoice: null, ttsVoiceName: null)
+        : s.copyWith(ttsEngine: engine),
+    );
   }
 
   Future<void> setTtsServerVoiceName(String? name) async {
-    state = state.copyWith(ttsServerVoiceName: name);
-    await SettingsService.saveSettings(state);
+    await _showAll((s) => s.copyWith(ttsServerVoiceName: name));
   }
 
   Future<void> setTtsServerVoiceId(String? id) async {
-    state = state.copyWith(ttsServerVoiceId: id);
-    await SettingsService.saveSettings(state);
+    await _showAll((s) => s.copyWith(ttsServerVoiceId: id));
   }
 
   Future<void> setTtsServerVoiceSelection(String? id, String? name) async {
-    state = state.copyWith(ttsServerVoiceId: id, ttsServerVoiceName: name);
-    await SettingsService.saveSettings(state);
+    await _showAll((s) => s.copyWith(ttsServerVoiceId: id, ttsServerVoiceName: name));
   }
 
   Future<void> setVoiceSilenceDuration(int milliseconds) async {
-    state = state.copyWith(voiceSilenceDuration: milliseconds);
-    await SettingsService.setVoiceSilenceDuration(milliseconds);
+    await _show(
+      (s) => s.copyWith(voiceSilenceDuration: milliseconds),
+      SettingsService.setVoiceSilenceDuration(milliseconds),
+    );
   }
 
   Future<void> setAndroidAssistantTrigger(
@@ -1934,11 +1842,15 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
     if (state.androidAssistantTrigger == trigger) {
       return;
     }
-    state = state.copyWith(androidAssistantTrigger: trigger);
-    await SettingsService.setAndroidAssistantTrigger(trigger);
+    await _show(
+      (s) => s.copyWith(androidAssistantTrigger: trigger),
+      SettingsService.setAndroidAssistantTrigger(trigger),
+    );
   }
 
-  Future<void> resetToDefaults() async {
+  Future<void> resetToDefaults() => _kept(_resetToDefaults(), (s) => s);
+
+  Future<void> _resetToDefaults() async {
     await SettingsService._putOrRemove(PreferenceKeys.citationBackground, null);
     // The host's defaults, as for settings never set.
     final hostDefaults = ref.read(appSettingsHostDefaultsProvider);
@@ -1957,6 +1869,10 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
     );
     await SettingsService._putOrRemove(
       PreferenceKeys.hermesShowScheduledSessions,
+      null,
+    );
+    await SettingsService._putOrRemove(
+      PreferenceKeys.hermesGroupByProject,
       null,
     );
     await SettingsService.saveSettings(defaultSettings);
@@ -2002,15 +1918,4 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
 final streamingHapticsEnabledProvider = Provider<bool>((ref) {
   final settings = ref.watch(appSettingsProvider);
   return !settings.disableHapticsWhileStreaming;
-});
-
-/// Provider for effective animation settings
-final effectiveAnimationSettingsProvider = Provider<AnimationSettings>((ref) {
-  final appSettings = ref.watch(appSettingsProvider);
-
-  return AnimationSettings(
-    reduceMotion: appSettings.reduceMotion,
-    performance: AnimationPerformance.adaptive,
-    animationSpeed: appSettings.animationSpeed,
-  );
 });

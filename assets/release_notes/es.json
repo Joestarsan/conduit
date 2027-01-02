@@ -488,6 +488,45 @@
           "icon": "direct"
         }
       ]
+    },
+    {
+      "version": "4.5.0",
+      "title": "Novedades",
+      "intro": "¡Hola! Las respuestas aparecen ahora palabra por palabra a un ritmo constante, y la página se queda donde estás leyendo, también cuando una respuesta ha terminado. Casi todo lo que tocas se ve al instante, incluso con un servidor lento. Lo que aún no has enviado sigue ahí después de reiniciar, con sus archivos. Puedes mantener presionado el botón del micrófono mientras hablas, y los chats nuevos pueden ir a la carpeta que elijas.",
+      "bullets": [
+        {
+          "text": "Lee esto si usas Hermes: en la versión 4.4.0, después de abrir un chat de Hermes y volver atrás, el siguiente mensaje del chat anterior iba a Hermes, y con él toda la conversación previa de ese chat. Está corregido.",
+          "icon": "hermes"
+        },
+        {
+          "text": "Distinto que antes: un chat sigue con el último modelo que usaste en él, también después de reiniciar. Puede ser Hermes o una conexión de pago, así que mira la parte superior del chat antes de enviar. La pestaña Notas se llama Biblioteca si tu cuenta puede usar artefactos, y tus notas siguen ahí. Con Open WebUI 0.13.4 o posterior, un chat se abre con el terminal con el que lo dejaste en el navegador. Los chats nuevos empiezan con el Modelo predeterminado de Ajustes, elijas lo que elijas al configurar Conduit. Si las notificaciones están activadas en tu cuenta, puede que Conduit pregunte una vez si este dispositivo puede mostrarlas.",
+          "icon": "polish"
+        },
+        {
+          "text": "Respuestas: las palabras llegan de forma constante en vez de a saltos, con cualquier servidor y modelo. Después de la última palabra ya no se mueve nada, y los mensajes anteriores ya no desaparecen un momento cuando vuelves a preguntar o editas una pregunta. Una respuesta que iniciaste en otro dispositivo continúa en el chat abierto. Las fórmulas también se dibujan en el razonamiento de un modelo, y Copiar con el razonamiento está en el menú Más de una respuesta.",
+          "icon": "polish"
+        },
+        {
+          "text": "Al instante: al tocar Enviar, tu mensaje ya está en el chat y el cuadro de mensaje queda vacío. Anclar, mover, renombrar, archivar y eliminar chats, los cambios en carpetas, y las reacciones, ediciones y mensajes en canales se ven enseguida. Si tu servidor rechaza algo, se deshace y la app lo dice.",
+          "icon": "direct"
+        },
+        {
+          "text": "Mensajes sin enviar: los archivos, páginas web, notas y conocimientos que añadiste a un mensaje siguen ahí después de reiniciar, junto con su texto. Los mensajes que esperaban tras una respuesta, o que LibreChat o Hermes aún no había recibido, vuelven al cuadro de mensaje de su chat y salen cuando los envías. Los chats temporales y los que alguien compartió contigo no los conservan.",
+          "icon": "direct"
+        },
+        {
+          "text": "Voz y colores: activa Mantén presionado para hablar en Ajustes › Voz y mantén presionado el botón del micrófono mientras hablas. Al soltar, lo que dijiste se envía en una llamada Estándar y va al cuadro de mensaje al dictar. Si sueltas fuera del botón, se descarta. En Android 12 y posteriores, Colores del dispositivo, en Ajustes › Apariencia, da a Conduit los colores de tu fondo de pantalla.",
+          "icon": "polish"
+        },
+        {
+          "text": "Open WebUI y cuentas: elige adónde van los chats nuevos en Ajustes › Chats › Los chats nuevos van a. Con Open WebUI 0.13.4 o posterior puedes escribir en un chat que alguien compartió contigo, si permite respuestas. Cuando tu servidor de LibreChat pasa a https, inicia sesión allí y tu cuenta se muda contigo. Un servidor al que llegas con el Tailscale integrado en Conduit vuelve a responder después de que Conduit estuviera en segundo plano. Al cerrar sesión, la app avisa antes si se van a eliminar chats o notas que solo están en este dispositivo.",
+          "icon": "direct"
+        },
+        {
+          "text": "Hermes: una respuesta continúa cuando cierras la app y está ahí cuando vuelves, con el botón para detenerla y con lo que Hermes te pregunta. Lo que dice antes de usar una herramienta se queda en la respuesta, y también su razonamiento, si tu Hermes lo muestra. Las Salas con algo nuevo tienen un punto. Cuando termina tu sesión en un Hermes con página de inicio de sesión, la app ofrece Volver a iniciar sesión. Si eliges otra conexión de Hermes, la respuesta continúa en la que dejas y puede gastar tokens allí.",
+          "icon": "hermes"
+        }
+      ]
     }
   ]
 }

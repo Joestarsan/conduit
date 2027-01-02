@@ -28,6 +28,7 @@ import 'package:conduit_core/providers/host_ports.dart'
     show appLifecycleProvider;
 import 'package:conduit_core/sync/chat_locks.dart';
 import 'package:conduit_core/sync/clock.dart';
+import 'package:conduit_core/sync/note_conflict.dart' show NoteMergeKind;
 import 'package:conduit_core/sync/sync_api_client.dart';
 import 'package:conduit_core/sync/sync_engine.dart';
 import 'package:conduit_core/utils/debug_logger.dart';
@@ -88,14 +89,27 @@ Note _noteFromListEntry(NoteListEntry entry) {
   );
 }
 
-Future<void> _persistServerNoteRow(
+/// What became of [raw] here; null where it could not be stored.
+/// Under the note's lock: a send of it that is under way goes by the row as it was.
+/// [readerId] is asked once the lock is there.
+Future<NoteMergeKind?> _persistServerNoteRow(
   AppDatabase db,
+  NoteLocks locks,
   Map<String, dynamic> raw, {
   required String noteId,
-  String? readerId,
+  required String? Function() readerId,
+  int? readAt,
 }) async {
   try {
-    await db.notesDao.mergeServerNote(serverRaw: raw, readerId: readerId);
+    final merged = await locks.runExclusive(
+      noteId,
+      () => db.notesDao.mergeServerNote(
+        serverRaw: raw,
+        readerId: readerId(),
+        readAt: readAt,
+      ),
+    );
+    return merged.kind;
   } catch (error, stackTrace) {
     DebugLogger.error(
       'row-upsert-failed',
@@ -104,6 +118,7 @@ Future<void> _persistServerNoteRow(
       stackTrace: stackTrace,
       data: {'id': noteId},
     );
+    return null;
   }
 }
 
@@ -179,6 +194,9 @@ Future<void> _retireRefusedRead(
         !identical(ref.read(openWebUiAuthSessionEpochProvider), authEpoch)) {
       return;
     }
+    // Nor may it be written in: words stored here that it will never get are
+    // offered back then ([noteRowHoldsUnsentDraft]).
+    await db.notesDao.storeNoteAccessProjection(noteId, writeAccess: false);
     await db.notesDao.retireNoteReadEvidence(noteId, accountId: userId);
   });
 }
@@ -852,12 +870,14 @@ class NotesList extends _$NotesList with HeldForAccount<List<Note>> {
             },
           }
         : raw;
+    final readerId = ref.read(currentUserProvider2)?.id;
     unawaited(
       _persistServerNoteRow(
         db,
+        ref.read(noteLocksProvider),
         stored,
         noteId: note.id,
-        readerId: ref.read(currentUserProvider2)?.id,
+        readerId: () => readerId,
       ),
     );
   }
@@ -921,6 +941,7 @@ Future<Note?> noteById(Ref ref, String asked) async {
   if (!isOnline) return cachedNote;
 
   try {
+    final readAt = db?.notesDao.beginServerRead();
     final json = await api.getNoteById(id);
     if (!ref.mounted) return null;
     if (!_isCurrentNoteSession(ref, api: api, db: db)) {
@@ -937,13 +958,17 @@ Future<Note?> noteById(Ref ref, String asked) async {
 
     // The server just answered this account, which is the evidence that it may
     // read the note; a response for a replaced session is not.
-    await _persistServerNoteRow(
+    final merged = await _persistServerNoteRow(
       db,
+      ref.read(noteLocksProvider),
       json,
       noteId: id,
-      readerId: isOpeningAccount() ? userId : null,
+      readerId: () => isOpeningAccount() ? userId : null,
+      readAt: readAt,
     );
     if (!isOpeningAccount()) return null;
+    // Deleted here since it was asked for.
+    if (merged == NoteMergeKind.skipDirtyTombstone) return null;
     if (userId == null || userId.isEmpty) return note;
 
     // The merge keeps a draft that is still waiting to sync, so the stored row,
@@ -951,7 +976,9 @@ Future<Note?> noteById(Ref ref, String asked) async {
     // projection is the one the server just sent.
     final stored = await db.notesDao.getNoteForUser(id, userId: userId);
     if (!isOpeningAccount()) return null;
-    if (stored == null || stored.deleted) return note;
+    // Not stored is not deleted: writing it can have failed.
+    if (stored == null) return merged == null ? note : null;
+    if (stored.deleted) return null;
     // The merge may have queued a refused edit anew, the right being back.
     if (note.writeAccess == true && (stored.dirtyTitle || stored.dirtyData)) {
       unawaited(_drainNotes(ref, rests: true));
@@ -972,7 +999,9 @@ Future<Note?> noteById(Ref ref, String asked) async {
         error is DioException &&
         error.response?.statusCode == 404 &&
         isOpenWebUiError(error.response)) {
-      unawaited(ref.read(syncEngineProvider.notifier).letGoneNotesGo());
+      unawaited(
+        ref.read(syncEngineProvider.notifier).letGoneNotesGo(found: id),
+      );
     }
     if (cachedNote != null && _canUseCachedNoteAfterDetailError(error)) {
       // `cachedNote` was read before the await; if the session switched during

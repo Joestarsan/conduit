@@ -25,6 +25,7 @@ import 'package:conduit_core/features/hermes/models/hermes_job_delivery.dart'
     as delivery
     show HermesDeliveryOptions;
 import 'package:conduit_core/features/hermes/providers/hermes_providers.dart';
+import 'package:conduit_core/features/hermes/providers/hermes_switches.dart';
 import 'package:conduit_core/features/hermes/services/hermes_backend_service.dart';
 import 'package:conduit_core/features/hermes/services/hermes_connection_service.dart';
 import 'package:conduit_core/features/hermes/services/hermes_dashboard_access.dart';
@@ -50,6 +51,7 @@ import 'package:dio/dio.dart';
 import 'package:riverpod/riverpod.dart';
 
 import 'changed_elsewhere.dart';
+import 'package:conduit_core/providers/demo_mode.dart';
 import 'event_bus.dart';
 import 'hermes_catalog.dart';
 import 'hermes_connection.dart';
@@ -520,6 +522,7 @@ final class HermesAdminService {
           .read(primaryAccountSwitcherProvider)
           .chooseBackend(PreferredBackend.hermes, from: PreferredBackend.unset);
     }
+    await _endDemo();
     _announce();
     return connections(savedId: id);
   }
@@ -589,9 +592,13 @@ final class HermesAdminService {
     }
   }
 
+  Future<void> _endDemo() =>
+      endDemoForHermes(_container, hasSession: _dashboardCookies?.hasSession);
+
   /// Puts connection [id] in use: sessions, jobs and servers follow it.
   Future<HermesConnections> activate(String id) => _guard(() async {
     await _config.setActiveConnection(id);
+    await _endDemo();
     _container.invalidate(hermesSessionsProvider);
     _announce();
     return connections();
@@ -619,6 +626,7 @@ final class HermesAdminService {
           .read(primaryAccountSwitcherProvider)
           .chooseBackend(PreferredBackend.unset, from: PreferredBackend.hermes);
     }
+    await _endDemo();
     _announce();
     return connections();
   });
@@ -693,7 +701,9 @@ final class HermesAdminService {
         final service = _gatewayService();
         _check(scope);
         final known = hermesCatalogKnown(service);
-        await service.configureTools([toggle.name], enabled: toggle.enabled);
+        await _container
+            .read(hermesSwitchesProvider)
+            .setToolset(service, toggle.name, toggle.enabled, shows: () {});
         _check(scope);
         return readHermesCatalog(
           _container,
@@ -829,6 +839,7 @@ final class HermesAdminService {
     _container.invalidate(hermesSessionsProvider);
     _container.invalidate(hermesCapabilitiesProvider);
     _container.invalidate(hermesToolsetsProvider);
+    await _endDemo();
     _announce();
     return HermesDashboardResult(
       signedIn: true,
@@ -1076,12 +1087,15 @@ final class HermesAdminService {
   Future<HermesMcpServers> removeMcp(HermesMcpRef ref) =>
       _change(ref.connection, (scope) async {
         final name = ref.name;
-        await _gatewayService().removeMcpServer(name);
+        final reloaded = await _container
+            .read(hermesSwitchesProvider)
+            .removeMcpServer(_gatewayService(), name, shows: () {});
         _check(scope);
         _mcpTools.remove(name);
         // Every window reads the list again, so one read before the
         // change cannot leave it out.
         _announce();
+        if (!reloaded) throw _notReloaded;
         return _mcpAfter();
       });
 
@@ -1104,16 +1118,28 @@ final class HermesAdminService {
         );
       });
 
-  Future<HermesMcpServers> setMcpEnabled(HermesMcpToggle toggle) => _change(
-    toggle.connection,
-    (scope) async {
-      await _gatewayService().setMcpServerEnabled(toggle.name, toggle.enabled);
-      // Every window reads the list again, so one read before the
-      // change cannot leave it out.
-      _announce();
-      return _mcpAfter();
-    },
+  static const _notReloaded = RpcError(
+    code: ConduitErrorCodes.serverError,
+    args: <String, String>{'reason': 'mcpNotReloaded'},
+    debugMessage: 'the server was changed, and open chats not reloaded',
   );
+
+  Future<HermesMcpServers> setMcpEnabled(HermesMcpToggle toggle) =>
+      _change(toggle.connection, (scope) async {
+        final (last: _, :reloaded) = await _container
+            .read(hermesSwitchesProvider)
+            .setMcpServer(
+              _gatewayService(),
+              toggle.name,
+              toggle.enabled,
+              shows: () {},
+            );
+        // Every window reads the list again, so one read before the
+        // change cannot leave it out.
+        _announce();
+        if (!reloaded) throw _notReloaded;
+        return _mcpAfter();
+      });
 
   /// OAuth in the browser (the window opens the page): answers once it is
   /// done, or refuses when it failed or timed out.

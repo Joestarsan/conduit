@@ -45,7 +45,8 @@ class CalendarGate extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
-    if (!ref.watch(calendarAvailableProvider)) {
+    // While it isn't known, the agenda says why it can't be read.
+    if (ref.watch(calendarAccessProvider) == false) {
       return UtilityPageScaffold.settings(
         key: const Key('calendar-unavailable'),
         title: l10n.calendarTitle,
@@ -108,6 +109,10 @@ class _CalendarAgendaState extends ConsumerState<_CalendarAgenda> {
 
   /// Whether a move to another range is loading.
   bool _paging = false;
+
+  /// With large text, that the agenda may be out of date can be too tall to lie over the
+  /// page: it is a row then, for as long as it is there.
+  bool _staleIsTall = false;
 
   /// Counts moves to another range, so only the latest one clears [_paging].
   int _pageRequests = 0;
@@ -302,9 +307,29 @@ class _CalendarAgendaState extends ConsumerState<_CalendarAgenda> {
     }
     final range = data?.range ?? _requested;
     final today = _todayIn(zone);
+    final stale = data?.stale == true
+        ? Semantics(
+            liveRegion: true,
+            child: InsetGroupedList(
+              children: [
+                _NoticeRow(
+                  key: const Key('calendar-stale'),
+                  title: l10n.calendarStale,
+                  action: l10n.retry,
+                  onTap: _refresh,
+                ),
+              ],
+            ),
+          )
+        : null;
+    if (stale == null) _staleIsTall = false;
 
     return UtilityPageScaffold.settings(
       title: l10n.calendarTitle,
+      // Over the days, which stay where they are.
+      notice: _staleIsTall ? null : stale,
+      onNoticeTooTall: () => setState(() => _staleIsTall = true),
+      noticeTakesPress: true,
       trailing: AdaptiveTooltip(
         message: l10n.calendarAddEvent,
         // The button says it.
@@ -345,19 +370,7 @@ class _CalendarAgendaState extends ConsumerState<_CalendarAgenda> {
             ],
           )
         else ...[
-          if (data.stale) ...[
-            InsetGroupedList(
-              children: [
-                _NoticeRow(
-                  key: const Key('calendar-stale'),
-                  title: l10n.calendarStale,
-                  action: l10n.retry,
-                  onTap: _refresh,
-                ),
-              ],
-            ),
-            const SizedBox(height: Spacing.md),
-          ],
+          if (_staleIsTall) ...[?stale, const SizedBox(height: Spacing.md)],
           if (data.items.isEmpty)
             InsetGroupedSection(
               child: GestureDetector(

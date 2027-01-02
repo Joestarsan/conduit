@@ -4,6 +4,7 @@ import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'native_profile_sheet_user.dart';
 import '../../platform/conduit_platform_apis.g.dart';
 
 import 'package:conduit_core/models/account_metadata.dart';
@@ -11,8 +12,11 @@ import 'package:conduit_core/utils/debug_logger.dart';
 
 import 'native_sheet_alert.dart';
 import 'native_sheet_cover.dart';
+import 'native_sheet_notice.dart';
 
 export 'native_sheet_alert.dart';
+export 'native_sheet_notice.dart';
+export 'native_profile_sheet_user.dart';
 
 void _logNativeSheetBridgeError(
   String method,
@@ -182,6 +186,9 @@ class NativeSheetBridge implements NativeSheetFlutterApi {
 
   bool get _isIOS => debugIsIOSOverride ?? Platform.isIOS;
 
+  /// Whether there are native sheets here.
+  bool get isAvailable => _isIOS;
+
   Future<void> syncTheme(NativeSheetThemeConfig theme) async {
     if (!_isIOS || theme == _lastTheme) return;
     _lastTheme = theme;
@@ -201,8 +208,9 @@ class NativeSheetBridge implements NativeSheetFlutterApi {
     _lastTheme = null;
   }
 
-  /// Whether Settings is up, to ask its questions over ([_settings]).
+  /// Whether Settings is up, to ask its questions over ([settingsSheet]).
   bool get settingsSheetOpen => _settings != null;
+  Object? get settingsSheet => _settings;
   Object? _settings;
 
   /// Whether a native sheet lies over the app's window ([NativeSheetCover]).
@@ -643,12 +651,22 @@ class NativeSheetBridge implements NativeSheetFlutterApi {
     }
   }
 
+  /// Who is asked for each sheet presented, by presentation. The first is the
+  /// one on screen: native refuses another while it is open.
+  final _mayConfirm =
+      <Object, Future<bool> Function(NativeSheetActionResult result)?>{};
+
+  /// [mayConfirm] is asked before the sheet closes with its confirm button. Where it
+  /// answers false the sheet stays, and [applyDetailPatch] has had it say why.
   Future<NativeSheetActionResult?> presentSheet({
     required NativeSheetDetailConfig root,
     List<NativeSheetDetailConfig> detailSheets = const [],
     bool rethrowErrors = false,
+    Future<bool> Function(NativeSheetActionResult result)? mayConfirm,
   }) async {
     if (!_isIOS) return null;
+    final presentation = Object();
+    _mayConfirm[presentation] = mayConfirm;
     try {
       final raw = await _cover.over(
         () => _api.presentResultSheet(
@@ -679,6 +697,8 @@ class NativeSheetBridge implements NativeSheetFlutterApi {
       );
       if (rethrowErrors) rethrow;
       return null;
+    } finally {
+      _mayConfirm.remove(presentation);
     }
   }
 
@@ -807,9 +827,9 @@ class NativeSheetBridge implements NativeSheetFlutterApi {
   int _webSignInCount = 0;
 
   /// Opens [url] over the Settings it began over, once [mayLoad] (a gate's
-  /// `ready`) allows: [allowsNavigation] judges each main-frame page (null
-  /// ends it); on one [checksPage] names, [checkScript] runs. True: signed in.
-  /// [pageScript] is asked for once it may load.
+  /// `ready`) allows: [allowsNavigation] judges each main-frame page (false ends
+  /// the page, null all of it); on one [checksPage] names, [checkScript] runs.
+  /// True: signed in. [pageScript] is asked for once it may load.
   Future<bool> presentWebSignIn({
     required Future<bool> Function() mayLoad,
     required String title,
@@ -936,10 +956,20 @@ class NativeSheetBridge implements NativeSheetFlutterApi {
   }
 
   @override
+  Future<bool> mayConfirmSheet(PlatformNativeSheetActionResult result) async =>
+      await _mayConfirm.values.firstOrNull?.call(
+        NativeSheetActionResult.fromPlatform(result),
+      ) ??
+      true;
+
+  @override
   void onControlChanged(PlatformNativeSheetControlChangedEvent event) {
     if (event.id.isEmpty) return;
     _events.add(NativeSheetControlChanged(id: event.id, value: event.value));
   }
+
+  @override
+  void onQuestionShown(String id) => _events.add(NativeSheetQuestionShown(id));
 
   @override
   void onDetailAppeared(PlatformNativeSheetDetailAppearedEvent event) {
@@ -1182,54 +1212,6 @@ class NativeEditProfileSheetConfig {
   }
 }
 
-class NativeProfileSheetUser {
-  const NativeProfileSheetUser({
-    required this.displayName,
-    required this.email,
-    required this.initials,
-    this.avatarUrl,
-    this.avatarBytes,
-    this.avatarIsTemplate = false,
-    this.avatarHeaders = const {},
-    this.bio,
-    this.gender,
-    this.dateOfBirth,
-    this.profileImageUrl,
-  });
-
-  final String displayName;
-  final String email;
-  final String initials;
-  final String? avatarUrl;
-  final Uint8List? avatarBytes;
-  final bool avatarIsTemplate;
-  final Map<String, String> avatarHeaders;
-
-  /// Account profile fields (parity with Flutter account settings).
-  final String? bio;
-  final String? gender;
-  final String? dateOfBirth;
-
-  /// Persisted profile image URL from the server (used when the user does not change the avatar).
-  final String? profileImageUrl;
-
-  Map<String, Object?> toMap() {
-    return {
-      'displayName': displayName,
-      'email': email,
-      'initials': initials,
-      'avatarUrl': avatarUrl,
-      'avatarBytes': avatarBytes,
-      'avatarIsTemplate': avatarIsTemplate,
-      'avatarHeaders': avatarHeaders,
-      if (bio != null) 'bio': bio,
-      if (gender != null) 'gender': gender,
-      if (dateOfBirth != null) 'dateOfBirth': dateOfBirth,
-      if (profileImageUrl != null) 'profileImageUrl': profileImageUrl,
-    };
-  }
-}
-
 /// A search field a page keeps above its rows, as a long list's filter.
 ///
 /// What the person types goes back as a change of [id] a moment after
@@ -1422,9 +1404,10 @@ class NativeSheetDetailConfig {
       'id': id,
       'title': title,
       'subtitle': subtitle,
-      'items': items.map((item) => item.toMap()).toList(),
+      'items': shownItems.map((item) => item.toMap()).toList(),
       if (sections.isNotEmpty)
-        'sections': sections.map((section) => section.toMap()).toList(),
+        'sections': shownSections.map((section) => section.toMap()).toList(),
+      if (notice case final notice?) 'notice': notice.toMap(),
       if (confirmActionId != null) 'confirmActionId': confirmActionId,
       if (confirmActionLabel != null) 'confirmActionLabel': confirmActionLabel,
       if (maxHeightFraction != null) 'maxHeightFraction': maxHeightFraction,
@@ -1881,6 +1864,14 @@ final class NativeSheetControlChanged extends NativeSheetEvent {
   final Object? value;
 }
 
+/// Row [id] asks before it acts. Its [NativeSheetControlChanged] follows if the answer
+/// is yes.
+final class NativeSheetQuestionShown extends NativeSheetEvent {
+  const NativeSheetQuestionShown(this.id);
+
+  final String id;
+}
+
 /// A native detail screen became visible (push). Used to lazy-load heavy payloads.
 final class NativeSheetDetailAppeared extends NativeSheetEvent {
   const NativeSheetDetailAppeared({required this.detailId});
@@ -2019,8 +2010,8 @@ extension on NativeSheetDetailConfig {
       id: id,
       title: title,
       subtitle: subtitle,
-      items: items.map((item) => item.toPlatform()).toList(),
-      sections: sections.map((section) => section.toPlatform()).toList(),
+      items: shownItems.map((item) => item.toPlatform()).toList(),
+      sections: shownSections.map((section) => section.toPlatform()).toList(),
       confirmActionId: confirmActionId,
       confirmActionLabel: confirmActionLabel,
       maxHeightFraction: maxHeightFraction,
@@ -2033,6 +2024,7 @@ extension on NativeSheetDetailConfig {
       discardCancelLabel: discardPrompt?.keepLabel,
       busy: busy ? true : null,
       announcement: announcement,
+      notice: notice?.toPlatform(),
       edited: edited ? true : null,
       search: switch (search) {
         null => null,

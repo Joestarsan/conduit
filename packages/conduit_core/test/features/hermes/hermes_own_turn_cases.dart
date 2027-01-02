@@ -89,6 +89,7 @@ void _ownTurnCases(
       var submits = 0;
       void waits(Object? submissionId) => gateway().pending = [
         _pendingRow('adm-1', 5, inputId: '$submissionId'),
+        _pendingRow('adm-2', 6),
       ];
       gateway().handler = (method, params) {
         switch (method) {
@@ -124,7 +125,70 @@ void _ownTurnCases(
       check((await events).whereType<HermesRunError>().single.code)
           .equals(AnswerErrorCode.hermesUnsure);
       await again.timeout(const Duration(seconds: 5));
-      check(queued()).deepEquals(['adm-1']);
+      check(queued()).deepEquals(['adm-1', 'adm-2']);
+
+      // Its question is in the chat already, the other's is not.
+      final began = <String>[];
+      final told = service().startedTurns.listen(
+        (started) => began.add(started.turn.id),
+      );
+      addTearDown(told.cancel);
+      gateway().event('session.info', {
+        'running': false,
+        'pending': gateway().pending,
+      }, seq: 40);
+      await _settle();
+      check(queued()).deepEquals(['adm-1', 'adm-2']);
+      for (final id in ['adm-1', 'adm-2']) {
+        gateway().event('message.start', {}, admission: id);
+      }
+      await _settle();
+      check(began).deepEquals(['adm-2']);
     });
   }
+}
+
+void _undoCases() {
+  test('an undo elsewhere has the chat read again, one from here does not',
+      () async {
+    final gateway = _Authority();
+    void undone() => gateway.event('session.updated', {
+      'operation': 'rewind',
+      'rewound_count': 2,
+      'revision': 4,
+    });
+    gateway.handler = (method, params) {
+      if (method == 'session.mutate' && params['operation'] == 'rewind') {
+        undone();
+        return {'rewound_count': 2, 'revision': 4};
+      }
+      return gateway.defaults(method, params);
+    };
+    final service = _service(
+      gateway,
+      rest: _Rest({
+        'GET /api/sessions/local-1/messages': (_) => (
+          200,
+          {
+            'messages': [
+              {'id': 7, 'role': 'user', 'content': 'Plan the trip'},
+              {'id': 8, 'role': 'assistant', 'content': 'Done.'},
+            ],
+          },
+        ),
+      }),
+    );
+    await service.createDesktopSession();
+    final changed = <String>[];
+    service.transcriptChanges.listen(changed.add);
+
+    await service.undoLastTurn('local-1', rowId: 7);
+    await pumpEventQueue();
+    check(changed).isEmpty();
+
+    undone();
+    await pumpEventQueue();
+    check(changed).deepEquals(['local-1']);
+    check(service.takeShortenedTranscript('local-1')).isTrue();
+  });
 }

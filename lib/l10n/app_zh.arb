@@ -50,6 +50,7 @@
   "searchModels": "搜索模型...",
   "searchFiles": "搜索文件...",
   "errorMessage": "出了点问题。请重试。",
+  "namedActionFailed": "“{action}”未成功，请重试。",
   "closeButtonSemantic": "关闭",
   "loadingContent": "加载内容中",
   "noItems": "无项目",
@@ -1329,6 +1330,16 @@
   "@terminalNoServersConfigured": {
     "description": "Empty state shown when there are no terminal servers configured."
   },
+  "agentMachineOnly": "此智能体在 {machine} 上运行",
+  "@agentMachineOnly": {
+    "description": "Shown in the terminal lists of a chat with a coding agent (such as Codex or Claude Code), which runs on a terminal of its own: no other can be chosen there.",
+    "placeholders": {
+      "machine": {
+        "type": "String",
+        "example": "Build box"
+      }
+    }
+  },
   "folderMachineOnly": "此文件夹中只能使用 {machine}",
   "@folderMachineOnly": {
     "description": "Shown in the terminal lists for a chat in an Open WebUI folder that fixes the machine its chats run on: no other terminal can be chosen there, and when the account cannot use that machine, the chat runs on none.",
@@ -1361,6 +1372,7 @@
   },
   "terminalShells": "Shell",
   "terminalShellsNote": "即使页面已关闭，Shell 也会在服务器上持续运行，直到你将其结束。",
+  "terminalShellsNoteDirect": "仅列出 Conduit 在此设备上启动的 Shell。",
   "terminalShellsNone": "此页面没有正在运行的 Shell。",
   "terminalShellsOtherChats": "其他聊天中",
   "terminalShellAnotherChat": "另一个聊天",
@@ -1462,6 +1474,9 @@
   "channelJoin": "加入频道",
   "channelLeave": "退出频道",
   "channelDelete": "删除频道",
+  "channelLeaveRefused": "Conduit 无法退出“{channel}”。请重试。",
+  "deleteRefused": "Conduit 无法删除“{name}”。请重试。",
+  "channelDeleteRefused": "Conduit 无法删除“{channel}”。请重试。",
   "channelEdit": "编辑频道",
   "channelDeleteConfirm": "删除此频道？此操作无法撤销。",
   "channelLeaveConfirm": "退出此频道？",
@@ -1477,6 +1492,10 @@
   "channelMessageReact": "表情回应",
   "channelMessageEdit": "编辑",
   "channelMessageDelete": "删除",
+  "channelMessageDeleteTitle": "要删除此消息吗？",
+  "channelMessageDeleteConfirm": "将对频道中的所有人删除。",
+  "channelMessageDeleteConfirmThread": "将对频道中的所有人删除，其话题串也会一并删除。",
+  "channelMessageDeleted": "消息已删除",
   "channelLoadError": "无法加载频道",
   "channelSendError": "无法发送消息",
   "channelDeleted": "此频道已被删除",
@@ -1567,6 +1586,7 @@
   "globalSystemPromptEditorDescription": "保存到你的 Open WebUI 用户设置，并用作默认聊天系统提示词。",
   "modelNoEditableServerRecord": "此模型没有可编辑的服务器记录。",
   "modelSystemPromptTitle": "{modelName} 系统提示词",
+  "wordsNotSaved": "“{title}”未保存。你输入的内容仍在。",
   "modelSystemPromptEditorDescription": "保存到 Open WebUI 模型 params.system。",
   "modelNoWriteAccessDescription": "你没有此模型的写入权限。",
   "unableToLoadFolder": "无法加载此文件夹。",
@@ -1728,6 +1748,7 @@
   "@scrollToBottom": {
     "description": "Tooltip for the button that scrolls a chat to the newest message."
   },
+  "folderNameTaken": "名称“{name}”已被使用。",
   "editFolder": "编辑文件夹",
   "@editFolder": {
     "description": "Title and menu label for editing a folder."
@@ -2022,6 +2043,8 @@
   "@editPhoto": {
     "description": "Action to edit the profile photo."
   },
+  "replyMessageDeleted": "你正在回复的消息已被删除",
+  "replySentAlone": "你回复的消息已被删除，你的消息已作为普通消息发送",
   "replyingToUser": "正在回复 {name}",
   "@replyingToUser": {
     "description": "Label shown above the channel composer when replying to a user.",
@@ -2276,10 +2299,6 @@
   "slidingSidebarDescription": "将笔记、终端和频道显示在您的聊天列表上方，而不是作为标签页；在手机上还会让部分聊天保持可见。",
   "settingsPrivacy": "隐私",
   "settingsData": "数据与连接",
-  "settingsAccessibility": "辅助功能",
-  "settingsReduceMotion": "减弱动态效果",
-  "settingsAnimationSpeed": "动画速度",
-  "settingsHighContrast": "高对比度",
   "settingsTransportSignIn": "请登录 Open WebUI 以更改连接模式。",
   "settingsAppearance": "外观",
   "settingsAppearanceSubtitle": "主题、调色板和语言",
@@ -2296,6 +2315,10 @@
   "workspaceDenied": "您没有权限管理工作区的这一部分。",
   "workspaceUnsupported": "此服务器不支持工作区管理。",
   "workspaceLoadFailed": "无法加载工作区。",
+  "workspaceModelKnowledgeUnread": "无法加载知识库。",
+  "workspaceModelSkillsUnread": "无法加载技能。",
+  "workspaceModelFiltersUnread": "无法加载过滤器。",
+  "workspaceModelActionsUnread": "无法加载动作。",
   "workspaceRetry": "重试",
   "workspaceSearchHint": "搜索工作区资源",
   "workspaceLoadMore": "加载更多",
@@ -2578,10 +2601,6 @@
   "@workspaceModelSaveFailed": {
     "description": "Error when saving the model fails."
   },
-  "workspaceModelDeleted": "模型已删除。",
-  "@workspaceModelDeleted": {
-    "description": "Confirmation that the model was deleted."
-  },
   "workspaceKnowledgeCreateTitle": "新建知识库",
   "@workspaceKnowledgeCreateTitle": {
     "description": "Title of the create form for a new knowledge base."
@@ -2605,10 +2624,6 @@
   "workspaceKnowledgeSaveFailed": "无法保存知识库。",
   "@workspaceKnowledgeSaveFailed": {
     "description": "Error when saving a knowledge base fails."
-  },
-  "workspaceKnowledgeDeleted": "知识库已删除。",
-  "@workspaceKnowledgeDeleted": {
-    "description": "Confirmation that the knowledge base was deleted."
   },
   "workspaceKnowledgeDelete": "删除知识库",
   "@workspaceKnowledgeDelete": {
@@ -2743,7 +2758,11 @@
   },
   "workspaceKnowledgeFolderCreateFailed": "无法创建文件夹。",
   "@workspaceKnowledgeFolderCreateFailed": {
-    "description": "Error when creating or renaming a knowledge base folder fails."
+    "description": "Error when creating a knowledge base folder fails."
+  },
+  "workspaceKnowledgeFolderRenameFailed": "无法重命名文件夹。",
+  "@workspaceKnowledgeFolderRenameFailed": {
+    "description": "Error when renaming a knowledge base folder fails."
   },
   "workspaceKnowledgeRenameFolder": "重命名文件夹",
   "@workspaceKnowledgeRenameFolder": {
@@ -2944,10 +2963,6 @@
       }
     }
   },
-  "workspacePromptDeleted": "提示词已删除",
-  "@workspacePromptDeleted": {
-    "description": "Confirmation that a prompt was deleted."
-  },
   "workspacePromptSaved": "提示词已保存",
   "@workspacePromptSaved": {
     "description": "Confirmation that a prompt was saved."
@@ -3031,10 +3046,6 @@
   "workspacePromptHistoryDeleteConfirmMessage": "此版本快照将被移除。此操作无法撤销。",
   "@workspacePromptHistoryDeleteConfirmMessage": {
     "description": "Confirmation dialog body for deleting a prompt version."
-  },
-  "workspacePromptHistoryDeleted": "版本已删除",
-  "@workspacePromptHistoryDeleted": {
-    "description": "Confirmation that a prompt version was deleted."
   },
   "workspacePromptHistoryDeleteProduction": "无法删除当前的线上生产版本。",
   "@workspacePromptHistoryDeleteProduction": {
@@ -3137,10 +3148,6 @@
       }
     }
   },
-  "workspaceSkillDeleted": "技能已删除",
-  "@workspaceSkillDeleted": {
-    "description": "Confirmation that a skill was deleted."
-  },
   "workspaceSkillImport": "导入技能",
   "@workspaceSkillImport": {
     "description": "Title of the JSON skill import sheet."
@@ -3181,7 +3188,6 @@
   "workspaceToolContentRequired": "保存前请添加 Python 源代码。",
   "workspaceToolWarning": "工具会在服务器上运行任意 Python 代码。请只添加来自可信来源的代码。",
   "workspaceToolSaved": "工具已保存",
-  "workspaceToolDeleted": "工具已删除",
   "workspaceToolSaveFailed": "无法保存工具。",
   "workspaceToolManageAccess": "管理访问权限",
   "workspaceToolClone": "复制",
@@ -3222,6 +3228,9 @@
   "workspaceValveEnabled": "已启用",
   "workspaceValveDisabled": "已停用",
   "noteConflictCopyBadge": "冲突副本",
+  "noteShownInCopy": "此处显示的文本保存在冲突副本中。笔记本身是另一个版本。",
+  "noteCopyKept": "此笔记在两处被更改。另一个版本保存在冲突副本中。",
+  "noteOpenCopy": "打开副本",
   "noteConflictCopySuffix": "（冲突副本）",
   "notificationChannelDescription": "当有人在频道或私信中发送消息时通知。",
   "notificationChannelMessagesDescription": "回复、频道消息和已完成的响应",
@@ -3295,6 +3304,8 @@
   "notificationDeviceChatGone": "此聊天已不在此设备上。",
   "notificationTemporaryChatGone": "此聊天是临时聊天，现已不存在。",
   "notificationsEnabledDescription": "当应用在后台时以及在应用内接收提醒。",
+  "notificationOtherChatsTitle": "此设备上的其他聊天",
+  "notificationOtherChatsDescription": "未保存在 Open WebUI 中的聊天的通知。",
   "notificationsEnabledTitle": "启用通知",
   "notificationsPermissionDenied": "通知已在系统设置中关闭。",
   "notificationsSubtitle": "回复、消息和已完成响应的提醒",
@@ -3638,7 +3649,6 @@
   "hermesRoomRefreshFailed": "无法刷新房间。",
   "hermesRoomGone": "此房间已不可用。",
   "hermesRoomNotRunning": "Hermes 目前没有运行此房间，因此无法接收消息。",
-  "hermesRoomSendUnclear": "Hermes 未确认这条消息。请再次发送；它不会被重复发布。",
   "hermesRoomStoppedCount": "{count, plural, =0{没有正在运行的任务} other{已停止 {count} 个任务}}",
   "@hermesRoomStoppedCount": {"placeholders": {"count": {"type": "int", "example": "2"}}},
   "hermesRoomRefused": "Hermes 拒绝了：{reason}",
@@ -3673,6 +3683,8 @@
   "hermesApprovalAlwaysSiteNote": "“始终允许”会将此网站加入该配置文件的允许网站，Hermes 不会在任何聊天中再次询问。",
   "hermesApprovalAccessReadOnly": "只读",
   "hermesApprovalAccessReadWrite": "读写",
+  "hermesApprovalRestNotShown": "此处还有约 {count} 个字符未显示。",
+  "hermesApprovalPartHidden": "部分内容已隐藏，因为其中可能含有密码或密钥。",
   "hermesClarificationTitle": "Hermes 需要澄清",
   "hermesSudoTitle": "Hermes 需要 sudo 权限",
   "hermesSecretTitle": "Hermes 需要一个密钥",
@@ -3709,10 +3721,14 @@
   "markdownShowMoreLines": "再显示 {count} 行",
   "@markdownShowMoreLines": {"placeholders":{"count":{"type":"int"}}},
   "markdownShowLess": "收起",
+  "assistantCallEndsAfterAnswer": "回答后结束通话",
+  "assistantCallEndsAfterAnswerAndroid": "通过 Android 助理开始的通话会在回答完后结束。如果回答最后向你提问，通话会继续。",
+  "assistantCallEndsAfterAnswerSiri": "通过 Siri 或快捷指令开始的通话会在回答完后结束。如果回答最后向你提问，通话会继续。",
   "voiceHoldToTalkDescription": "说话时按住麦克风按钮。“标准”通话开始时为静音。轻点一下仍可开启或关闭麦克风。",
   "voiceCallHoldRelease": "松开发送",
   "voiceHoldRelease": "松开完成",
   "voiceHoldBeside": "松开取消",
+  "voiceCallChatWaits": "请查看聊天：那里有需要批准或回答的内容。我会等待。",
   "voiceCallNoticeNothingHeard": "没有听到任何话语，因此未发送任何内容。",
   "voiceCallNoticeHoldTooLong": "已达到最长按住时间。",
   "voiceBargeIn": "插话",
@@ -3749,8 +3765,6 @@
   "hermesJobUpdated": "定时任务已更新。",
   "hermesJobDeleteTitle": "删除任务",
   "hermesJobDeleteMessage": "要删除此定时任务吗？此操作无法撤销。",
-  "hermesJobDeleteFailed": "无法删除定时任务。",
-  "hermesJobDeleted": "定时任务已删除。",
   "hermesJobEditorEditTitle": "编辑任务",
   "hermesJobNameHint": "每日摘要",
   "hermesJobPromptLabel": "提示词",
@@ -3829,6 +3843,7 @@
   ,"directMcpContentRequestFailed": "无法加载此 MCP 内容。请重试。"
   ,"directMcpContentUnsupported": "此项为二进制内容或不受支持。请选择文本提示词或文本资源。"
   ,"directMcpContentChanged": "此项已在服务器上更改。请刷新后重新选择。"
+  ,"directMcpContentPromptRenewed": "此提示词已在服务器上更改。请检查后继续。"
   ,"directMcpContentTooLarge": "此内容太大，无法插入。"
   ,"directMcpContentComposerTooLarge": "草稿和此内容超出了 256 KiB 的消息上限。请缩短草稿或内容后重试。"
   ,"directMcpContentLoading": "正在加载 MCP 内容…"
@@ -4009,9 +4024,12 @@
   "personalToolSettingsOwnerChanged": "已登录的账户发生了变化，因此未保存任何内容。请重新打开设置后继续。",
   "personalToolSettingsInvalid": "服务器未接受这些值。",
   "noteReadOnlyNotice": "此笔记为只读。您可以阅读，但无法更改。",
+  "folderChangeRefused": "服务器未接受对文件夹“{folder}”的更改，因此更改未保存到服务器。",
   "chatChangeRefused": "服务器未接受对“{title}”的更改，因此更改未保存到服务器。",
   "chatMoveRefused": "服务器未移动“{title}”。对话已回到原来的位置。",
+  "chatDeleteRefused": "服务器未删除“{title}”。对话已回到你的对话列表。",
   "chatGoneFromServer": "“{title}”已不在服务器上，因此更改未保存到服务器。",
+  "folderChangesRefused": "服务器未接受对多个文件夹的更改。",
   "chatChangesRefused": "服务器未接受对多个对话的更改。",
   "noteDeleteRefused": "Conduit 无法删除“{title}”。只有可以编辑该笔记的人才能删除它。",
   "notePages": "页面",
@@ -4094,14 +4112,17 @@
   "chatBranchMessageMissing": "该版本已不可用。",
   "chatForkOffline": "请联网后再为此聊天创建分支。",
   "chatForkForbidden": "你的账户无法为聊天创建分支。",
+  "chatDuplicateForbidden": "你的账户无法复制对话。",
   "chatForkSourceMissing": "服务器上已没有此聊天。",
   "chatForkUnsupported": "此服务器无法为聊天创建分支。",
   "chatForkFailed": "无法为此聊天创建分支，请重试。",
   "codeInterpreter": "代码解释器",
   "codeInterpreterDescription": "在服务器上运行代码，以分析数据并生成文件。",
   "codeInterpreterBrowserEngine": "此服务器在网页浏览器中运行代码，Conduit 暂不支持。",
+  "codeInterpreterTerminalOn": "请先关闭终端",
+  "offWhileFeatureOn": "{feature}开启时关闭",
   "codeInterpreterUnavailable": "此服务器、账户或模型不可用。",
-  "folderProjectSettings": "项目设置",
+  "folderProjectSettings": "文件夹设置",
   "folderProjectSettingsDescription": "此文件夹中新聊天的默认设置。服务器会对其中的每个聊天应用其知识库和系统提示词。",
   "folderProjectModels": "默认模型",
   "folderProjectModelsHint": "新聊天会从中第一个可用的模型开始。",
@@ -4116,8 +4137,8 @@
   "folderProjectKindCollection": "知识库",
   "folderProjectKindFile": "文件",
   "folderProjectKindNote": "笔记",
-  "folderProjectOwnerChanged": "已登录的账户发生变化，因此未保存任何内容。请重新打开项目设置后继续。",
-  "folderProjectReadOnly": "此共享文件夹为只读，无法更改其项目设置。",
+  "folderProjectOwnerChanged": "已登录的账户发生变化，因此未保存任何内容。请重新打开文件夹设置后继续。",
+  "folderProjectReadOnly": "此共享文件夹为只读，无法更改其设置。",
   "folderProjectGone": "此文件夹已不可用。",
   "folderProjectModelFallbackNotice": "此文件夹的默认模型不可用，因此使用你的默认模型。",
   "@folderProjectMoveUp": {"placeholders": {"name": {"type": "String"}}},
@@ -4247,6 +4268,7 @@
   "calendarRsvpDeclined": "不参加",
   "calendarRsvpPending": "尚未回复",
   "calendarRsvpFailed": "无法发送您的回复。",
+  "calendarRsvpRefused": "Conduit 无法发送您对“{name}”的回复。请重试。",
   "calendarEventEdit": "编辑",
   "calendarEventEditSeries": "编辑系列",
   "calendarEventDelete": "删除",
@@ -4564,7 +4586,7 @@
   "chatMergeErrorOwnerChanged": "账户或聊天已更改，因此合并已停止。",
   "chatComparisonStopAnswerAction": "停止此回复",
   "chatMergeChooseDescription": "选择要合并的回复。至少选择两条；原始回复将保持不变。",
-  "folderProjectComparisonFallbackNotice": "此项目中保存的模型无法全部使用，因此聊天将使用较少的模型开始。比较恰好使用两个模型。",
+  "folderProjectComparisonFallbackNotice": "此文件夹中保存的模型无法全部使用，因此聊天将使用较少的模型开始。比较恰好使用两个模型。",
   "advancedFeaturesFooter": "添加模型对比、单个聊天设置、工具设置、计划任务、个人连接、Webhook 和数据管理。关闭后只会隐藏它们，已设置的内容会继续运行。",
   "profileAdvancedFooter": "因“聊天”中已开启高级功能而显示。",
   "advancedRequiredTitle": "属于高级功能",
@@ -4899,7 +4921,11 @@
   "libreChatMcpConnect": "在 LibreChat 中连接",
   "libreChatApprovalRun": "允许运行 {tool} 吗？",
   "libreChatQuestionProgress": "第 {current} 个问题，共 {total} 个",
-  "libreChatAnswerFailed": "无法发送你的回答，请重试。",
+  "promptAnswerSending": "正在发送您的回答…",
+  "promptAnswerUnsure": "没有收到确认。您的回答可能已送达，也可能没有。",
+  "promptAnswerCountsOnce": "您可以再次发送同样的回答，它只会计一次。",
+  "promptAnswerSendAgain": "再次发送",
+  "libreChatAnswerFailed": "无法发送您的回答，请重试。",
   "libreChatApprovalRespond": "回应",
   "libreChatApprovalArguments": "参数（JSON）",
   "libreChatAddAccountMessage": "输入你的 LibreChat 服务器地址。",
@@ -4915,6 +4941,7 @@
   "libreChatChangeServer": "使用其他服务器",
   "libreChatSessionEnded": "你在 {server} 上的会话已结束。请重新登录。",
   "libreChatDuplicateChat": "复制对话",
+  "chatCopying": "正在复制…",
   "libreChatCopyFailed": "无法复制对话。请检查网络连接后重试。",
   "libreChatMemoryKeyLabel": "键",
   "libreChatMemoryKeyHint": "例如 preferences",
@@ -4939,6 +4966,7 @@
   "hermesBranchFromHere": "从此处分支",
   "hermesBranchFailed": "无法为此聊天创建分支。请重试。",
   "hermesUndoLastTurn": "撤销上一轮对话",
+  "hermesUndoingLastTurn": "正在撤销…",
   "hermesUndoLastTurnDone": "已撤销上一轮对话。",
   "hermesUndoLastTurnFailed": "无法撤销上一轮对话。请重试。",
   "hermesArchivedLoadError": "无法加载已存档的聊天。",
@@ -4957,6 +4985,8 @@
   "@hermesChangedFiles": {"placeholders": {"count": {"type": "int"}}},
   "hermesChangedFilesMore": "{count, plural, other{另外 {count} 个文件}}",
   "@hermesChangedFilesMore": {"placeholders": {"count": {"type": "int"}}},
+  "hermesWantedToShow": "Hermes 想要展示",
+  "hermesShownOnItsComputer": "位于 Hermes 所在的电脑上，无法在此处打开",
   "hermesDiffUnnamedFile": "已更改的文件",
   "hermesDiffLineCounts": "新增行：{added}，删除行：{removed}",
   "@hermesDiffLineCounts": {"placeholders": {"added": {"type": "int"}, "removed": {"type": "int"}}},
@@ -5195,6 +5225,7 @@
     }
   },
   "hermesMcpActionFailed": "Hermes MCP 操作失败。",
+  "hermesMcpNotReloaded": "已保存。已打开的 Hermes 聊天可能尚未应用此更改。",
   "hermesMcpKeepsValues": "Hermes 会为 {name} 保存每个值。",
   "@hermesMcpKeepsValues": {
     "placeholders": {
@@ -5499,6 +5530,8 @@
   "pushExplainSettingUp": "Conduit 正在向服务器注册此设备。",
   "pushExplainVerifying": "服务器正在向此设备发送测试通知。",
   "pushExplainNotificationsOff": "推送已设置好，但此账户的通知已关闭，因此不会显示。",
+  "pushStatusOtherChatsOff": "已开启 · 此设备上的通知已关闭",
+  "pushExplainOtherChatsOff": "推送已设置好，但此设备上 Hermes 的通知已关闭，因此不会显示。",
   "pushExplainNeedsAdminSetup": "推送需要此服务器安装开源的 Conduit Push 函数，而只有管理员可以安装。请把设置链接发给你的管理员。",
   "pushExplainCanInstall": "推送需要此服务器安装开源的 Conduit Push 函数。你是管理员，现在就可以安装。",
   "pushExplainUpdateAvailable": "推送可用。此应用附带了更新版本的 Conduit Push 函数。",
@@ -5613,6 +5646,11 @@
     }
   },
   "hermesShowScheduledRunsAction": "显示",
+  "hermesGroupByProject": "按项目分组",
+  "hermesGroupByProjectDescription": "Hermes 聊天会显示在其所属的项目下。",
+  "hermesGroupByProjectNeedsGateway": "需要 Desktop Gateway 连接。",
+  "hermesNoProject": "无项目",
+  "hermesProjectsTooOld": "请更新 Hermes 以按项目对聊天分组。",
   "voiceCallLibreChatUnavailable": "LibreChat 聊天不支持语音通话。",
   "voiceCallModelRequired": "开始语音通话前，请先选择模型。",
   "@voiceCallModelRequired": {"description": "Why a voice call can't start: no model is chosen."},
@@ -5920,6 +5958,25 @@
   "artifactNoChanges": "在此处所做的更改不会保存，页面也无法使用你的工具。如需这些功能，请在浏览器中打开。",
   "artifactMissingFiles": "此页面的部分文件无法在此处加载，因此部分内容可能缺失。",
   "artifactLeft": "此页面尝试转到其他地址，但在此处无法这样做。如需前往，请在浏览器中打开。",
+  "sidebarLibraryTab": "资料库",
+  "artifacts": "工件",
+  "artifactsSearch": "搜索工件",
+  "artifactsAll": "全部",
+  "artifactsMine": "我的",
+  "artifactsShared": "与我共享",
+  "artifactsEmpty": "还没有工件",
+  "artifactsEmptyHint": "当模型在聊天中为你制作页面（例如记录表或游戏）时，服务器会保存它，并在这里列出。",
+  "artifactsNoMatch": "没有匹配的工件。",
+  "artifactsShowAll": "显示所有工件",
+  "artifactsLoadFailed": "无法加载你的工件。",
+  "artifactsOffline": "你的工件保存在你的服务器上，但目前无法连接该服务器。",
+  "artifactsSignedOut": "请重新登录以查看你的工件。",
+  "artifactsNotAllowed": "此账户无权在此服务器上使用工件。",
+  "artifactDeleteTitle": "删除“{title}”？",
+  "artifactDeleteMessage": "它会对所有共享对象一并删除，其中保存的全部内容也会删除。此操作无法撤销。",
+  "artifactNotDeleted": "工件未被删除。",
+  "artifactDeleteOffline": "无法连接你的服务器，工件可能未被删除。",
+  "artifactOpen": "打开",
   "artifactUntitled": "无标题页面",
   "artifactOffline": "此页面保存在你的服务器上，但目前无法连接该服务器。",
   "artifactSignedOut": "请重新登录以打开此页面。",
@@ -5977,6 +6034,7 @@
   "nativeChatPageSelectText": "选择文本",
   "nativeChatPageFormula": "公式",
   "nativeChatPageDiagram": "图表",
+  "pluginDrawingNotShown": "插件在此处生成了图形，Conduit 无法显示。",
   "contextCompacted": "上下文已压缩",
   "compactingContext": "正在压缩上下文…",
   "contextCompactionFailed": "压缩上下文失败",
@@ -6070,6 +6128,7 @@
   "chatShareUnavailableHermes": "Hermes 聊天没有可分享的链接。",
   "chatShareUnavailableReadOnly": "此聊天属于其他人，因此你无法分享。",
   "chatShareUnavailableUnsent": "此聊天尚未保存到你的服务器。保存后即可分享。",
+  "composerSkillsLeftOut": "此模型无法使用 Open WebUI 的技能，因此以下技能将以纯文本发送：{names}",
   "chatContextNotTaken": "此模型无法使用笔记、知识或网页。请将其移除后再发送。",
   "visualizationFallbackTitle": "可视化",
   "visualizationDrawingPreview": "正在绘制预览…",
@@ -6092,6 +6151,7 @@
   "serverTakesHttpsOnly": "此服务器只在其 https 地址接收消息。请在“设置 › 账户 › 地址”中更改其地址。",
   "tailscaleAlwaysNotInBuild": "此服务器设置为始终使用 Tailscale，但此构建未包含 Tailscale。",
   "tailscaleAlwaysNoRoute": "此服务器设置为始终使用 Tailscale，但 Tailscale 没有到其地址的路由。",
+  "tailscaleNotAllowed": "Conduit 无权通过你的 tailnet 访问此服务器。请检查 tailnet 的访问规则。",
   "savedServersUnread": "Conduit 无法连接，因为无法读取已保存的服务器列表：请重启 Conduit，或将此服务器的“Tailscale 路由”设为“仅直连”。",
   "webPageServersUnread": "无法显示此页面，因为 Conduit 无法读取已保存的服务器列表。请重启 Conduit。",
   "tailscaleAlwaysNotSavedNotConnected": "未更改：“始终使用”需要 Tailscale，但 Tailscale 未连接。",
@@ -6100,6 +6160,7 @@
   "tailscaleAlwaysNote": "Conduit 仅通过 Tailscale 连接此服务器。Tailscale 未连接时，完全不会连接。此服务器网页中的部分实时视频无法使用。",
   "toolSignInNotSetUp": "此工具的登录未在服务器上正确设置。请联系管理员。",
   "toolSignInMessageSentWithout": "{tool} 需要你登录，因此消息已在不使用该工具的情况下发送。",
+  "toolMessageSentWithout": "消息已在不使用 {tool} 的情况下发送。",
   "toolSignInsTitle": "工具登录",
   "toolSignInsDescription": "你在此服务器上自行登录的工具",
   "toolSignInsNone": "你未登录任何工具。",
@@ -6147,5 +6208,13 @@
   "answerErrorLibreChatHttpsOnly": "此服务器只在其 https 地址接收消息、更改和文件。请在“设置 › 账户 › 添加账户”中用该地址重新登录。",
   "serverTakesFilesHttpsOnly": "此服务器只在其 https 地址接收文件。请在“设置 › 账户 › 地址”中更改其地址。",
   "shortcutFocusMessageBox": "转到消息框",
-  "shortcutDictate": "开始或停止听写"
+  "shortcutDictate": "开始或停止听写",
+  "libreChatToolSignIn": "请在网页版 LibreChat 中登录 {server}",
+  "@libreChatToolSignIn": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  }
 }

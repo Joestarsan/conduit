@@ -23,6 +23,7 @@ use conduit_protocol::{
 use gpui_kit::{AsyncApp, Context, EventEmitter, WeakEntity};
 use serde_json::Value;
 
+use super::hermes_admin::Opened;
 use super::rpc::Rpc;
 
 /// What a request's card shows. Server and agent text arrives as prose in
@@ -56,9 +57,13 @@ pub enum Card {
     },
     /// A Hermes agent asking to go on, with the choices it offers, and a
     /// paid tool's price. A sandbox's folder or site it asks to reach comes
-    /// with its `target`, whose name the `summary` is.
+    /// with its `target`, whose name the `summary` is. `hidden` is how many
+    /// characters the `summary` leaves out, and `part_hidden` whether a
+    /// part of it is hidden.
     Hermes {
         summary: String,
+        hidden: i64,
+        part_hidden: bool,
         choices: Vec<String>,
         cost: Option<HermesCost>,
         target: Option<SandboxTarget>,
@@ -291,7 +296,7 @@ pub fn shown_with(request: &UiRequest, chat: Option<&str>) -> bool {
 }
 
 /// The chat `request` names, whether or not it shows with that one only.
-fn named_chat(request: &UiRequest) -> Option<&str> {
+pub fn named_chat(request: &UiRequest) -> Option<&str> {
     (request.detail.get("chatId").and_then(Value::as_str))
         .or_else(|| request.message_args.get("chatId").map(String::as_str))
         .filter(|id| !id.is_empty())
@@ -487,6 +492,16 @@ pub fn card(request: &UiRequest) -> Card {
                 .unwrap_or_default();
             Card::Hermes {
                 summary: arg(request, "summary").unwrap_or_default(),
+                hidden: request
+                    .detail
+                    .get("summaryHidden")
+                    .and_then(Value::as_i64)
+                    .unwrap_or_default(),
+                part_hidden: request
+                    .detail
+                    .get("summaryPartHidden")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_default(),
                 choices: if choices.is_empty() {
                     vec!["once".into(), "deny".into()]
                 } else {
@@ -526,6 +541,28 @@ fn text_of(value: Option<&Value>) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+/// What a question that is put again says of its last answer, where nothing says
+/// whether that arrived.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unconfirmed {
+    /// The same answer may be sent again: it counts once.
+    pub again: bool,
+    /// The answer, where it may be shown.
+    pub given: Option<String>,
+    /// Sending it again failed.
+    pub failed: bool,
+}
+
+pub fn unconfirmed(request: &UiRequest) -> Option<Unconfirmed> {
+    use conduit_protocol::ui_request_detail as detail;
+    let state = request.detail.get(detail::UNCONFIRMED)?;
+    Some(Unconfirmed {
+        again: state == detail::AGAIN,
+        given: text_of(request.detail.get(detail::GIVEN)),
+        failed: request.detail.get(detail::FAILED) == Some(&Value::Bool(true)),
+    })
 }
 
 /// A Hermes approval's `detail.cost`.
@@ -659,8 +696,9 @@ pub enum UiRequestsEvent {
     /// A request arrived (the window raises itself and announces it).
     Arrived(String),
     /// A Hermes question was answered elsewhere or expired before this
-    /// window's answer arrived: it was not sent.
-    HermesSettledElsewhere,
+    /// window's answer arrived: it was not sent. With the connection in use as it was
+    /// answered here.
+    HermesSettledElsewhere(Opened),
 }
 
 pub struct UiRequestsStore {
@@ -678,6 +716,9 @@ pub struct UiRequestsStore {
     pub hermes_failed: HashMap<String, Option<RpcError>>,
     /// The chat Quick Ask has: its questions are asked there.
     quick_chat: Option<String>,
+    /// What the chat of each waiting request was called when it was last listed: no
+    /// chats are while an account signs in.
+    chat_names: HashMap<String, String>,
 }
 
 impl EventEmitter<UiRequestsEvent> for UiRequestsStore {}
@@ -692,7 +733,16 @@ impl UiRequestsStore {
             error_for: None,
             hermes_failed: HashMap::new(),
             quick_chat: None,
+            chat_names: HashMap::new(),
         }
+    }
+
+    pub fn chat_name(&self, request_id: &str) -> Option<&str> {
+        self.chat_names.get(request_id).map(String::as_str)
+    }
+
+    pub fn keep_chat_name(&mut self, request_id: &str, name: String) {
+        self.chat_names.insert(request_id.to_string(), name);
     }
 
     pub fn set_quick_chat(&mut self, chat: Option<String>, cx: &mut Context<Self>) {
@@ -751,6 +801,7 @@ impl UiRequestsStore {
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.queue.clear();
         self.answering.clear();
+        self.chat_names.clear();
         cx.notify();
     }
 
@@ -791,6 +842,7 @@ impl UiRequestsStore {
     pub fn on_settled(&mut self, request_id: &str, cx: &mut Context<Self>) {
         self.answering.remove(request_id);
         self.hermes_failed.remove(request_id);
+        self.chat_names.remove(request_id);
         let before = self.queue.len();
         self.queue.retain(|r| r.request_id != request_id);
         if self.queue.len() != before {
@@ -847,12 +899,13 @@ impl UiRequestsStore {
     /// `value` of a password, secret, reply or set-up card. The card stays
     /// (answering) until `ui.settled`; an answer that did not arrive leaves
     /// it to be given again, saying so. A password or secret is passed on
-    /// and not kept.
+    /// and not kept. `opened` is the connection in use.
     pub fn answer_hermes(
         &mut self,
         request_id: &str,
         answers: Vec<HermesClarifyAnswer>,
         value: Option<String>,
+        opened: Opened,
         cx: &mut Context<Self>,
     ) {
         // Settled (or never here): there is nothing to answer.
@@ -881,7 +934,7 @@ impl UiRequestsStore {
                     // `ui.settled` takes the card away.
                     Ok(r) if r.status == HermesDecisionStatus::Answered => {}
                     Ok(r) if r.status == HermesDecisionStatus::Settled => {
-                        cx.emit(UiRequestsEvent::HermesSettledElsewhere);
+                        cx.emit(UiRequestsEvent::HermesSettledElsewhere(opened));
                         s.on_settled(&id, cx);
                     }
                     Ok(_) => {
@@ -1029,6 +1082,8 @@ mod tests {
             card(&hermes),
             Card::Hermes {
                 summary: "rm -r x".into(),
+                hidden: 0,
+                part_hidden: false,
                 choices: vec![
                     "once".into(),
                     "session".into(),
@@ -1044,10 +1099,18 @@ mod tests {
         // read, and a site has no access.
         let mut folder = hermes.clone();
         folder.detail = json!({"choices": ["once", "always", "deny"],
-                               "approvalKind": "access", "access": "read_write"});
-        let Card::Hermes { target, .. } = card(&folder) else {
+                               "approvalKind": "access", "access": "read_write",
+                               "summaryHidden": 4321, "summaryPartHidden": true});
+        let Card::Hermes {
+            target,
+            hidden,
+            part_hidden,
+            ..
+        } = card(&folder)
+        else {
             panic!("a folder approval");
         };
+        assert_eq!((hidden, part_hidden), (4321, true));
         assert_eq!(
             target,
             Some(SandboxTarget::Folder(Some(FolderAccess::ReadWrite)))
@@ -1303,7 +1366,13 @@ mod tests {
         let store = cx.new(|_| UiRequestsStore::new(daemon.rpc()));
         store.update(cx, |s, cx| {
             s.on_request(request("s", UiRequestKind::HermesSecret, &[]), cx);
-            s.answer_hermes("s", vec![], Some("synthetic-value".into()), cx);
+            s.answer_hermes(
+                "s",
+                vec![],
+                Some("synthetic-value".into()),
+                Opened::default(),
+                cx,
+            );
         });
         cx.run_until_parked();
         // Not taken: the card stays, saying so, to be answered again.
@@ -1313,7 +1382,7 @@ mod tests {
             assert_eq!(s.queue.len(), 1);
         });
         store.update(cx, |s, cx| {
-            s.answer_hermes("s", vec![], Some("again".into()), cx)
+            s.answer_hermes("s", vec![], Some("again".into()), Opened::default(), cx)
         });
         cx.run_until_parked();
         store.read_with(cx, |s, _| {

@@ -57,8 +57,8 @@ final class FoundChat {
   /// chat only the server found) or the search was a filter.
   final String? snippet;
 
-  /// [snippet] as it is drawn ([shownQuestionText]), unless the chat has no
-  /// name and it only repeats the stored placeholder.
+  /// [snippet] as it is drawn ([shownQuestionText]), on one line, unless the
+  /// chat has no name and it only repeats the stored placeholder.
   String? get snippetToShow {
     final snippet = this.snippet;
     if (snippet == null) return null;
@@ -66,7 +66,7 @@ final class FoundChat {
     return isPlaceholderChatTitle(text) &&
             isPlaceholderChatTitle(conversation.title)
         ? null
-        : shownQuestionText(snippet);
+        : onOneLine(shownQuestionText(snippet));
   }
 }
 

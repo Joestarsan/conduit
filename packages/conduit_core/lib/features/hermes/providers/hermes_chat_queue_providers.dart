@@ -14,7 +14,11 @@ import 'package:conduit_core/utils/debug_logger.dart';
 /// The Hermes session whose gateway queue the open chat shows: a Hermes
 /// chat sent to a Desktop Gateway, the chats whose busy messages Send Next
 /// queues there. Null for every other chat.
-final hermesOpenChatQueueIdProvider = Provider.autoDispose<String?>((ref) {
+final hermesOpenChatQueueIdProvider = Provider.autoDispose<String?>(
+  hermesOpenChatQueueId,
+);
+
+String? hermesOpenChatQueueId(Ref ref) {
   if (!isHermesDesktopComposer(ref.watch, ref.watch(selectedModelProvider))) {
     return null;
   }
@@ -25,12 +29,13 @@ final hermesOpenChatQueueIdProvider = Provider.autoDispose<String?>((ref) {
       return id is String && id.isNotEmpty ? id : null;
     }),
   );
-});
+}
 
 /// A Hermes chat's turns queued on its Desktop Gateway, by stored session
 /// id, as the gateway lists them ([HermesDesktopQueue]); nothing is kept
 /// here in their place. Null when there is no list to show: not a Desktop
-/// Gateway, a gateway that lists no queues, or a read that failed.
+/// Gateway, a gateway that lists no queues, or a read that failed before the
+/// first list. While the gateway is out of reach, as it was listed last.
 ///
 /// Read when watched unless this socket listed it already (the read
 /// attaches the chat, so later changes come as events), and again whenever
@@ -65,16 +70,14 @@ class HermesChatQueueController extends Notifier<List<HermesQueuedTurn>?> {
       if (generation != _generation || !service.isSameChat(storedId, changed)) {
         return;
       }
-      // Null: the socket went, and what it listed may have changed unseen.
-      final listed = service.queuedTurnsFor(storedId);
-      state = listed;
-      if (listed == null) unawaited(_read(generation));
+      state = service.queuedTurnsFor(storedId);
+      // The socket went, and what it listed may have changed unseen.
+      if (!service.queueIsListed(storedId)) unawaited(_read(generation));
     });
     ref.onDispose(changes.cancel);
     // Listed already when the chat's own resume took it on this socket.
-    final listed = service.queuedTurnsFor(storedId);
-    if (listed == null) unawaited(_read(generation));
-    return listed;
+    if (!service.queueIsListed(storedId)) unawaited(_read(generation));
+    return service.queuedTurnsFor(storedId);
   }
 
   /// Reads the queue, once at a time. A change heard meanwhile (the socket
@@ -103,7 +106,7 @@ class HermesChatQueueController extends Notifier<List<HermesQueuedTurn>?> {
       if (!stale()) {
         _reading = false;
         final again =
-            _readAgain && !unlisted && service.queuedTurnsFor(storedId) == null;
+            _readAgain && !unlisted && !service.queueIsListed(storedId);
         _readAgain = false;
         if (again) unawaited(_read(generation));
       }
@@ -116,6 +119,9 @@ class HermesChatQueueController extends Notifier<List<HermesQueuedTurn>?> {
       generation != _generation ||
       !ref.mounted ||
       !identical(ref.read(hermesApiServiceProvider), service);
+
+  /// Whether an edit shows in the list at once: not while Hermes is out of reach.
+  bool get showsEditsAtOnce => _service?.queueIsListed(storedId) ?? false;
 
   /// Saves [text] as queued turn [turnId]'s words; the gateway queues the
   /// edit last, under a new id. Pass the [submissionId] an
@@ -146,6 +152,24 @@ class HermesChatQueueController extends Notifier<List<HermesQueuedTurn>?> {
     }
     if (_stale(service, generation)) return null;
     return result;
+  }
+
+  /// What queues [turn] again once [remove] took it out, and answers whether Hermes has
+  /// it: the gateway can't put one back, so it comes last, as an edited one does. Null
+  /// where it may be more than its words, which are all that is known of it. It stays
+  /// with the gateway it was queued at, whatever is in use or shown by then.
+  Future<bool> Function()? undoOf(HermesQueuedTurn turn) {
+    final service = _service;
+    if (service == null || !turn.editable) return null;
+    return () async {
+      try {
+        await service.queue(storedId, turn.text);
+        return true;
+      } on Object {
+        DebugLogger.warning('queue-undo-failed', scope: 'hermes/queue');
+        return false;
+      }
+    };
   }
 
   /// Takes queued turn [turnId] out; the gateway stops it instead if it

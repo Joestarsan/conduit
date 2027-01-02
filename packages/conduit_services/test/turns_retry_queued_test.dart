@@ -36,6 +36,7 @@ import 'support/fake_openai.dart';
 import 'support/fake_owui_auth_server.dart';
 import 'support/online.dart';
 import 'support/step_clock.dart';
+import 'support/until.dart';
 import 'support/window.dart';
 
 /// Whether the account may change a chat's parameters, as the test sets it.
@@ -147,19 +148,8 @@ void main() {
 
   /// Completes once [ok] holds: checked now, and after each event the
   /// daemon sends, with the clock moving meanwhile.
-  Future<void> until(bool Function() ok) {
-    if (ok()) return Future<void>.value();
-    final done = Completer<void>();
-    late final void Function() untap;
-    untap = events.tap((_, _, _) {
-      if (done.isCompleted || !ok()) return;
-      // The check can publish an event itself, whose tap completed [done].
-      if (done.isCompleted) return;
-      done.complete();
-      scheduleMicrotask(untap);
-    });
-    return clock.during(done.future);
-  }
+  Future<void> until(bool Function() ok) =>
+      clock.during(untilPublished(events, ok));
 
   /// Sends into the chat while its server is away, with the picker and the
   /// chat opted in to a high effort: the answer that waits in the outbox.
@@ -438,6 +428,62 @@ void main() {
       expect(completed, isNot(contains(answerId)));
     },
   );
+
+  test('an answer that waited for its server goes out by itself: what a window '
+      'reads and hears of it', () async {
+    final chats = ChatsService(
+      runtime.container,
+      events: events,
+      queued: queued,
+    )..turns = turns;
+    addTearDown(chats.dispose);
+    final answerId = await queuedAnswer();
+    Future<Map<String, dynamic>> answer() async {
+      final read = await clock.during(chats.get(chatId));
+      final message = read!.messages.singleWhere((m) => m.id == answerId);
+      final json = jsonDecode(jsonEncode(message)) as Map<String, dynamic>;
+      return {
+        'content': json['content'],
+        'streaming': json['streaming'],
+        'queued': ?json['queued'],
+      };
+    }
+
+    final waits = await answer();
+    final heard = <Map<String, Object?>>[];
+    addTearDown(
+      events.tap((event, _, payload) {
+        const turn = {
+          ConduitEvents.turnStarted,
+          ConduitEvents.turnCompleted,
+          ConduitEvents.turnFinished,
+        };
+        if (turn.contains(event) && payload['messageId'] == answerId) {
+          heard.add({'event': event, 'payload': jsonDecode(jsonEncode(payload))});
+        }
+      }),
+    );
+    owui.chats.startServer();
+    await runtime.container.setOnline(true);
+    await until(
+      () => heard.any((e) => e['event'] == ConduitEvents.turnFinished),
+    );
+    await clock.during(turns.settled(chatId));
+
+    final told = jsonEncode({
+      'waits': waits,
+      'heard': heard,
+      'answered': await answer(),
+    }).replaceAll(answerId, 'answer').replaceAll(chatId, 'chat-a');
+    final shared =
+        jsonDecode(
+              File(
+                '../conduit_core/test/fixtures/waited_answer.json',
+              ).readAsStringSync(),
+            )
+            as Map<String, dynamic>;
+    expect(jsonDecode(told), {...shared}..remove('about'));
+  });
 
   test('a comparison that waited in the outbox is followed with every column '
       'once it goes out', () async {

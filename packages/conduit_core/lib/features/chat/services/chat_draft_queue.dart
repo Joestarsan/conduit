@@ -1,5 +1,5 @@
-/// Drafts queued behind a running response, on every backend but a Hermes
-/// Desktop Gateway (which keeps a queue of its own).
+/// Drafts queued behind a running response, in every chat but those a Hermes
+/// Desktop Gateway keeps (it has a queue of its own).
 ///
 /// Like Open WebUI's own queue, every draft waiting when the response finishes
 /// is combined into one next message (text joined by a blank line, attachments
@@ -25,6 +25,8 @@ import 'package:riverpod/misc.dart' show Override;
 import 'package:riverpod/riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import 'package:collection/collection.dart' show ListEquality;
+import 'package:conduit_core/features/direct_connections/providers/direct_mcp_rest.dart';
 import 'package:conduit_core/auth/messages_on_their_way.dart';
 import 'package:conduit_core/services/api_service.dart' show ApiService;
 import 'package:conduit_core/features/chat/utils/shown_question_text.dart';
@@ -38,9 +40,12 @@ import 'package:conduit_core/features/chat/services/chat_model_service.dart';
 import 'package:conduit_core/features/chat/services/chat_send_route.dart'
     show chatSendTakesContext;
 import 'package:conduit_core/features/chat/composer/composer_availability.dart'
-    show isHermesDesktopComposer, mentionsGoAsMarkup;
+    show hermesTakesBusyMessages, mentionsGoAsMarkup;
 import 'package:conduit_core/features/chat/composer/composer_draft_context.dart'
-    show composerDraftContextProvider, windowsKeepDraftsProvider;
+    show
+        composerDraftContextProvider,
+        openChatDraftContext,
+        windowsKeepDraftsProvider;
 import 'package:conduit_core/features/chat/composer/draft_items.dart'
     show draftItemsProvider;
 import 'package:conduit_core/features/chat/composer/draft_model.dart'
@@ -53,6 +58,7 @@ import 'package:conduit_core/features/chat/providers/attached_files_provider.dar
 import 'package:conduit_core/features/chat/providers/chat_providers.dart';
 import 'package:conduit_core/features/chat/providers/context_attachments_provider.dart';
 import 'package:conduit_core/features/chat/services/chat_turn_gate.dart';
+import 'package:conduit_core/features/hermes/providers/hermes_chat_queue_providers.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_providers.dart'
     show hermesActiveConnectionIdProvider;
 import 'package:conduit_core/features/hermes/services/hermes_session_provenance.dart'
@@ -61,7 +67,6 @@ import 'package:conduit_core/features/librechat/providers/librechat_providers.da
     show activeLibreChatAccountProvider;
 import 'package:conduit_core/features/librechat/providers/librechat_sync_providers.dart'
     show libreChatActiveGenerationsProvider;
-import 'package:conduit_core/features/tools/providers/tools_providers.dart';
 import 'package:conduit_core/database/daos/sent_words.dart' show SentWords;
 import 'package:conduit_core/database/database_provider.dart';
 import 'package:conduit_core/models/chat_comparison.dart';
@@ -69,6 +74,8 @@ import 'package:conduit_core/models/conversation.dart';
 import 'package:conduit_core/models/model.dart';
 import 'package:conduit_core/models/user.dart';
 import 'package:conduit_core/providers/full_sign_outs.dart';
+import 'package:conduit_core/providers/account_change_chats.dart'
+    show ChatOwner, chatOwnerOf;
 import 'package:conduit_core/providers/app_providers.dart';
 import 'package:conduit_core/providers/backend_mode_providers.dart'
     show PrimaryAccountKind, primaryAccountKindProvider;
@@ -170,23 +177,25 @@ Object? chatDraftQueueAccount(dynamic read, ChatDraftQueueChat kind) =>
     };
 
 /// Whether the conversation on screen takes queued turns: any chat, on every
-/// backend, but one whose answers come from a Hermes Desktop Gateway, which
-/// takes a busy turn's messages itself (`turns.steer`).
+/// backend, but one a Hermes Desktop Gateway keeps, which takes a busy turn's
+/// messages itself (`turns.steer`).
 bool _queueableRoute(dynamic read) {
   final active = read(activeConversationProvider) as Conversation?;
   final model = read(selectedModelProvider);
   return active != null &&
       model != null &&
-      !isHermesDesktopComposer(read, model as Model);
+      !hermesTakesBusyMessages(read, model as Model, active);
 }
 
-/// Whether the visible queue's batch could go now. An Open WebUI chat still
+/// Whether the visible queue's batch could go now, which in a Hermes Desktop
+/// Gateway's own chat is what was left there to be sent by the user, as by a
+/// call: a quiet chat takes it as any other message. An Open WebUI chat still
 /// being made has a `local:` id, and its send would make another chat: it
 /// waits for the remap to give it its server id. A temporary chat's `local:`
 /// id is its own.
 bool _canDrainRoute(dynamic read) {
   final active = read(activeConversationProvider) as Conversation?;
-  if (active == null || !_queueableRoute(read)) return false;
+  if (active == null || read(selectedModelProvider) == null) return false;
   return _chatOf(active) != ChatDraftQueueChat.openWebUi ||
       !isTemporaryChat(active.id) ||
       isUnstoredChat(active);
@@ -246,22 +255,6 @@ final chatDraftQueueProvider =
     NotifierProvider<ChatDraftQueueController, List<ChatDraftQueue>>(
       ChatDraftQueueController.new,
     );
-
-/// The queue's share of a chat scope (see `chatSessionScopeOverrides`): the
-/// queue itself and everything derived from the scope's chat, made again in
-/// the scope so they follow its conversation and answer, not the root's.
-List<Override> chatSessionScopedDraftQueueOverrides() => <Override>[
-  chatMainAnswerActiveProvider.overrideWith(_chatMainAnswerActive),
-  chatDraftQueueOfferProvider.overrideWith(_chatDraftQueueOffer),
-  activeChatDraftQueueProvider.overrideWith(_activeChatDraftQueue),
-  chatsAwaitingCopyProvider.overrideWith(ChatsAwaitingCopy.new),
-  queueAwaitsCopyProvider.overrideWith(_queueAwaitsCopy),
-  chatDraftQueueProvider.overrideWith(ChatDraftQueueController.new),
-  queueOutlivesAccountProvider.overrideWithValue(false),
-  queueIsKeptProvider.overrideWithValue(false),
-  chatDraftQueueAdmissionWaitProvider.overrideWith(_turnGateAdmissionWait),
-  chatTurnHoldsProvider.overrideWith(ChatTurnHolds.new),
-];
 
 /// What the user was asked before a batch goes, and answered.
 typedef _BatchAnswers = ({
@@ -377,10 +370,11 @@ class ChatDraftQueueController extends Notifier<List<ChatDraftQueue>>
   /// at Send ([ChatContextNotTakenException]), and stays in the composer.
   /// [model] is the model the message goes to when that is not the selection.
   /// [text] has the names picked in it as Open WebUI's markup, whichever model
-  /// that is: another may be selected by the time it goes.
-  QueuedChatDraft? enqueue(String text, {Model? model}) {
+  /// that is: another may be selected by the time it goes. [alone], [text] is not
+  /// the composer's, which keeps what it holds.
+  QueuedChatDraft? enqueue(String text, {Model? model, bool alone = false}) {
     final trimmed = text.trim();
-    final tray = ref.read(attachedFilesProvider);
+    final (:tray, :context) = _composerHolds(alone);
     if ((trimmed.isEmpty && tray.isEmpty) ||
         !_waits ||
         !_queueableRoute(ref.read)) {
@@ -390,7 +384,6 @@ class ChatDraftQueueController extends Notifier<List<ChatDraftQueue>>
     final owner = captureChatMutationOwner(ref, active);
     final kind = _chatOf(active);
 
-    final context = ref.read(contextAttachmentsProvider);
     refuseContextNotTaken(ref, chat: active, context: context, model: model);
     final existing = _active;
     final queueId = existing?.id ?? const Uuid().v4();
@@ -442,7 +435,7 @@ class ChatDraftQueueController extends Notifier<List<ChatDraftQueue>>
     // a composer edit made meanwhile is never lost.
     ref.read(queuedDraftAttachmentsProvider.notifier).adopt(held);
     ref.read(attachedFilesProvider.notifier).releaseIdentical(tray);
-    ref.read(contextAttachmentsProvider.notifier).clear();
+    if (!alone) ref.read(contextAttachmentsProvider.notifier).clear();
     return draft;
   }
 
@@ -534,7 +527,7 @@ class ChatDraftQueueController extends Notifier<List<ChatDraftQueue>>
     if (active != null) from = _asItIsNow(from, active);
     if (active == null ||
         active.id != from.chatId ||
-        !_queueableRoute(ref.read) ||
+        ref.read(selectedModelProvider) == null ||
         _chatOf(active) != from.kind ||
         chatDraftQueueAccount(ref.read, from.kind) != from.account) {
       return false;
@@ -1256,7 +1249,7 @@ class ChatDraftQueueController extends Notifier<List<ChatDraftQueue>>
     final contextAttachments = [
       for (final draft in batch) ...draft.contextAttachments,
     ];
-    final toolIds = ref.read(selectedToolIdsProvider);
+    final toolIds = ref.read(toolIdsInUseProvider);
 
     _replace(
       queueId,

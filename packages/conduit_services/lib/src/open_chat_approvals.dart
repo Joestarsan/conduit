@@ -36,6 +36,11 @@ extension OpenChatApprovals on TurnsService {
         hermesCapabilitiesProvider,
         (_, _) => _hostAppApprovals(session),
       ),
+      // Asked by one Hermes connection, answered through none other.
+      _container.listen<String?>(
+        hermesConnectionIdentityInUseProvider,
+        (_, _) => _hostAppApprovals(session),
+      ),
       // Asked under one account, answered under none other.
       _container.listen<int>(accountSwitchCountProvider, (_, _) {
         _releaseAppApprovals(session);
@@ -51,6 +56,7 @@ extension OpenChatApprovals on TurnsService {
     session.appApprovals.clear();
     session.appApprovalsSaveFailed.clear();
     session.appApprovalsHeldBack.clear();
+    session.appApprovalsFailed.clear();
     for (final until in asked) {
       if (!until.isCompleted) until.complete();
     }
@@ -171,10 +177,12 @@ extension OpenChatApprovals on TurnsService {
       final service = _container.read(hermesApiServiceProvider);
       final owner = _container.read(activeConversationProvider);
       return service is HermesDesktopApiService &&
-          owner != null &&
-          service.sessionIdsReferToSameBinding(
-            owner.metadata['hermesSessionId']?.toString() ?? '',
-            approval.storedSessionId!,
+          hermesCardIsOpenChats(
+            _container,
+            service,
+            ownerConversationId: owner?.id,
+            messageId: approval.messageId,
+            storedSessionId: approval.storedSessionId,
           );
     }
     final capabilities = _container
@@ -196,7 +204,7 @@ extension OpenChatApprovals on TurnsService {
       includeResolving: true,
     );
     if (approval != null && _appShowsHermesApproval(approval)) return null;
-    return pendingHermesDecisionOf(message);
+    return answerableHermesDecisionOf(_container, message);
   }
 
   Future<void> _askAppHermesQuestion(
@@ -267,22 +275,26 @@ extension OpenChatApprovals on TurnsService {
   /// refused every time is tried only as often as someone answers.
   /// [saveFailed]: a window's Always could not be saved, which the new
   /// request says (`detail.askedAgain`), as the app's card says it. [heldBack]:
-  /// Tailscale held the answer back, which it says too.
+  /// Tailscale held the answer back, which it says too, as it does where it [failed]
+  /// otherwise.
   void _askAgain(
     _ChatSession session,
     String key,
     Future<void> until, {
     bool saveFailed = false,
+    bool failed = false,
     Map<String, String>? heldBack,
   }) {
     final asked = session.appApprovals[key];
     if (asked != null && !identical(asked.future, until)) return;
     if (saveFailed) session.appApprovalsSaveFailed.add(key);
+    if (failed) session.appApprovalsFailed.add(key);
     if (heldBack != null) session.appApprovalsHeldBack[key] = heldBack;
     session.appApprovals.remove(key)?.complete();
     _hostAppApprovals(session);
     // Gone meanwhile, nothing took it.
     session.appApprovalsHeldBack.remove(key);
+    session.appApprovalsFailed.remove(key);
   }
 
   /// Answers Direct MCP approval [id] with [choice] as the app's card does:
@@ -329,18 +341,21 @@ extension OpenChatApprovals on TurnsService {
     final choice = await ask.askAppHermesApproval(
       chatId: chatId,
       summary: approval.summary ?? '',
+      summaryHidden: approval.summaryHidden,
+      summaryPartHidden: approval.summaryPartHidden,
       // As the core worked them out; none when Hermes offered none, which
       // the cards show as Approve (`once`) and Deny.
-      choices: approval.choices,
+      choices: approval.unsure ? [approval.given!] : approval.choices,
       cost: _hermesApprovalCost(approval),
       approvalKind: approval.kind,
       access: approval.access,
       heldBack: session.appApprovalsHeldBack.remove(key),
+      last: _lastAnswer(approval, failed: session.appApprovalsFailed.remove(key)),
       until: until,
     );
     if (choice == null || !_appHolds(session, account)) return;
-    ({bool? told, Map<String, String>? heldBack}) sent = (
-      told: false,
+    ({HermesDecisionAnswerOutcome? told, Map<String, String>? heldBack}) sent = (
+      told: null,
       heldBack: null,
     );
     session.appApprovalsAnswering.add(key);
@@ -355,18 +370,52 @@ extension OpenChatApprovals on TurnsService {
       );
     } finally {
       session.appApprovalsAnswering.remove(key);
-      if (sent.told != true) {
+      if (sent.told != HermesDecisionAnswerOutcome.answered) {
         DebugLogger.warning('hermes-approval-not-taken', scope: 'daemon/turns');
-        _askAgain(session, key, until, heldBack: sent.heldBack);
+        if (_appHolds(session, account)) _tellApproval(sent.told);
+        _askAgain(
+          session,
+          key,
+          until,
+          failed: sent.told == HermesDecisionAnswerOutcome.failed,
+          heldBack: sent.heldBack,
+        );
       }
     }
   }
 
+  /// What a card of [approval] says of the last answer to it.
+  static LastAnswer? _lastAnswer(
+    HermesPendingApproval approval, {
+    required bool failed,
+  }) => approval.unsure
+      ? (
+          failed: failed,
+          unsure: true,
+          again: approval.takesOnce,
+          given: approval.given,
+        )
+      : failed
+      ? kAnswerFailed
+      : null;
+
+  /// An approval that was settled before its answer came takes its card with it.
+  void _tellApproval(HermesDecisionAnswerOutcome? outcome) {
+    if (outcome != HermesDecisionAnswerOutcome.settled) return;
+    _uiRequests?.notify(
+      UiNoticeLevel.warning,
+      _container.read(coreStringsProvider).hermesClarifyAlreadySettled,
+    );
+  }
+
   /// A scope's Hermes approval's choices, as the Mac's card takes them:
-  /// once and deny when Hermes offered none. The app's open chat sends the
-  /// offered list as it is ([_askAppHermesApproval]).
+  /// once and deny when Hermes offered none. Only the one given of which
+  /// nothing is known. The app's open chat sends the offered list as it is
+  /// ([_askAppHermesApproval]).
   static List<String> _hermesApprovalChoices(HermesPendingApproval approval) =>
-      approval.choices.isEmpty
+      approval.unsure
+      ? [approval.given!]
+      : approval.choices.isEmpty
       ? const <String>['once', 'deny']
       : approval.choices;
 

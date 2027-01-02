@@ -133,6 +133,7 @@
   "@errorMessage": {
     "description": "Generic error message for unexpected failures."
   },
+  "namedActionFailed": "„{action}“ sa nepodarilo. Skúste to znova.",
   "closeButtonSemantic": "Zavrieť",
   "@closeButtonSemantic": {
     "description": "Accessible label for a generic Close button."
@@ -3056,6 +3057,16 @@
   "@terminalNoServersConfigured": {
     "description": "Empty state shown when there are no terminal servers configured."
   },
+  "agentMachineOnly": "Tento agent beží na {machine}",
+  "@agentMachineOnly": {
+    "description": "Shown in the terminal lists of a chat with a coding agent (such as Codex or Claude Code), which runs on a terminal of its own: no other can be chosen there.",
+    "placeholders": {
+      "machine": {
+        "type": "String",
+        "example": "Build box"
+      }
+    }
+  },
   "folderMachineOnly": "V tomto priečinku možno použiť iba {machine}",
   "@folderMachineOnly": {
     "description": "Shown in the terminal lists for a chat in an Open WebUI folder that fixes the machine its chats run on: no other terminal can be chosen there, and when the account cannot use that machine, the chat runs on none.",
@@ -3088,6 +3099,7 @@
   },
   "terminalShells": "Shelly",
   "terminalShellsNote": "Shell beží na serveri, kým ho neukončíte, aj keď je jeho stránka zatvorená.",
+  "terminalShellsNoteDirect": "Uvedené sú len shelly, ktoré Conduit spustil na tomto zariadení.",
   "terminalShellsNone": "Pre túto stránku nebeží žiadny shell.",
   "terminalShellsOtherChats": "V iných chatoch",
   "terminalShellAnotherChat": "Iný chat",
@@ -3214,6 +3226,9 @@
   "@channelDelete": {
     "description": "Button label to delete a channel"
   },
+  "channelLeaveRefused": "Conduit nemohol opustiť „{channel}“. Skúste to znova.",
+  "deleteRefused": "Conduit nemohol odstrániť „{name}“. Skúste to znova.",
+  "channelDeleteRefused": "Conduit nemohol odstrániť „{channel}“. Skúste to znova.",
   "channelEdit": "Upraviť kanál",
   "@channelEdit": {
     "description": "Button label to edit channel details"
@@ -3264,6 +3279,10 @@
   "@channelMessageDelete": {
     "description": "Context menu option to delete own message"
   },
+  "channelMessageDeleteTitle": "Odstrániť túto správu?",
+  "channelMessageDeleteConfirm": "Odstráni sa všetkým v kanáli.",
+  "channelMessageDeleteConfirmThread": "Odstráni sa všetkým v kanáli, aj so svojím vláknom.",
+  "channelMessageDeleted": "Správa odstránená",
   "channelLoadError": "Kanály sa nepodarilo načítať",
   "@channelLoadError": {
     "description": "Error message when channels fail to load"
@@ -3456,6 +3475,7 @@
       }
     }
   },
+  "wordsNotSaved": "„{title}“: zmena sa neuložila. Váš text tam stále je.",
   "modelSystemPromptEditorDescription": "Uložené do Open WebUI model params.system.",
   "@modelSystemPromptEditorDescription": {
     "description": "Description for editable model system prompts."
@@ -4006,6 +4026,7 @@
   "@scrollToBottom": {
     "description": "Tooltip for the button that scrolls a chat to the newest message."
   },
+  "folderNameTaken": "Názov „{name}“ sa už používa.",
   "editFolder": "Upraviť priečinok",
   "@editFolder": {
     "description": "Title and menu label for editing a folder."
@@ -4300,6 +4321,8 @@
   "@editPhoto": {
     "description": "Action to edit the profile photo."
   },
+  "replyMessageDeleted": "Správa, na ktorú odpovedáte, bola odstránená",
+  "replySentAlone": "Správa, na ktorú ste odpovedali, bola odstránená. Vaša bola odoslaná samostatne.",
   "replyingToUser": "Odpovedáte používateľovi {name}",
   "@replyingToUser": {
     "description": "Label shown above the channel composer when replying to a user.",
@@ -4425,10 +4448,6 @@
   "slidingSidebarDescription": "Zobrazuje Poznámky, Terminál a Kanály nad vašimi chatmi namiesto kariet a na telefóne necháva časť chatu viditeľnú.",
   "settingsPrivacy": "Súkromie",
   "settingsData": "Dáta a pripojenie",
-  "settingsAccessibility": "Prístupnosť",
-  "settingsReduceMotion": "Obmedziť pohyb",
-  "settingsAnimationSpeed": "Rýchlosť animácií",
-  "settingsHighContrast": "Vysoký kontrast",
   "settingsTransportSignIn": "Ak chcete zmeniť režim pripojenia, prihláste sa do Open WebUI.",
   "settingsAppearance": "Vzhľad",
   "settingsAppearanceSubtitle": "Motív, paleta farieb a jazyk",
@@ -4445,6 +4464,10 @@
   "workspaceDenied": "Nemáte oprávnenie spravovať túto časť pracovného priestoru.",
   "workspaceUnsupported": "Tento server nepodporuje správu pracovného priestoru.",
   "workspaceLoadFailed": "Pracovný priestor sa nepodarilo načítať.",
+  "workspaceModelKnowledgeUnread": "Znalosti sa nepodarilo načítať.",
+  "workspaceModelSkillsUnread": "Zručnosti sa nepodarilo načítať.",
+  "workspaceModelFiltersUnread": "Filtre sa nepodarilo načítať.",
+  "workspaceModelActionsUnread": "Akcie sa nepodarilo načítať.",
   "workspaceRetry": "Skúsiť znova",
   "workspaceSearchHint": "Hľadať v prostriedkoch pracovného priestoru",
   "workspaceLoadMore": "Načítať ďalšie",
@@ -4727,10 +4750,6 @@
   "@workspaceModelSaveFailed": {
     "description": "Error when saving the model fails."
   },
-  "workspaceModelDeleted": "Model bol odstránený.",
-  "@workspaceModelDeleted": {
-    "description": "Confirmation that the model was deleted."
-  },
   "workspaceKnowledgeCreateTitle": "Nová znalostná báza",
   "@workspaceKnowledgeCreateTitle": {
     "description": "Title of the create form for a new knowledge base."
@@ -4754,10 +4773,6 @@
   "workspaceKnowledgeSaveFailed": "Znalostnú bázu sa nepodarilo uložiť.",
   "@workspaceKnowledgeSaveFailed": {
     "description": "Error when saving a knowledge base fails."
-  },
-  "workspaceKnowledgeDeleted": "Znalostná báza bola odstránená.",
-  "@workspaceKnowledgeDeleted": {
-    "description": "Confirmation that the knowledge base was deleted."
   },
   "workspaceKnowledgeDelete": "Odstrániť znalostnú bázu",
   "@workspaceKnowledgeDelete": {
@@ -4892,7 +4907,11 @@
   },
   "workspaceKnowledgeFolderCreateFailed": "Priečinok sa nepodarilo vytvoriť.",
   "@workspaceKnowledgeFolderCreateFailed": {
-    "description": "Error when creating or renaming a knowledge base folder fails."
+    "description": "Error when creating a knowledge base folder fails."
+  },
+  "workspaceKnowledgeFolderRenameFailed": "Priečinok sa nepodarilo premenovať.",
+  "@workspaceKnowledgeFolderRenameFailed": {
+    "description": "Error when renaming a knowledge base folder fails."
   },
   "workspaceKnowledgeRenameFolder": "Premenovať priečinok",
   "@workspaceKnowledgeRenameFolder": {
@@ -5093,10 +5112,6 @@
       }
     }
   },
-  "workspacePromptDeleted": "Prompt bol odstránený",
-  "@workspacePromptDeleted": {
-    "description": "Confirmation that a prompt was deleted."
-  },
   "workspacePromptSaved": "Prompt bol uložený",
   "@workspacePromptSaved": {
     "description": "Confirmation that a prompt was saved."
@@ -5180,10 +5195,6 @@
   "workspacePromptHistoryDeleteConfirmMessage": "Táto snímka verzie sa odstráni. Túto akciu nie je možné vrátiť späť.",
   "@workspacePromptHistoryDeleteConfirmMessage": {
     "description": "Confirmation dialog body for deleting a prompt version."
-  },
-  "workspacePromptHistoryDeleted": "Verzia bola odstránená",
-  "@workspacePromptHistoryDeleted": {
-    "description": "Confirmation that a prompt version was deleted."
   },
   "workspacePromptHistoryDeleteProduction": "Aktívnu produkčnú verziu nie je možné odstrániť.",
   "@workspacePromptHistoryDeleteProduction": {
@@ -5286,10 +5297,6 @@
       }
     }
   },
-  "workspaceSkillDeleted": "Zručnosť bola odstránená",
-  "@workspaceSkillDeleted": {
-    "description": "Confirmation that a skill was deleted."
-  },
   "workspaceSkillImport": "Importovať zručnosti",
   "@workspaceSkillImport": {
     "description": "Title of the JSON skill import sheet."
@@ -5330,7 +5337,6 @@
   "workspaceToolContentRequired": "Pred uložením pridajte zdrojový kód Python.",
   "workspaceToolWarning": "Nástroje na serveri spúšťajú ľubovoľný kód Python. Pridávajte iba kód z dôveryhodných zdrojov.",
   "workspaceToolSaved": "Nástroj bol uložený",
-  "workspaceToolDeleted": "Nástroj bol odstránený",
   "workspaceToolSaveFailed": "Nástroj sa nepodarilo uložiť.",
   "workspaceToolManageAccess": "Spravovať prístup",
   "workspaceToolClone": "Duplikovať",
@@ -5371,6 +5377,9 @@
   "workspaceValveEnabled": "Zapnuté",
   "workspaceValveDisabled": "Vypnuté",
   "noteConflictCopyBadge": "Konfliktná kópia",
+  "noteShownInCopy": "Text zobrazený tu je v konfliktnej kópii. Samotná poznámka má druhú verziu.",
+  "noteCopyKept": "Táto poznámka bola zmenená na dvoch miestach. Druhá verzia je v konfliktnej kópii.",
+  "noteOpenCopy": "Otvoriť kópiu",
   "noteConflictCopySuffix": " (konfliktná kópia)",
   "notificationChannelDescription": "Upozorniť, keď niekto pošle správu v kanáli alebo súkromnej správe.",
   "notificationChannelMessagesDescription": "Odpovede, správy kanála a dokončené odpovede",
@@ -5444,6 +5453,8 @@
   "notificationDeviceChatGone": "Tento chat už v tomto zariadení nie je.",
   "notificationTemporaryChatGone": "Tento chat bol dočasný a už nie je k dispozícii.",
   "notificationsEnabledDescription": "Dostávať upozornenia, keď je aplikácia na pozadí a v aplikácii.",
+  "notificationOtherChatsTitle": "Ostatné chaty v tomto zariadení",
+  "notificationOtherChatsDescription": "Upozornenia chatov, ktoré nie sú uložené v Open WebUI.",
   "notificationsEnabledTitle": "Zapnúť upozornenia",
   "notificationsPermissionDenied": "Upozornenia sú vypnuté v systémových nastaveniach.",
   "notificationsSubtitle": "Upozornenia na odpovede, správy a dokončené odpovede",
@@ -5787,7 +5798,6 @@
   "hermesRoomRefreshFailed": "Miestnosť sa nepodarilo obnoviť.",
   "hermesRoomGone": "Táto miestnosť už nie je dostupná.",
   "hermesRoomNotRunning": "Hermes túto miestnosť teraz nespúšťa, takže nemôže prijímať správy.",
-  "hermesRoomSendUnclear": "Hermes správu nepotvrdil. Pošlite ju znova; nebude zverejnená dvakrát.",
   "hermesRoomStoppedCount": "{count, plural, =0{Nič nebežalo} =1{Zastavená 1 úloha} few{Zastavené {count} úlohy} many{Zastavené {count} úlohy} other{Zastavených {count} úloh}}",
   "@hermesRoomStoppedCount": {"placeholders": {"count": {"type": "int", "example": "2"}}},
   "hermesRoomRefused": "Hermes odmietol: {reason}",
@@ -5822,6 +5832,8 @@
   "hermesApprovalAlwaysSiteNote": "„Vždy povoliť“ pridá túto stránku medzi povolené stránky profilu. Hermes sa na ňu už v žiadnom chate nespýta.",
   "hermesApprovalAccessReadOnly": "Len na čítanie",
   "hermesApprovalAccessReadWrite": "Čítanie aj zápis",
+  "hermesApprovalRestNotShown": "{count, plural, one{Približne 1 ďalší znak tu nie je zobrazený.} few{Približne {count} ďalšie znaky tu nie sú zobrazené.} other{Približne {count} ďalších znakov tu nie je zobrazených.}}",
+  "hermesApprovalPartHidden": "Časť je skrytá, pretože môže obsahovať heslo alebo kľúč.",
   "hermesClarificationTitle": "Hermes potrebuje spresnenie",
   "hermesSudoTitle": "Hermes potrebuje prístup sudo",
   "hermesSecretTitle": "Hermes potrebuje tajný kľúč",
@@ -5858,10 +5870,14 @@
   "markdownShowMoreLines": "{count, plural, one{Zobraziť 1 ďalší riadok} few{Zobraziť ďalšie {count} riadky} other{Zobraziť ďalších {count} riadkov}}",
   "@markdownShowMoreLines": {"placeholders":{"count":{"type":"int"}}},
   "markdownShowLess": "Zobraziť menej",
+  "assistantCallEndsAfterAnswer": "Ukončiť hovor po odpovedi",
+  "assistantCallEndsAfterAnswerAndroid": "Hovor začatý asistentom Androidu sa skončí, keď dostanete odpoveď. Ak sa vás odpoveď na niečo opýta, hovor pokračuje.",
+  "assistantCallEndsAfterAnswerSiri": "Hovor začatý cez Siri alebo Skratky sa skončí, keď dostanete odpoveď. Ak sa vás odpoveď na niečo opýta, hovor pokračuje.",
   "voiceHoldToTalkDescription": "Pri hovorení držte tlačidlo mikrofónu. Hovory typu Štandardné sa začínajú stlmené. Krátke ťuknutie mikrofón naďalej zapína a vypína.",
   "voiceCallHoldRelease": "Uvoľnením odošlete",
   "voiceHoldRelease": "Uvoľnením dokončíte",
   "voiceHoldBeside": "Uvoľnením zahodíte",
+  "voiceCallChatWaits": "Pozrite sa, prosím, do četu: je tam niečo na schválenie alebo zodpovedanie. Počkám.",
   "voiceCallNoticeNothingHeard": "Neboli počuť žiadne slová, takže sa nič neodoslalo.",
   "voiceCallNoticeHoldTooLong": "Dlhšie držať nemožno.",
   "voiceBargeIn": "Skákať do reči",
@@ -5898,8 +5914,6 @@
   "hermesJobUpdated": "Naplánovaná úloha bola aktualizovaná.",
   "hermesJobDeleteTitle": "Odstrániť úlohu",
   "hermesJobDeleteMessage": "Odstrániť túto naplánovanú úlohu? Túto akciu nemožno vrátiť späť.",
-  "hermesJobDeleteFailed": "Naplánovanú úlohu sa nepodarilo odstrániť.",
-  "hermesJobDeleted": "Naplánovaná úloha bola odstránená.",
   "hermesJobEditorEditTitle": "Upraviť úlohu",
   "hermesJobNameHint": "Denný súhrn",
   "hermesJobPromptLabel": "Pokyn",
@@ -5978,6 +5992,7 @@
   ,"directMcpContentRequestFailed": "Tento obsah MCP sa nepodarilo načítať. Skúste to znova."
   ,"directMcpContentUnsupported": "Táto položka je binárna alebo nepodporovaná. Vyberte textový prompt alebo textový zdroj."
   ,"directMcpContentChanged": "Táto položka sa na serveri zmenila. Obnovte obsah a vyberte ju znova."
+  ,"directMcpContentPromptRenewed": "Tento prompt sa na serveri zmenil. Skontrolujte ho a pokračujte."
   ,"directMcpContentTooLarge": "Tento obsah je príliš veľký na vloženie."
   ,"directMcpContentComposerTooLarge": "Koncept a tento obsah spolu prekračujú limit správy 256 KiB. Skráťte koncept alebo obsah a skúste to znova."
   ,"directMcpContentLoading": "Načítava sa obsah MCP…"
@@ -6158,9 +6173,12 @@
   "personalToolSettingsOwnerChanged": "Prihlásený účet sa zmenil, preto sa nič neuložilo. Znova otvorte nastavenia a pokračujte.",
   "personalToolSettingsInvalid": "Server tieto hodnoty neprijal.",
   "noteReadOnlyNotice": "Táto poznámka je iba na čítanie. Môžete si ju prečítať, ale nie zmeniť.",
+  "folderChangeRefused": "Server neprijal zmenu priečinka „{folder}“, preto tam nie je uložená.",
   "chatChangeRefused": "Server neprijal zmenu chatu „{title}“, preto tam nie je uložená.",
   "chatMoveRefused": "Server nepresunul chat „{title}“. Je opäť tam, kde bol.",
+  "chatDeleteRefused": "Server neodstránil chat „{title}“. Je opäť medzi vašimi chatmi.",
   "chatGoneFromServer": "Chat „{title}“ už na serveri nie je, preto sa tam zmena neuložila.",
+  "folderChangesRefused": "Server neprijal zmeny viacerých priečinkov.",
   "chatChangesRefused": "Server neprijal zmeny viacerých chatov.",
   "noteDeleteRefused": "Conduit nemohol odstrániť „{title}“. Poznámku môžu odstrániť len ľudia, ktorí ju môžu upravovať.",
   "notePages": "Strany",
@@ -6243,14 +6261,17 @@
   "chatBranchMessageMissing": "Táto verzia už nie je dostupná.",
   "chatForkOffline": "Na rozvetvenie tohto chatu sa pripojte k internetu.",
   "chatForkForbidden": "Váš účet nemôže rozvetvovať chaty.",
+  "chatDuplicateForbidden": "Váš účet nemôže duplikovať chaty.",
   "chatForkSourceMissing": "Server už tento chat nemá.",
   "chatForkUnsupported": "Tento server nemôže rozvetvovať chaty.",
   "chatForkFailed": "Chat sa nepodarilo rozvetviť. Skúste to znova.",
   "codeInterpreter": "Interpret kódu",
   "codeInterpreterDescription": "Spúšťajte kód na serveri na analýzu údajov a vytváranie súborov.",
   "codeInterpreterBrowserEngine": "Tento server spúšťa kód vo webovom prehliadači, čo Conduit zatiaľ nevie.",
+  "codeInterpreterTerminalOn": "Najprv vypnite terminál",
+  "offWhileFeatureOn": "Vypnuté, kým je zapnuté: {feature}",
   "codeInterpreterUnavailable": "Pre tento server, účet ani model nie je dostupný.",
-  "folderProjectSettings": "Nastavenia projektu",
+  "folderProjectSettings": "Nastavenia priečinka",
   "folderProjectSettingsDescription": "Predvolené hodnoty pre nové chaty v tomto priečinku. Server na každý chat v ňom použije jeho znalosti a systémový prompt.",
   "folderProjectModels": "Predvolené modely",
   "folderProjectModelsHint": "Nový chat sa začne prvým dostupným z týchto modelov.",
@@ -6265,8 +6286,8 @@
   "folderProjectKindCollection": "Znalostná báza",
   "folderProjectKindFile": "Súbor",
   "folderProjectKindNote": "Poznámka",
-  "folderProjectOwnerChanged": "Prihlásený účet sa zmenil, takže sa nič neuložilo. Znova otvor nastavenia projektu a pokračuj.",
-  "folderProjectReadOnly": "Tento zdieľaný priečinok je len na čítanie, takže jeho nastavenia projektu sa nedajú zmeniť.",
+  "folderProjectOwnerChanged": "Prihlásený účet sa zmenil, takže sa nič neuložilo. Znova otvor nastavenia priečinka a pokračuj.",
+  "folderProjectReadOnly": "Tento zdieľaný priečinok je len na čítanie, takže jeho nastavenia sa nedajú zmeniť.",
   "folderProjectGone": "Tento priečinok už nie je dostupný.",
   "folderProjectModelFallbackNotice": "Predvolený model tohto priečinka nie je dostupný, preto sa použije tvoj predvolený model.",
   "@folderProjectMoveUp": {"placeholders": {"name": {"type": "String"}}},
@@ -6396,6 +6417,7 @@
   "calendarRsvpDeclined": "Nezúčastním sa",
   "calendarRsvpPending": "Zatiaľ bez odpovede",
   "calendarRsvpFailed": "Vašu odpoveď sa nepodarilo odoslať.",
+  "calendarRsvpRefused": "Conduit nemohol odoslať vašu odpoveď na „{name}“. Skúste to znova.",
   "calendarEventEdit": "Upraviť",
   "calendarEventEditSeries": "Upraviť sériu",
   "calendarEventDelete": "Odstrániť",
@@ -6713,7 +6735,7 @@
   "chatMergeErrorOwnerChanged": "Účet alebo chat sa zmenil, preto sa zlúčenie zastavilo.",
   "chatComparisonStopAnswerAction": "Zastaviť túto odpoveď",
   "chatMergeChooseDescription": "Vyberte odpovede na zlúčenie. Vyberte aspoň dve; pôvodné odpovede zostanú nezmenené.",
-  "folderProjectComparisonFallbackNotice": "Uložené modely tohto projektu sa nedajú použiť všetky, preto chat začína s menším počtom. Porovnanie používa presne dva.",
+  "folderProjectComparisonFallbackNotice": "Uložené modely tohto priečinka sa nedajú použiť všetky, preto chat začína s menším počtom. Porovnanie používa presne dva.",
   "advancedFeaturesFooter": "Pridá porovnanie modelov, nastavenia jednotlivých chatov, nastavenia nástrojov, naplánované úlohy, osobné pripojenia, webhooky a správu údajov. Vypnutím ich len skryjete; všetko, čo je už nastavené, ďalej funguje.",
   "profileAdvancedFooter": "Zobrazené, pretože v sekcii Chaty je zapnuté Pokročilé.",
   "advancedRequiredTitle": "Súčasť Pokročilého",
@@ -7048,6 +7070,10 @@
   "libreChatMcpConnect": "Pripojiť v LibreChate",
   "libreChatApprovalRun": "Povoliť spustenie {tool}?",
   "libreChatQuestionProgress": "Otázka {current} z {total}",
+  "promptAnswerSending": "Odosiela sa odpoveď…",
+  "promptAnswerUnsure": "Neprišlo žiadne potvrdenie. Vaša odpoveď mohla, ale nemusela doraziť.",
+  "promptAnswerCountsOnce": "Rovnakú odpoveď môžete odoslať znova. Počíta sa len raz.",
+  "promptAnswerSendAgain": "Odoslať znova",
   "libreChatAnswerFailed": "Odpoveď sa nepodarilo odoslať. Skúste to znova.",
   "libreChatApprovalRespond": "Odpovedať",
   "libreChatApprovalArguments": "Argumenty (JSON)",
@@ -7064,6 +7090,7 @@
   "libreChatChangeServer": "Použiť iný server",
   "libreChatSessionEnded": "Vaša relácia na {server} sa skončila. Prihláste sa znova.",
   "libreChatDuplicateChat": "Duplikovať chat",
+  "chatCopying": "Duplikujem…",
   "libreChatCopyFailed": "Chat sa nepodarilo skopírovať. Skontrolujte pripojenie a skúste to znova.",
   "libreChatMemoryKeyLabel": "Kľúč",
   "libreChatMemoryKeyHint": "napr. preferencie",
@@ -7088,6 +7115,7 @@
   "hermesBranchFromHere": "Rozvetviť odtiaľto",
   "hermesBranchFailed": "Z tohto chatu sa nepodarilo vytvoriť vetvu. Skúste to znova.",
   "hermesUndoLastTurn": "Vrátiť poslednú výmenu správ",
+  "hermesUndoingLastTurn": "Vraciam…",
   "hermesUndoLastTurnDone": "Posledná výmena správ bola vrátená.",
   "hermesUndoLastTurnFailed": "Poslednú výmenu správ sa nepodarilo vrátiť. Skúste to znova.",
   "hermesArchivedLoadError": "Archivované chaty sa nepodarilo načítať.",
@@ -7106,6 +7134,8 @@
   "@hermesChangedFiles": {"placeholders": {"count": {"type": "int"}}},
   "hermesChangedFilesMore": "{count, plural, one{Ešte 1 súbor} few{Ešte {count} súbory} other{Ešte {count} súborov}}",
   "@hermesChangedFilesMore": {"placeholders": {"count": {"type": "int"}}},
+  "hermesWantedToShow": "Hermes chcel ukázať",
+  "hermesShownOnItsComputer": "Je to v počítači, kde beží Hermes, takže sa to tu nedá otvoriť",
   "hermesDiffUnnamedFile": "Zmenený súbor",
   "hermesDiffLineCounts": "Pridané riadky: {added}, odstránené: {removed}",
   "@hermesDiffLineCounts": {"placeholders": {"added": {"type": "int"}, "removed": {"type": "int"}}},
@@ -7344,6 +7374,7 @@
     }
   },
   "hermesMcpActionFailed": "Akcia MCP v Hermes zlyhala.",
+  "hermesMcpNotReloaded": "Uložené. Otvorené chaty Hermes zmenu možno ešte nemajú.",
   "hermesMcpKeepsValues": "Hermes uloží každú hodnotu pre {name}.",
   "@hermesMcpKeepsValues": {
     "placeholders": {
@@ -7648,6 +7679,8 @@
   "pushExplainSettingUp": "Conduit registruje toto zariadenie na serveri.",
   "pushExplainVerifying": "Server posiela na toto zariadenie skúšobné upozornenie.",
   "pushExplainNotificationsOff": "Push je nastavený, ale upozornenia sú pre tento účet vypnuté, takže sa nezobrazujú.",
+  "pushStatusOtherChatsOff": "Zapnuté · Upozornenia sú v tomto zariadení vypnuté",
+  "pushExplainOtherChatsOff": "Push je nastavený, ale upozornenia z Hermes sú v tomto zariadení vypnuté, takže sa nezobrazujú.",
   "pushExplainNeedsAdminSetup": "Push potrebuje na tomto serveri open source funkciu Conduit Push a nainštalovať ju môže iba správca. Pošlite správcovi odkaz na nastavenie.",
   "pushExplainCanInstall": "Push potrebuje na tomto serveri open source funkciu Conduit Push. Ste správca, takže ju môžete nainštalovať hneď.",
   "pushExplainUpdateAvailable": "Push funguje. Táto aplikácia obsahuje novšiu verziu funkcie Conduit Push.",
@@ -7762,6 +7795,11 @@
     }
   },
   "hermesShowScheduledRunsAction": "Zobraziť",
+  "hermesGroupByProject": "Zoskupiť podľa projektu",
+  "hermesGroupByProjectDescription": "Vaše chaty Hermes sa zobrazujú pod projektom, do ktorého patria.",
+  "hermesGroupByProjectNeedsGateway": "Vyžaduje pripojenie Desktop Gateway.",
+  "hermesNoProject": "Bez projektu",
+  "hermesProjectsTooOld": "Aktualizujte Hermes, aby ste mohli chaty zoskupovať podľa projektu.",
   "voiceCallLibreChatUnavailable": "Hlasové hovory nie sú v chatoch LibreChat k dispozícii.",
   "voiceCallModelRequired": "Pred začatím hlasového hovoru vyberte model.",
   "@voiceCallModelRequired": {"description": "Why a voice call can't start: no model is chosen."},
@@ -8069,6 +8107,25 @@
   "artifactNoChanges": "Zmeny sa tu neukladajú a stránka nemôže používať vaše nástroje. Na to ju otvorte v prehliadači.",
   "artifactMissingFiles": "Niektoré súbory tejto stránky sa tu nepodarilo načítať, takže niektoré časti môžu chýbať.",
   "artifactLeft": "Táto stránka chcela prejsť na inú adresu, čo tu nie je možné. Na to ju otvorte v prehliadači.",
+  "sidebarLibraryTab": "Knižnica",
+  "artifacts": "Artefakty",
+  "artifactsSearch": "Hľadať artefakty",
+  "artifactsAll": "Všetky",
+  "artifactsMine": "Moje",
+  "artifactsShared": "Zdieľané so mnou",
+  "artifactsEmpty": "Zatiaľ žiadne artefakty",
+  "artifactsEmptyHint": "Keď vám model v chate vytvorí stránku, napríklad prehľad alebo hru, váš server ju uchová a nájdete ju tu.",
+  "artifactsNoMatch": "Žiadne artefakty nezodpovedajú.",
+  "artifactsShowAll": "Zobraziť všetky artefakty",
+  "artifactsLoadFailed": "Vaše artefakty sa nepodarilo načítať.",
+  "artifactsOffline": "Vaše artefakty sú uložené na vašom serveri, ktorý teraz nie je dostupný.",
+  "artifactsSignedOut": "Ak chcete vidieť svoje artefakty, znova sa prihláste.",
+  "artifactsNotAllowed": "Tento účet nesmie na tomto serveri používať artefakty.",
+  "artifactDeleteTitle": "Odstrániť „{title}“?",
+  "artifactDeleteMessage": "Odstráni sa všetkým, s ktorými je zdieľaný, aj so všetkým, čo je v ňom uložené. Túto akciu nemožno vrátiť späť.",
+  "artifactNotDeleted": "Artefakt nebol odstránený.",
+  "artifactDeleteOffline": "Váš server nie je dostupný, takže artefakt možno nebol odstránený.",
+  "artifactOpen": "Otvoriť",
   "artifactUntitled": "Stránka bez názvu",
   "artifactOffline": "Táto stránka je uložená na vašom serveri, ktorý teraz nie je dostupný.",
   "artifactSignedOut": "Ak chcete túto stránku otvoriť, znova sa prihláste.",
@@ -8126,6 +8183,7 @@
   "nativeChatPageSelectText": "Vybrať text",
   "nativeChatPageFormula": "Vzorec",
   "nativeChatPageDiagram": "Diagram",
+  "pluginDrawingNotShown": "Plugin tu vytvoril kresbu. Conduit ju nedokáže zobraziť.",
   "contextCompacted": "Kontext zhustený",
   "compactingContext": "Zhusťujem kontext…",
   "contextCompactionFailed": "Zhustenie kontextu zlyhalo",
@@ -8219,6 +8277,7 @@
   "chatShareUnavailableHermes": "Chaty Hermes nemajú odkazy na zdieľanie.",
   "chatShareUnavailableReadOnly": "Tento chat patrí niekomu inému, takže ho nemôžete zdieľať.",
   "chatShareUnavailableUnsent": "Tento chat ešte nie je na vašom serveri. Zdieľať ho budete môcť, keď tam bude.",
+  "composerSkillsLeftOut": "Tento model nemôže používať zručnosti z Open WebUI, preto sa odošlú ako obyčajný text: {names}",
   "chatContextNotTaken": "Tento model nemôže používať poznámky, znalosti ani webové stránky. Pred odoslaním ich odstráňte.",
   "visualizationFallbackTitle": "Vizualizácia",
   "visualizationDrawingPreview": "Kreslí sa ukážka…",
@@ -8241,6 +8300,7 @@
   "serverTakesHttpsOnly": "Tento server prijíma správy len na svojej adrese https. Zmeňte jeho adresu v Nastavenia › Účty › Adresy.",
   "tailscaleAlwaysNotInBuild": "Tento server je nastavený tak, aby vždy používal Tailscale, ktorý však nie je súčasťou tejto zostavy.",
   "tailscaleAlwaysNoRoute": "Tento server je nastavený tak, aby vždy používal Tailscale, ale Tailscale nemá trasu k jeho adrese.",
+  "tailscaleNotAllowed": "Conduit nemá povolené pripojiť sa k tomuto serveru cez váš tailnet. Skontrolujte prístupové pravidlá tailnetu.",
   "savedServersUnread": "Conduit sa nemôže pripojiť, pretože sa nepodarilo načítať zoznam uložených serverov: reštartujte Conduit alebo pri tomto serveri nastavte Smerovanie Tailscale na Len priamo.",
   "webPageServersUnread": "Túto stránku nemožno zobraziť, pretože sa nepodarilo načítať zoznam uložených serverov. Reštartujte Conduit.",
   "tailscaleAlwaysNotSavedNotConnected": "Nezmenené: voľba Vždy potrebuje Tailscale a Tailscale nie je pripojený.",
@@ -8249,6 +8309,7 @@
   "tailscaleAlwaysNote": "Conduit sa k tomuto serveru pripája iba cez Tailscale. Kým Tailscale nie je pripojený, nepripojí sa vôbec. Niektoré živé videá na jeho webových stránkach nefungujú.",
   "toolSignInNotSetUp": "Prihlásenie k tomuto nástroju nie je na serveri správne nastavené. Obráťte sa na správcu.",
   "toolSignInMessageSentWithout": "{tool} vyžaduje prihlásenie, preto bola vaša správa odoslaná bez tohto nástroja.",
+  "toolMessageSentWithout": "Vaša správa bola odoslaná bez nástroja {tool}.",
   "toolSignInsTitle": "Prihlásenia k nástrojom",
   "toolSignInsDescription": "Nástroje na tomto serveri, ku ktorým ste sa sami prihlásili",
   "toolSignInsNone": "Nie ste prihlásení k žiadnemu nástroju.",
@@ -8296,5 +8357,13 @@
   "answerErrorLibreChatHttpsOnly": "Tento server prijíma správy, zmeny a súbory len na svojej adrese https. Prihláste sa tam znova v Nastavenia › Účty › Pridať účet.",
   "serverTakesFilesHttpsOnly": "Tento server prijíma súbory len na svojej adrese https. Zmeňte jeho adresu v Nastavenia › Účty › Adresy.",
   "shortcutFocusMessageBox": "Prejsť do poľa správy",
-  "shortcutDictate": "Spustiť alebo zastaviť diktovanie"
+  "shortcutDictate": "Spustiť alebo zastaviť diktovanie",
+  "libreChatToolSignIn": "Prihláste sa do {server} v LibreChate na webe",
+  "@libreChatToolSignIn": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  }
 }

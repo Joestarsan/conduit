@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:riverpod/riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../database/daos/sent_words.dart';
+import '../../../services/share_staging_cleanup.dart';
+import '../../../services/stored_file_names.dart';
 import '../../../utils/debug_logger.dart';
 import 'composer_draft_context.dart';
 import 'composer_draft_store.dart';
@@ -39,17 +43,22 @@ final class SentMessages {
   /// need not wait for it: whoever empties the message box does
   /// ([SentMessage.stored]). [plain] where the host's drafts are plain texts.
   /// Without [withItems] the message takes nothing that is attached there.
-  /// [boxHasIt] says that the message box holds on to it until it is taken; with
-  /// [takes] the stored draft is emptied, in the same write. [model] is the one it
+  /// [boxTakesBack] says that the message box shows it again where it fails and
+  /// can't be sent again from its chat; with
+  /// [takes] the stored draft is emptied, in the same write, also where that says
+  /// [typedFrom], which became [text] in the box. [model] is the one it
   /// goes to, whatever the draft is for; undecided where that isn't known.
+  /// [picked] is what was picked in a plain [text] ([StoredPicks]).
   SentMessage? keep(
     ComposerDraftContext from,
     String text, {
     required StoredComposerModel model,
     bool plain = false,
     bool withItems = true,
-    bool boxHasIt = false,
+    bool boxTakesBack = false,
     bool takes = false,
+    String? typedFrom,
+    String? picked,
   }) {
     final store = from.store;
     if (store == null || from.temporary) return null;
@@ -61,8 +70,10 @@ final class SentMessages {
       words: SentWords(text, plain: plain),
       model: model,
       withItems: withItems,
-      boxHasIt: boxHasIt,
+      boxTakesBack: boxTakesBack,
       takes: takes,
+      typedFrom: typedFrom,
+      picked: picked,
     );
     _kept.add(message);
     return message;
@@ -140,6 +151,33 @@ final class _Row {
   }
 }
 
+/// One press of Send in a message box. It has a record of its words, which nobody
+/// else's send takes: the press goes along with its own send ([during]), and that
+/// takes the record once ([take]).
+final class PressedMessage {
+  PressedMessage(this.record);
+
+  static const _key = #pressedMessage;
+
+  /// Null where its chat keeps no drafts.
+  final SentMessage? record;
+
+  /// Whether its send has the record, and says what becomes of it.
+  bool get taken => _taken;
+  bool _taken = false;
+
+  Future<T> during<T>(Future<T> Function() send) =>
+      runZoned(send, zoneValues: {_key: this});
+
+  /// The record of the press that the send running now was made with.
+  static SentMessage? take() {
+    final pressed = Zone.current[_key];
+    if (pressed is! PressedMessage || pressed._taken) return null;
+    pressed._taken = true;
+    return pressed.record?.._pressed = true;
+  }
+}
+
 final class SentMessage {
   SentMessage._(
     this._messages,
@@ -149,8 +187,10 @@ final class SentMessage {
     required SentWords words,
     required StoredComposerModel model,
     required bool withItems,
-    required this.boxHasIt,
+    required this.boxTakesBack,
     required bool takes,
+    required String? typedFrom,
+    required String? picked,
   }) : _rows = [_Row(store, words)],
        waited = false {
     final row = _rows.single;
@@ -162,6 +202,8 @@ final class SentMessage {
         words,
         withItems: withItems,
         takes: takes,
+        typedFrom: typedFrom,
+        picked: picked,
         model: model,
       ),
     );
@@ -169,7 +211,7 @@ final class SentMessage {
   }
 
   SentMessage._waited(this._messages, this._rows)
-    : boxHasIt = false,
+    : boxTakesBack = false,
       waited = true,
       _inQueue = true {
     stored = Future.wait([for (final row in _rows) ?row._before]);
@@ -179,7 +221,16 @@ final class SentMessage {
 
   /// One, or those that waited and go out together.
   final List<_Row> _rows;
-  final bool boxHasIt;
+  final bool boxTakesBack;
+
+  /// Its message box has the words, and puts them back ([backToDraft]).
+  bool get fromPress => _pressed;
+  bool _pressed = false;
+
+  /// True once it is safe, false once its words go back to the draft. Not done
+  /// while neither is known: it is on its way, or stands in its chat, failed.
+  Future<bool> get whenSafe => _safe.future;
+  final _safe = Completer<bool>();
   Future<void> Function()? _readAgain;
   bool _over = false;
 
@@ -201,14 +252,49 @@ final class SentMessage {
 
   String? get messageId => _edits ?? _rows.first.words.messageId;
 
+  /// Whether its queue is gone while it was on its way: nobody else has it then.
+  bool _queueClosed = false;
+
   /// Its queue lets go of it: from now on it is as any other that is sent.
-  void outOfQueue() => _inQueue = false;
+  void outOfQueue() => _inQueue = _queueClosed = false;
+
+  /// Its queue is gone with its chat. Unless it is safe yet, it is in the draft
+  /// again when that is read next.
+  void queueClosed() {
+    if (!_inQueue) return;
+    _inQueue = false;
+    _queueClosed = true;
+    if (_over) _letBack();
+  }
 
   /// Whether it is an edit that went out.
   bool get isEdit => _edits != null;
 
   /// The disk knows where it goes ([goesOut], [goesInto]).
   Future<void> told = Future<void>.value();
+
+  /// It has what [write] writes beside its words, which no draft had. It doesn't go
+  /// out before that is on the disk, or can't be.
+  void holds(
+    Future<List<String>> Function(void Function(String kept) begins) write,
+  ) {
+    _items = _Row._logged(
+      () => storeKeptFiles((begins) async {
+        final held = await write(begins);
+        if (held.isEmpty) return;
+        _files.addAll(held.expand(StoredComposerItem.fileNames));
+        await Future.wait([
+          for (final row in _rows)
+            row.then((store) => store.sendingWith(row.id, held)),
+        ]);
+      }),
+    );
+  }
+
+  /// The files written for it alone.
+  final _files = <String>{};
+
+  Future<void> _items = Future<void>.value();
 
   /// It goes to Hermes as the edited message [messageId], which keeps that id, and
   /// nobody gives it up any more. An earlier edit of that message, which failed, is
@@ -218,7 +304,8 @@ final class SentMessage {
     final earlier = _messages.of(messageId);
     if (!identical(earlier, this)) earlier?.safe().ignore();
     _edits = messageId;
-    told = _tell((words) => words.at(place));
+    _acceptedIn.clear();
+    told = Future.wait([_tell((words) => words.at(place)), _items]);
   }
 
   /// An edit goes into a session made for it.
@@ -246,7 +333,10 @@ final class SentMessage {
   }
 
   Future<void> _tell(SentWords Function(SentWords words) more) async {
-    if (_over) return;
+    if (!_over) await _write(more);
+  }
+
+  Future<void> _write(SentWords Function(SentWords words) more) async {
     await Future.wait([
       for (final row in _rows)
         () {
@@ -263,20 +353,53 @@ final class SentMessage {
     await Future.wait([
       for (final row in _rows) row.then((store) => store.safe(row.id)),
     ]);
+    await _items;
+    if (_files.isEmpty) return;
+    // Those that something stored still names stay.
+    await sweepStagedFiles(
+      named: _files,
+      runBegan: DateTime.fromMillisecondsSinceEpoch(0),
+      storedNames: () => _messages.container.read(storedFileNamesProvider)(),
+    );
   }
 
   /// It is stored in its chat, its server has it, or its words are in a message
-  /// box.
+  /// box. Done once nothing of it is kept any more.
   Future<void> safe() {
-    if (!_end()) return Future<void>.value();
-    return _drop();
+    if (!_end(safe: true)) return _dropped;
+    return _dropped = _drop();
+  }
+
+  Future<void> _dropped = Future<void>.value();
+
+  /// Its server has it, by [run]. An edit in Hermes is kept until its [answered] all
+  /// the same: a turn that fails there can end without the question in its history.
+  void accepted(Object run) {
+    _acceptedIn.add(run);
+    isEdit ? isOpen = true : safe().ignore();
+  }
+
+  final _acceptedIn = <Object>{};
+
+  /// The [run] ended without an error. Its server answered it, if it was [accepted] in
+  /// that one: one that is sent again can be stopped before.
+  void answered(Object run) {
+    if (_acceptedIn.contains(run)) safe().ignore();
   }
 
   /// It was refused, and who sent it has its words, also where it is [notSent].
   void refused() {
     if (_messages._closing) return;
+    if (_queueClosed) return notSent();
     _end();
     if (!_inQueue) _drop().ignore();
+  }
+
+  /// The draft it was written in takes its words again, and drops what is kept of it
+  /// under these ids as it stores them. It is kept until then: the app may end.
+  Set<String> backToDraft() {
+    _end();
+    return {for (final row in _rows) row.id};
   }
 
   /// It failed, and is seen so in the chat that [container] shows. Its words are
@@ -298,10 +421,26 @@ final class SentMessage {
   /// is read next.
   void notSent() {
     if (!_end() || _inQueue) return;
+    _letBack();
+  }
+
+  void _letBack() {
     for (final row in _rows) {
-      row.store!.notSent(row.id);
+      // What is still to be written is, first.
+      row.then((store) async => store.notSent(row.id)).ignore();
     }
   }
+
+  /// Its server's own history shows that it never got it: its words are in the draft
+  /// at once, as any that were not sent.
+  Future<void> neverTaken() async {
+    await _write((words) => words.at(null));
+    notSent();
+    if (!_messages._closing) await _readAgain?.call();
+  }
+
+  /// Nobody knows yet whether Hermes has it, or keeps it: its history will say.
+  bool isOpen = false;
 
   /// [notSent], and in the draft again at once.
   Future<void> putBack() async {
@@ -310,10 +449,11 @@ final class SentMessage {
     if (!_messages._closing) await _readAgain?.call();
   }
 
-  bool _end() {
+  bool _end({bool safe = false}) {
     _standsIn = null;
     _messages._kept.remove(this);
     if (_over) return false;
+    _safe.complete(safe);
     return _over = true;
   }
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:checks/checks.dart';
+import 'package:clock/clock.dart';
 import 'package:conduit_core/auth/api_auth_interceptor.dart'
     show ApiAuthSnapshot;
 import 'package:conduit_core/auth/auth_state_manager.dart';
@@ -38,8 +39,10 @@ import 'package:test/fake.dart';
 import 'package:test/test.dart';
 
 import 'lost_direct_model_test.dart' show localId;
+import '../../../support/on_fake_time.dart';
 
 part 'folder_chat_defaults_fakes.dart';
+part 'folder_first_message_cases.dart';
 
 void main() {
   late AppDatabase db;
@@ -73,6 +76,7 @@ void main() {
     String pendingFolder = 'f-1',
     bool lean = false,
     Future<Model?>? defaultModel,
+    AppSettings settings = const AppSettings(),
   }) async {
     await db.foldersDao.replaceServerFolders([
       _folder('f-1', modelIds: saved, lean: lean),
@@ -100,7 +104,7 @@ void main() {
         activeConversationProvider.overrideWith(() => _Active(active)),
         modelsProvider.overrideWith(() => _GatedModels(modelsGate)),
         optimizedStorageServiceProvider.overrideWithValue(storage),
-        appSettingsProvider.overrideWithValue(const AppSettings()),
+        appSettingsProvider.overrideWithValue(settings),
         isAuthLoadingProvider2.overrideWithValue(false),
         settledActiveAccountIdProvider.overrideWith(_Account.new),
         authStatusProvider.overrideWithValue(AuthStatus.authenticated),
@@ -257,7 +261,8 @@ void main() {
       modelsGate.completeError(StateError('models unavailable'));
       await started;
 
-      check(c.read(selectedModelProvider)).identicalTo(_previous);
+      // Nor is the chat before's taken for it.
+      check(c.read(selectedModelProvider)).isNull();
       check(c.read(folderDraftModelNoticeProvider)).isNull();
     });
 
@@ -669,7 +674,7 @@ void main() {
   // resolution. The user default is the real [defaultModelProvider], so its
   // late application is what is being fenced, not a stand-in for it.
   group('nothing is applied to a draft that has moved on', () {
-    final scenarios = <(String, void Function(ProviderContainer), Model)>[
+    final scenarios = <(String, void Function(ProviderContainer), Model?)>[
       (
         'a model the person picked',
         (c) {
@@ -690,17 +695,17 @@ void main() {
                 updatedAt: DateTime.utc(2026, 7, 13),
               ),
             ),
-        _previous,
+        null,
       ),
       (
         "another folder's draft",
         (c) => c.read(pendingFolderIdProvider.notifier).set('f-2'),
-        _previous,
+        null,
       ),
       (
         'a different account signing in',
         (c) => c.read(_epochProvider.notifier).rotate(),
-        _previous,
+        null,
       ),
     ];
 
@@ -739,6 +744,28 @@ void main() {
       }
     }
 
+    fakeTimeTest('a host waits so long for a new list, then the one at hand '
+        'says', () async {
+      for (final (saved, found) in [
+        (['m-new', 'm-b'], ['m-b']),
+        (['m-new'], <String>[]),
+      ]) {
+        modelsGate = Completer()..complete(_offered);
+        final c = await draftIn(saved: saved);
+        await c.read(modelsProvider.future);
+        (c.read(modelsProvider.notifier) as _GatedModels).gate = Completer();
+        c.invalidate(modelsProvider);
+        final draft = await resolveFolderDefaultModels(
+          c,
+          'f-1',
+          patience: kFolderModelWait,
+        );
+        check([for (final model in draft.usable) model.id]).deepEquals(found);
+        // Nobody knows yet that it is gone.
+        check(draft.missing).isFalse();
+      }
+    });
+
     test('a host\'s lookup of the defaults answers none once another '
         'account signs in', () async {
       final c = await draftIn(saved: ['m-a']);
@@ -774,6 +801,14 @@ void main() {
       check(c.read(folderDraftModelNoticeProvider)).isNull();
     });
   });
+
+  _firstMessageTests(
+    () => api,
+    ({required saved, required lean, required settings}) {
+      modelsGate = Completer()..complete(_offered);
+      return draftIn(saved: saved, lean: lean, settings: settings);
+    },
+  );
 
   group('the folder chosen for new chats', () {
     /// A new chat begun nowhere in particular, with `f-1` chosen.
@@ -824,6 +859,7 @@ void main() {
       ]) {
         modelsGate = Completer()..complete(_offered);
         final c = await newChat(saved: saved);
+        await c.read(modelsProvider.future);
         startUsual(c);
         check(c.read(pendingFolderIdProvider)).equals('f-1');
         final taking = takeNewChatFolderModel(c);
@@ -832,6 +868,25 @@ void main() {
         check(because: '$saved, $since', c.read(selectedModelProvider))
             .identicalTo(takes);
       }
+    });
+
+    test('gives it to a New Chat that picked its model from the list at hand, '
+        'until the next list has one before it', () async {
+      const added = Model(id: 'm-new', name: 'New');
+      modelsGate = Completer()..complete(_offered);
+      final c = await newChat(saved: ['m-new', 'm-b']);
+      await c.read(modelsProvider.future);
+      final next = (c.read(modelsProvider.notifier) as _GatedModels).gate =
+          Completer();
+      c.invalidate(modelsProvider);
+      startUsual(c);
+      final taking = takeNewChatFolderModel(c);
+      await settle();
+      check(c.read(selectedModelProvider)).identicalTo(_modelB);
+      check(c.read(folderModelLookupProvider)).isNull();
+      next.complete([..._offered, added]);
+      await taking;
+      check(c.read(selectedModelProvider)).identicalTo(added);
     });
 
     /// Starts New Chat in [c], whose folder is then asked for its model: one that
@@ -939,7 +994,8 @@ void main() {
 
         if (defaultFirst) {
           await byDefault();
-          check(c.read(selectedModelProvider)).identicalTo(_fallback);
+          // Not shown: words written under it would keep the folder's away.
+          check(c.read(selectedModelProvider)).isNull();
         }
         final turn = Future.value(chatTurnModel(c, null));
         await settle();
@@ -1214,6 +1270,35 @@ void main() {
       check(c.read(modelsProvider).isLoading).isTrue();
       startNewChat(c);
       check(await Future.value(chatTurnModel(c, null))).identicalTo(_modelB);
+    });
+
+    test('that only the folder itself says is taken from the list at hand, '
+        'though one before it is not there, until the next list has that',
+        () async {
+      modelsGate = Completer()..complete(_offered);
+      for (final sends in [true, false]) {
+        final c = await draftIn(lean: true);
+        api.answers['f-1'] = _detail('f-1', modelIds: ['m-new', 'm-b']);
+        await c.read(foldersProvider.future);
+        await c.read(modelsProvider.future);
+        final next = (c.read(modelsProvider.notifier) as _GatedModels).gate =
+            Completer();
+        c.invalidate(modelsProvider);
+        final started = restoreFolderDraftModel(c, 'f-1');
+        if (sends) {
+          final owner = captureChatSendOwner(c);
+          check(await takeModelForSend(c, owner, stillSends: () => true))
+              .equals(ModelForSend.taken);
+          check(owner.model.now(c)).identicalTo(_modelB);
+        } else {
+          await settle();
+          check(c.read(selectedModelProvider)).identicalTo(_modelB);
+        }
+        const added = Model(id: 'm-new', name: 'New');
+        next.complete([..._offered, added]);
+        await started;
+        if (!sends) check(c.read(selectedModelProvider)).identicalTo(added);
+      }
     });
 
     for (final shown in [true, false]) {

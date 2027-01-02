@@ -40,21 +40,32 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Entity, Role, SharedString, Subscription, Window, div, px,
 };
 
+pub mod folded;
+
 use crate::l10n::{ActiveL10n as _, L10n};
 use crate::stores::Stores;
+use crate::stores::hermes_admin::follow::tell;
 use crate::stores::ui_requests::{
     Answer, Card, InputKind, LibreChatDecision, LibreChatQuestion, LibreChatTool, PauseProblem,
-    Place, UiRequestsEvent, UiRequestsStore, allow, card, deny, edited_arguments_valid,
+    Place, UiRequestsEvent, UiRequestsStore, allow, card, deny, edited_arguments_valid, named_chat,
+    unconfirmed,
 };
 use crate::views::chat::blocks::{is_tool_id, tool_display_name};
 use crate::views::forms;
 use crate::views::hermes_cards::{self, ClarifyDraft, FormQuestion};
 use crate::views::words::{held_back_words, hermes_answer_failed};
 
+mod around;
+mod from_chat;
+
 pub struct ApprovalsView {
+    /// What was chosen last on a set-up's card, by its request.
+    setup: Option<(String, String)>,
     stores: Stores,
     /// Quick Ask's, with its chat's questions; else the main window's.
     pub quick_ask: bool,
+    /// The setup window's: no window shows a chat while it is there.
+    pub without_chats: bool,
     /// The most height its card may take ([`ApprovalCard::room`]).
     pub room: Option<gpui_kit::Pixels>,
     /// The request the input below belongs to.
@@ -81,8 +92,8 @@ pub struct ApprovalsView {
     clarify: HashMap<String, ClarifyDraft>,
     clarify_inputs: HashMap<String, Entity<InputState>>,
     _clarify_subscriptions: Vec<Subscription>,
-    /// The last request drawn, shown while its card leaves.
-    last: Option<UiRequest>,
+    /// The last request drawn, shown while its card leaves, with what stood around it.
+    last: Option<(UiRequest, around::Around)>,
     /// What was typed into a card that left the screen while it still
     /// waits (another chat's question showed, or none does), by request:
     /// given back when it shows again. A secret is not kept: it lives in
@@ -118,7 +129,7 @@ impl ApprovalsView {
                 this.allow(cx);
             }
         };
-        let toasts = stores.toasts.clone();
+        let of = stores.clone();
         let subscriptions = vec![
             cx.observe(&stores.ui_requests, |_, _, cx| cx.notify()),
             // A request that is one chat's alone shows with that chat.
@@ -139,18 +150,20 @@ impl ApprovalsView {
             ),
             // Sent too late: Hermes had its answer from elsewhere, or gave up.
             cx.subscribe(&stores.ui_requests, move |this, _, e, cx| {
-                if !this.quick_ask && matches!(e, UiRequestsEvent::HermesSettledElsewhere) {
+                if let (false, UiRequestsEvent::HermesSettledElsewhere(opened)) =
+                    (this.quick_ask, e)
+                {
                     let text = cx.l10n().hermes_clarify_already_settled();
-                    toasts.update(cx, |t, cx| {
-                        t.show(conduit_protocol::NoticeLevel::Info, text, cx)
-                    });
+                    tell(&of, opened, conduit_protocol::NoticeLevel::Info, text, cx);
                 }
             }),
         ];
         Self {
             stores,
             quick_ask: false,
+            without_chats: false,
             room: None,
+            setup: None,
             for_request: None,
             input,
             secret,
@@ -399,6 +412,12 @@ impl ApprovalsView {
         self.at(cx, |store, place| store.top_at(place).cloned())
     }
 
+    /// The chat of the question its card shows, under its id of today.
+    pub fn card_chat(&self, cx: &App) -> Option<String> {
+        let top = self.top(cx)?;
+        Some(self.stores.router.read(cx).resolve(named_chat(&top)?))
+    }
+
     /// `request_id` while it is still waiting, and shown with the chat open.
     fn waiting(&self, request_id: &str, cx: &App) -> Option<UiRequest> {
         self.at(cx, |store, place| {
@@ -440,7 +459,7 @@ impl ApprovalsView {
     }
 
     /// A form question's own-words field (for a test to type in).
-    #[cfg(all(target_os = "macos", feature = "harness"))]
+    #[cfg(any(test, all(target_os = "macos", feature = "harness")))]
     pub(crate) fn clarify_input(&self, question: &str) -> Option<Entity<InputState>> {
         self.clarify_inputs.get(question).cloned()
     }
@@ -512,12 +531,16 @@ impl ApprovalsView {
         value: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.waiting(request_id, cx).is_none() {
+        let Some(request) = self.waiting(request_id, cx) else {
             return;
+        };
+        if let (Card::HermesSetup { .. }, Some(value)) = (card(&request), &value) {
+            self.setup = Some((request_id.to_string(), value.clone()));
         }
-        self.stores
-            .ui_requests
-            .update(cx, |u, cx| u.answer_hermes(request_id, answers, value, cx));
+        let opened = self.stores.hermes_admin.read(cx).opened();
+        (self.stores.ui_requests).update(cx, |u, cx| {
+            u.answer_hermes(request_id, answers, value, opened, cx)
+        });
         cx.notify();
     }
 
@@ -633,6 +656,10 @@ impl ApprovalsView {
         let Some(request) = self.waiting(request_id, cx) else {
             return false;
         };
+        if unconfirmed(&request).is_some() {
+            self.send_again(request_id, cx);
+            return true;
+        }
         match card(&request) {
             Card::LibreChatTool(t) => return self.allow_librechat_tool(&request, &t, cx),
             Card::LibreChatQuestion(q) => return self.answer_librechat_question(&request, &q, cx),
@@ -663,6 +690,10 @@ impl ApprovalsView {
         let Some(request) = self.waiting(request_id, cx) else {
             return false;
         };
+        // No other answer goes after one that may have arrived.
+        if unconfirmed(&request).is_some() {
+            return true;
+        }
         match card(&request) {
             Card::HermesSecret { .. } => {
                 self.answer_hermes(request_id, vec![], Some(String::new()), cx);
@@ -880,7 +911,7 @@ impl ApprovalsView {
     ) -> (ApprovalCard, Vec<ApprovalAction>) {
         let id = top.request_id.clone();
         let this = cx.entity().downgrade();
-        let answering = self.stores.ui_requests.read(cx).answering.contains(&id);
+        let answering = self.is_answering(&id, cx);
         let allow_cb = {
             let (this, id) = (this.clone(), id.clone());
             Rc::new(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -1079,6 +1110,8 @@ impl ApprovalsView {
             }
             Card::Hermes {
                 summary,
+                hidden,
+                part_hidden,
                 choices,
                 cost,
                 target,
@@ -1112,6 +1145,18 @@ impl ApprovalsView {
                 )
                 .tile(IconName::Bot);
                 let card = note.into_iter().fold(card, ApprovalCard::note);
+                let left_out: Vec<String> = [
+                    part_hidden.then(|| l10n.hermes_approval_part_hidden()),
+                    (hidden > 0).then(|| l10n.hermes_approval_rest_not_shown(hidden)),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                let card = if left_out.is_empty() {
+                    card
+                } else {
+                    card.left_out(left_out.join("\n"))
+                };
                 // A paid tool: what it costs, and what the chat has spent.
                 let card = match cost {
                     Some(cost) => card.body(hermes_cards::cost_chips(&cost, l10n, cx)),
@@ -1608,6 +1653,7 @@ fn dock_motion(shown: motion::Appear, reduce: bool) -> Dock {
 
 impl Render for ApprovalsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_names(cx);
         let top = self.top(cx);
         // A password or secret is kept in the field only while its card waits
         // for it: once sent (or the card has gone) the field is emptied.
@@ -1646,10 +1692,11 @@ impl Render for ApprovalsView {
             self.refocus(window, cx);
             // Leaving: the last card, as it was, taking nothing.
             if shown.visible
-                && let Some(last) = self.last.clone()
+                && let Some((last, around)) = self.last.clone()
             {
                 let l10n = cx.l10n().clone();
-                let card = self.card_for(&last, &l10n, window, cx);
+                let card = self.drawn_as(&last, &around, &l10n, window, cx);
+                let card = self.with_around(card, around);
                 // A shield over it: its buttons would answer the next card.
                 let card = div()
                     .relative()
@@ -1662,47 +1709,13 @@ impl Render for ApprovalsView {
             self.last = None;
             return div().into_any_element();
         };
-        self.last = Some(top.clone());
         self.sync(&top, window, cx);
         let l10n = cx.l10n().clone();
-        let (count, answering, error, hermes_failed) = self.at(cx, |u, place| {
-            (
-                u.count_at(place),
-                u.answering.contains(&top.request_id),
-                u.error
-                    .clone()
-                    .filter(|_| u.error_for.as_deref() == Some(top.request_id.as_str())),
-                u.hermes_failed.get(&top.request_id).cloned(),
-            )
-        });
-        let card_kind = card(&top);
-        let mut card = self.card_for(&top, &l10n, window, cx);
-        if let Some(why) = held_back_words(&top.detail, &l10n) {
-            card = card.alert(why);
-        }
-        // A paused LibreChat reply's card shows its place among the calls
-        // or questions the reply paused on instead.
-        let stepped = matches!(
-            &card_kind,
-            Card::LibreChatTool(LibreChatTool {
-                progress: Some(_),
-                ..
-            }) | Card::LibreChatQuestion(LibreChatQuestion {
-                progress: Some(_),
-                ..
-            })
-        );
-        if count > 1 && !stepped {
-            card = card.queue(1, count);
-        }
+        let around = self.around(&top, &l10n, cx);
+        let card = self.drawn_as(&top, &around, &l10n, window, cx);
+        self.last = Some((top, around.clone()));
+        let card = self.with_around(card, around);
         self.refocus(window, cx);
-        if answering {
-            card = card.note(l10n.desktop_answering());
-        } else if let Some(error) = hermes_failed {
-            card = card.note(hermes_answer_failed(&card_kind, error.as_ref(), &l10n));
-        } else if error.is_some() {
-            card = card.note(l10n.desktop_approval_failed());
-        }
         let card = div()
             .id("approvals")
             // A request waiting for an answer comes first in the Tab cycle
@@ -1724,57 +1737,10 @@ impl Render for ApprovalsView {
 }
 
 #[cfg(test)]
-mod dock_tests {
-    use super::*;
-
-    #[test]
-    fn an_answered_card_fades_where_it_stands_then_its_room_closes() {
-        let going = |p: f32| dock_motion(motion::appear_at(p, false, false), false);
-        for i in 0..=20 {
-            let d = going(i as f32 / 20.);
-            assert_eq!((d.travel, d.anchor), (0., Anchor::Bottom), "{d:?}");
-            // Visible at all: (almost) whole.
-            if d.opacity > 0.15 {
-                assert!(d.height > 0.95, "cut while visible: {d:?}");
-            }
-        }
-        assert_eq!(going(1.).opacity, 1.);
-        assert_eq!(going(0.45).opacity, 0.);
-        assert_eq!(going(0.).height, 0.);
-        // Coming in it still rises from the composer.
-        let coming = dock_motion(motion::appear_at(0.5, true, false), false);
-        assert_eq!(coming.anchor, Anchor::Top);
-        assert!(coming.travel > 0.);
-        // Reduce Motion: a fade, the room kept until it has gone.
-        let reduced = dock_motion(motion::appear_at(0.5, false, true), true);
-        assert_eq!((reduced.height, reduced.travel), (1., 0.));
-    }
-}
+mod dock_tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tool_approvals_ask_a_question_in_words() {
-        let l10n = L10n::new("en");
-        assert_eq!(
-            tool_question("get_current_timestamp", &l10n),
-            "Allow Get Current Timestamp?"
-        );
-        assert_eq!(tool_question("search", &l10n), "Allow Search?");
-        // The server's own words stay as written.
-        assert_eq!(
-            tool_question("Run the clock tool", &l10n),
-            "Run the clock tool"
-        );
-        // No name (core says "Tool"): the generic title.
-        assert_eq!(tool_question("Tool", &l10n), "Tool Approval");
-        assert_eq!(tool_question(" ", &l10n), "Tool Approval");
-        let de = L10n::new("de");
-        assert!(tool_question("tide_table", &de).contains("Tide Table"));
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod answer_tests {
@@ -1786,7 +1752,7 @@ mod answer_tests {
     use super::*;
     use crate::stores::rpc::fake::FakeDaemon;
 
-    fn request(id: &str, kind: UiRequestKind, detail: serde_json::Value) -> UiRequest {
+    pub(super) fn request(id: &str, kind: UiRequestKind, detail: serde_json::Value) -> UiRequest {
         UiRequest {
             request_id: id.into(),
             kind,
@@ -1804,13 +1770,13 @@ mod answer_tests {
         }
     }
 
-    struct Bench {
-        daemon: FakeDaemon,
-        stores: Stores,
-        view: Entity<ApprovalsView>,
+    pub(super) struct Bench {
+        pub daemon: FakeDaemon,
+        pub stores: Stores,
+        pub view: Entity<ApprovalsView>,
     }
 
-    fn bench(cx: &mut TestAppContext) -> (Bench, &mut VisualTestContext) {
+    pub(super) fn bench(cx: &mut TestAppContext) -> (Bench, &mut VisualTestContext) {
         let daemon = FakeDaemon::new();
         daemon.returns::<methods::UiRespond>(AcceptedResult { accepted: true });
         let scratch = crate::temp_dir_kept_for_test();

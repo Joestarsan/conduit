@@ -34,7 +34,10 @@ import 'package:conduit_core/models/server_memory.dart';
 
 import '../network/image_header_utils.dart';
 
+import 'package:conduit_core/persistence/account_scoped_preferences.dart';
 import 'package:conduit_core/providers/kept_only_here.dart';
+import 'package:conduit_core/navigation/route_redirect.dart'
+    show isSettingsPageClosedInDemo;
 import 'package:conduit_core/providers/app_providers.dart';
 import 'package:conduit_core/features/librechat/providers/librechat_providers.dart'
     show libreChatRegistryProvider, libreChatSessionProvider;
@@ -43,6 +46,8 @@ import 'package:conduit_core/providers/primary_account_providers.dart'
 import 'package:conduit_core/utils/user_display_name.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_providers.dart';
 import 'package:conduit_core/features/hermes/models/hermes_model.dart';
+import '../../features/hermes/widgets/hermes_connection_switcher.dart'
+    show hermesConnectionPressedProvider;
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart'
     show currentUserProvider2;
 import 'package:conduit_core/features/calendar/providers/calendar_providers.dart'
@@ -73,6 +78,7 @@ import 'package:conduit_core/features/direct_connections/providers/direct_connec
         directConnectionProfilesProvider;
 
 import '../utils/native_librechat_server_pages.dart';
+import '../utils/current_localizations.dart';
 import '../utils/native_sheet_utils.dart';
 import 'native_sheet_avatar_bytes_hydrator.dart';
 import 'native_profile_root.dart';
@@ -176,6 +182,7 @@ class NativeSheetHydrationService {
     _ref.onDispose(_voiceSamples.close);
     _ref.onDispose(_forgetFailedReads);
     _ref.onDispose(sheetEvents.cancel);
+    _ref.onDispose(() => _hermes?.close());
     _ref.onDispose(() => _socketHealthUpdates?.cancel());
     _ref.onDispose(_stopFollowingAutoSend);
     _ref.onDispose(() => stopFollowing(nativeAccountsDetailId));
@@ -216,6 +223,7 @@ class NativeSheetHydrationService {
   List<ProviderSubscription<Object?>> _accountsShown = const [];
   MemoryOwner? _memoryOwner;
   NativeProfileRoot? _profileRoot;
+  ProviderSubscription<Object>? _hermes;
 
   /// The page open in the native sheet. An iPad shows it beside the first one.
   String? _openPage;
@@ -245,8 +253,9 @@ class NativeSheetHydrationService {
   void rememberProfileRoot(
     NativeProfileRootAccount? account, {
     NativeProfileSheetPages? pages,
-    Future<void> Function({bool read})? showProfile,
+    Future<void> Function({bool read, bool quiet})? showProfile,
   }) {
+    _hermes ??= followHermes(_ref.container, refreshProfileRoot);
     _profileRoot = NativeProfileRoot(
       account: account,
       pages: pages,
@@ -259,6 +268,7 @@ class NativeSheetHydrationService {
   /// Saves what an editor of the open sheet changed. The sheet has it at once,
   /// for an editor opened again before the server answers, and then what the
   /// server has. All of that is for the sheet and the sign-in it was asked in.
+  /// Words that were refused and are typed back to what the server has are let go of.
   /// Returns whether there is nothing to say: false once it was refused.
   Future<bool> saveProfileEdit(AccountProfileChange change) async {
     final root = _profileRoot;
@@ -267,9 +277,13 @@ class NativeSheetHydrationService {
     bool mine() =>
         identical(_profileRoot, root) && profiles.session == session;
     void show({required bool read}) {
-      if (mine()) unawaited(root?.showProfile?.call(read: read));
+      if (mine()) unawaited(root?.showProfile?.call(read: read, quiet: true));
     }
 
+    if (profiles.typedBack(change)) {
+      show(read: false);
+      return true;
+    }
     final edit = profiles.edit(change);
     show(read: false);
     final AccountMetadata saved;
@@ -282,8 +296,10 @@ class NativeSheetHydrationService {
         error: error,
         stackTrace: stackTrace,
       );
-      // The next edit reads the server itself.
-      show(read: !profiles.saving);
+      // At once: reading the server again can take long. The next edit reads it
+      // itself.
+      show(read: false);
+      if (!profiles.saving) show(read: true);
       return profiles.session != session;
     }
     show(read: false);
@@ -479,20 +495,10 @@ class NativeSheetHydrationService {
           : List<Model>.of(models, growable: false);
       final canTogglePinnedModels =
           allowsPinning && _ref.read(canTogglePinnedModelsProvider);
-      final hasOpenWebUiAccount = _ref.read(openWebUiAccountAvailableProvider);
-      final localDefaultModelId = _ref.read(appSettingsProvider).defaultModel;
-      final defaultModelId = hasOpenWebUiAccount
-          ? _ref
-                    .read(personalizationSettingsProvider)
-                    .asData
-                    ?.value
-                    .defaultModelId ??
-                localDefaultModelId
-          : localDefaultModelId;
       final layout = buildModelSelectorLayout(
         models: orderedModels,
         pinnedModelIds: pinnedModelIds,
-        defaultModelId: defaultModelId,
+        defaultModelId: newChatsDefault(_ref.read, orderedModels)?.id,
         // A coding agent leads the list only when pinned or selected.
         fillsFallback: (model) => !isTerminalAgentModel(model),
       );
@@ -717,9 +723,20 @@ class NativeSheetHydrationService {
                 }
               },
         onTogglePinned: canTogglePinnedModels
-            ? (modelId) => _ref
-                  .read(personalizationSettingsProvider.notifier)
-                  .togglePinnedModel(modelId)
+            ? (modelId) async {
+                try {
+                  await _ref
+                      .read(personalizationSettingsProvider.notifier)
+                      .togglePinnedModel(modelId);
+                } catch (_) {
+                  // Over the picker, which has the row right as it opens again.
+                  final l10n = currentAppLocalizations();
+                  await bridge.presentAlert(
+                    title: l10n.failedToUpdatePin,
+                    actions: [NativeSheetAlertAction('ok', l10n.ok)],
+                  );
+                }
+              }
             : null,
         onReasoningEffortChanged: effortPolicy.visible ? effortRow?.pick : null,
         models: nativePresentationOptions,
@@ -862,6 +879,8 @@ class NativeSheetHydrationService {
     if (ctx == null || !ctx.mounted) return;
     final l10n = AppLocalizations.of(ctx);
     if (l10n == null) return;
+
+    if (demoIsOn(_ref.read) && isSettingsPageClosedInDemo(detailId)) return;
 
     // Another page on screen means the health page is not.
     if (detailId != nativeSocketHealthDetailId) _stopFollowingHealth();
@@ -1246,9 +1265,6 @@ class NativeSheetHydrationService {
             models: models,
             selectedModelId: appSettings.openRouterImageGenerationModel,
           );
-      final defaultModelSubtitle =
-          resolveNativeSheetModelName(models, appSettings.defaultModel) ??
-          l10n.autoSelectDescription;
 
       await _applyNativeDetail(
         NativeSheetDetailConfig(
@@ -1258,7 +1274,12 @@ class NativeSheetHydrationService {
             NativeSheetItemConfig(
               id: 'default-model',
               title: l10n.defaultModel,
-              subtitle: defaultModelSubtitle,
+              subtitle: nativeDefaultModelSubtitle(
+                l10n,
+                appSettings,
+                models,
+                _ref.read,
+              ),
               sfSymbol: 'wand.and.stars',
             ),
             ?openRouterImageGenerationModelItem,
@@ -1293,7 +1314,6 @@ class NativeSheetHydrationService {
             l10n: l10n,
             id: 'default-model',
             title: l10n.defaultModel,
-            subtitle: l10n.autoSelectDescription,
           ),
           if (openRouterImageGenerationModelItem != null)
             buildNativeLoadingDetail(
@@ -1457,12 +1477,45 @@ class NativeSheetHydrationService {
     return true;
   }
 
+  /// The notification switches the account keeps, as this phone has them now.
+  Object _accountNotificationPrefs() {
+    final s = _ref.read(appSettingsProvider);
+    return (
+      s.notificationsEnabled,
+      s.notificationSound,
+      s.notificationSoundAlways,
+    );
+  }
+
+  /// Reads the account's own switches and shows the page again where they
+  /// differ from [shown], what this phone had kept as the page was built. While
+  /// they can't be read, the page stays as it is ([_readFor] goes on trying).
+  Future<void> _followAccountNotificationPrefs(
+    int generation,
+    Object shown,
+  ) async {
+    if (!_ref.read(openWebUiAccountAvailableProvider)) return;
+    try {
+      await _readFor(
+        NativeSheetRoutes.notificationSettings,
+        personalizationSettingsProvider,
+      );
+    } catch (_) {
+      return;
+    }
+    if (_notificationsHydration.isActive(generation) &&
+        _accountNotificationPrefs() != shown) {
+      await hydrateDetail(NativeSheetRoutes.notificationSettings);
+    }
+  }
+
   /// Shows the local toggles at once, then adds the Webhook destinations group
   /// once the bounded permission and list reads settle.
   Future<void> _hydrateNativeNotificationsDetail(AppLocalizations l10n) async {
     final generation = _notificationsHydration.begin();
     try {
       final api = _ref.read(apiServiceProvider);
+      final shown = _accountNotificationPrefs();
       await _applyNativeDetail(
         NativeSheetDetailConfig(
           id: NativeSheetRoutes.notificationSettings,
@@ -1471,6 +1524,7 @@ class NativeSheetHydrationService {
         ),
         detailSheets: _nativePushDetailSheets(l10n),
       );
+      unawaited(_followAccountNotificationPrefs(generation, shown));
       final distributorsRead = await _readPushDistributors();
       final exactRead = await _readExactReminders();
       if ((await localAlertsLoaded(_ref) || distributorsRead || exactRead) &&
@@ -1940,41 +1994,13 @@ class NativeSheetHydrationService {
       final advanced = _ref.read(appSettingsProvider).advancedFeaturesEnabled;
 
       await _applyNativeDetail(
-        NativeSheetDetailConfig(
-          id: 'memory-manage',
-          title: l10n.manageMemories,
-          subtitle: l10n.savedMemoriesCount(memories.length),
-          items: [
-            buildNativeMemoryAddItem(l10n),
-            if (memories.isEmpty)
-              NativeSheetItemConfig(
-                id: 'memory-empty-info',
-                title: l10n.noMemoriesSaved,
-                sfSymbol: 'note.text',
-                kind: NativeSheetItemKind.info,
-              )
-            else ...[
-              for (final memory in memories)
-                NativeSheetItemConfig(
-                  id: 'memory-edit:${Uri.encodeComponent(memory.id)}',
-                  title: truncateNativeSheetMemory(memory.content),
-                  subtitle: nativeSheetMemoryUpdatedSubtitle(l10n, memory),
-                  sfSymbol: 'quote.bubble',
-                ),
-              NativeSheetItemConfig(
-                id: 'memory-clear-all',
-                title: l10n.clearAllMemories,
-                subtitle: l10n.clearAllMemoriesDescription,
-                sfSymbol: 'clear',
-                destructive: true,
-              ),
-            ],
-          ],
+        buildNativeMemoryList(l10n, memories),
+        detailSheets: buildNativeMemoryPages(
+          l10n,
+          memories,
+          _ref.read(unsavedMemoriesProvider),
+          advanced: advanced,
         ),
-        detailSheets: [
-          buildNativeMemoryAddDetail(l10n, advanced: advanced),
-          ...buildNativeMemoryEditDetails(l10n, memories, advanced: advanced),
-        ],
       );
     } catch (error, stackTrace) {
       DebugLogger.error(
@@ -2139,7 +2165,13 @@ class NativeSheetHydrationService {
       read(openWebUiAccountsProvider),
       read(libreChatRegistryProvider),
       read(libreChatSessionProvider),
-      _ref.container.listen(primaryAccountProvider, (_, _) => redraw()),
+      for (final inUse in <ProviderListenable<Object?>>[
+        primaryAccountProvider,
+        hermesConnectionPressedProvider,
+        hermesActiveConnectionIdProvider,
+        hermesEnabledProvider,
+      ])
+        _ref.container.listen(inUse, (_, _) => redraw()),
     ];
   }
 

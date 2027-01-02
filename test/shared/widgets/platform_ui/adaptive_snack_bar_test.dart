@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:checks/checks.dart';
 import 'package:conduit/core/services/native_sheet_cover.dart';
+import 'package:conduit/platform/notice_time.dart';
+import 'package:conduit/platform/touch_exploration.dart';
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph, SemanticsAction;
 import 'package:flutter_test/flutter_test.dart';
@@ -57,11 +61,439 @@ void main() {
     );
     await tester.pumpAndSettle();
     check(find.text('Draft not saved').evaluate()).isNotEmpty();
+    check(find.byTooltip('Close').evaluate()).isEmpty();
 
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
     check(find.text('Draft not saved').evaluate()).isEmpty();
   });
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+    testWidgets(
+      'on ${platform.name}, the action of a notice does nothing once it '
+      'means nothing any more',
+      (tester) async {
+        PlatformUiCapabilities.debugPlatformOverride = platform;
+        await tester.pumpWidget(
+          const MaterialApp(home: Scaffold(body: SizedBox.expand())),
+        );
+        for (final stillMeant in [true, false]) {
+          var meant = true;
+          var pressed = 0;
+          AdaptiveSnackBar.show(
+            tester.element(find.byType(SizedBox).first),
+            message: 'Channel not saved',
+            action: 'Edit Channel',
+            onActionPressed: () => pressed++,
+            whileMeant: () => meant,
+          );
+          await tester.pumpAndSettle();
+          meant = stillMeant;
+          await tester.tap(find.text('Edit Channel'));
+          await tester.pumpAndSettle();
+          check(pressed).equals(stillMeant ? 1 : 0);
+          expect(find.text('Channel not saved'), findsNothing);
+        }
+      },
+    );
+
+    testWidgets('on ${platform.name}, a notice with an action goes as soon as it '
+        'means nothing any more', (tester) async {
+      PlatformUiCapabilities.debugPlatformOverride = platform;
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: SizedBox.expand())),
+      );
+      var meant = true;
+      AdaptiveSnackBar.show(
+        tester.element(find.byType(SizedBox).first),
+        message: 'Channel not saved',
+        action: 'Edit Channel',
+        whileMeant: () => meant,
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Channel not saved'), findsOneWidget);
+      meant = false;
+      // Whatever else changes on screen.
+      for (var i = 0; i < 2; i++) {
+        tester.binding.scheduleFrame();
+        await tester.pump();
+      }
+      expect(find.text('Channel not saved'), findsNothing);
+    });
+  }
+
+  testWidgets('with a screen reader, an Android notice with an action stays until '
+      'its Close is pressed, which leaves what it covered', (tester) async {
+    PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.android;
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final dispatcher = tester.platformDispatcher
+      ..accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
+        accessibleNavigation: true,
+      )
+      ..textScaleFactorTestValue = 2;
+    addTearDown(dispatcher.clearAllTestValues);
+    var sent = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: TextButton(onPressed: () => sent++, child: const Text('Send')),
+          ),
+        ),
+      ),
+    );
+    final page = tester.element(find.text('Send'));
+    AdaptiveSnackBar.show(page, message: 'The answer is ready.', action: 'View');
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(minutes: 1));
+    check(find.text('The answer is ready.').evaluate()).isNotEmpty();
+    check(find.text('Send').hitTestable().evaluate()).isEmpty();
+    check(find.text('View').hitTestable().evaluate()).isNotEmpty();
+
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    check(find.text('The answer is ready.').evaluate()).isEmpty();
+    await tester.tap(find.text('Send'));
+    check(sent).equals(1);
+  });
+
+  for (final how in ['means nothing any more', 'is pressed', 'is taken away']) {
+    testWidgets('an Android notice that $how, and is taken away in the same '
+        'moment, does not take the next one along', (tester) async {
+      PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.android;
+      // Material takes a notice away at once then.
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(accessibleNavigation: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: SizedBox.expand())),
+      );
+      final page = tester.element(find.byType(SizedBox).first);
+      var meant = true;
+      late final ShownNotice first;
+      first = AdaptiveSnackBar.show(
+        page,
+        message: 'The first',
+        action: 'Retry',
+        whileMeant: () => meant,
+        onActionPressed: () => scheduleMicrotask(first.call),
+      );
+      final next = AdaptiveSnackBar.show(page, message: 'The next', action: 'View');
+      await tester.pumpAndSettle();
+      expect(find.text('The first'), findsOneWidget);
+      switch (how) {
+        case 'means nothing any more':
+          meant = false;
+          tester.binding
+            ..addPostFrameCallback((_) => first())
+            ..scheduleFrame();
+        case 'is pressed':
+          await tester.tap(find.text('Retry'));
+        default:
+          first();
+          first();
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('The first'), findsNothing);
+      expect(find.text('The next'), findsOneWidget);
+      next();
+      await tester.pumpAndSettle();
+      expect(find.text('The next'), findsNothing);
+    });
+  }
+
+  for (final action in ['Retry', null]) {
+    testWidgets('an Android notice ${action == null ? 'without' : 'with'} a button that '
+        'goes by itself ${action == null ? 'moves nothing' : 'leaves what is at the '
+                  'bottom of the page free meanwhile'}', (tester) async {
+      PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.android;
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: AdaptiveScaffold(
+            body: Align(alignment: Alignment.bottomCenter, child: Text('Send')),
+          ),
+        ),
+      );
+      final send = find.text('Send');
+      final before = tester.getRect(send);
+      AdaptiveSnackBar.show(
+        tester.element(send),
+        message: 'Not shared.',
+        action: action,
+      );
+      await tester.pumpAndSettle();
+      final notice = tester.getRect(find.byType(SnackBar));
+      if (action == null) {
+        check(tester.getRect(send)).equals(before);
+      } else {
+        check(tester.getRect(send).bottom).isLessOrEqual(notice.top);
+      }
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(find.byType(SnackBar), findsNothing);
+      check(tester.getRect(send)).equals(before);
+    });
+  }
+
+  for (final (who, explores, resizes) in [
+    ('a screen reader', true, true),
+    ('switches', false, true),
+    // As on the chat page, which keeps its message box above the keyboard itself.
+    ('a screen reader', true, false),
+  ]) {
+    testWidgets('with $who, an Android notice that stays leaves what is at the '
+        'bottom of the page free, also with the keyboard up'
+        '${resizes ? '' : ', on a page that makes room for it itself'}', (
+      tester,
+    ) async {
+      PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.android;
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearAllTestValues);
+      touchExploration.value = explores;
+      addTearDown(() => touchExploration.value = null);
+      debugSetNoticeTime((untilClosed: !explores, atLeast: Duration.zero));
+      addTearDown(debugSetNoticeTime);
+      var sent = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(
+            snackBarTheme: const SnackBarThemeData(
+              behavior: SnackBarBehavior.floating,
+            ),
+          ),
+          home: AdaptiveScaffold(
+            resizeToAvoidBottomInset: resizes,
+            body: Builder(
+              builder: (context) => Padding(
+                padding: MediaQuery.viewInsetsOf(context),
+                child: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: TextButton(
+                    onPressed: () => sent++,
+                    child: const Text('Send'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final send = find.text('Send');
+      final before = tester.getRect(send);
+      AdaptiveSnackBar.show(
+        tester.element(send),
+        message: 'The answer is ready.',
+        action: 'View',
+      );
+      AdaptiveSnackBar.show(
+        tester.element(send),
+        message: 'Not shared.',
+        action: 'Retry',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(send);
+      check(sent).equals(1);
+      check(find.text('View').hitTestable().evaluate()).isNotEmpty();
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      check(find.text('Retry').hitTestable().evaluate()).isNotEmpty();
+
+      tester.view.viewInsets = const FakeViewPadding(bottom: 200);
+      await tester.pumpAndSettle();
+      await tester.tap(send);
+      check(sent).equals(2);
+      final notice = tester.getRect(
+        find
+            .descendant(
+              of: find.byType(SnackBar),
+              matching: find.byType(Material),
+            )
+            .first,
+      );
+      check(notice.bottom).isLessOrEqual(440);
+      // Its margin is all there is between the two.
+      final box = tester.getRect(find.widgetWithText(TextButton, 'Send'));
+      check(notice.top - box.bottom).isCloseTo(5, 1);
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      check(tester.getRect(send)).equals(before);
+    });
+  }
+
+  for (final resizes in [true, false]) {
+    testWidgets('an Android notice that stands while something is under way '
+        'leaves what is at the bottom of the page free, and moves nothing for a '
+        'moment${resizes ? '' : ', on a page that makes room for it itself'}', (
+      tester,
+    ) async {
+      PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.android;
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      var sent = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(
+            snackBarTheme: const SnackBarThemeData(
+              behavior: SnackBarBehavior.floating,
+            ),
+          ),
+          home: AdaptiveScaffold(
+            resizeToAvoidBottomInset: resizes,
+            body: Builder(
+              builder: (context) => Padding(
+                padding: MediaQuery.viewInsetsOf(context),
+                child: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: TextButton(
+                    onPressed: () => sent++,
+                    child: const Text('Send'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final send = find.text('Send');
+      final before = tester.getRect(send);
+      ShownNotice start() => AdaptiveSnackBar.show(
+        tester.element(send),
+        message: 'Undoing…',
+        duration: const Duration(minutes: 5),
+        untilDone: true,
+      );
+      Future<void> wait(int ms) async {
+        for (var i = 0; i < ms; i += 50) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+      }
+
+      // Done soon after it came: nothing has moved.
+      var done = start();
+      await wait(600);
+      check(find.text('Undoing…').evaluate()).isNotEmpty();
+      done();
+      for (var i = 0; i < 40; i++) {
+        await wait(50);
+        check(tester.getRect(send)).equals(before);
+      }
+
+      done = start();
+      await wait(2000);
+      await tester.tap(send);
+      check(sent).equals(1);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 200);
+      await wait(500);
+      await tester.tap(send);
+      check(sent).equals(2);
+      check(find.text('Undoing…').hitTestable().evaluate()).isNotEmpty();
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await wait(3000);
+      check(find.text('Undoing…').evaluate()).isNotEmpty();
+      await tester.tap(send);
+      check(sent).equals(3);
+      done();
+      await wait(1000);
+      check(tester.getRect(send)).equals(before);
+
+      // Done just after the room was made: that is not gone again at once.
+      done = start();
+      await wait(1300);
+      check(tester.getRect(send).top).isLessThan(before.top);
+      done();
+      await wait(650);
+      check(find.text('Undoing…').evaluate()).isEmpty();
+      check(tester.getRect(send).top).isLessThan(before.top);
+      await wait(1000);
+      check(tester.getRect(send)).equals(before);
+
+      // The page goes while it keeps that room: nothing is left running.
+      start();
+      await wait(1300);
+      check(tester.getRect(send).top).isLessThan(before.top);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets('for another app that looks at the window, an Android notice with '
+      'an action goes by itself', (tester) async {
+    PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.android;
+    touchExploration.value = false;
+    addTearDown(() => touchExploration.value = null);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(accessibleNavigation: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: SizedBox.expand())),
+    );
+    final page = tester.element(find.byType(SizedBox).first);
+    AdaptiveSnackBar.show(page, message: 'The answer is ready.', action: 'View');
+    await tester.pumpAndSettle();
+    check(find.text('View').evaluate()).isNotEmpty();
+    check(find.byTooltip('Close').evaluate()).isEmpty();
+
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    check(find.text('The answer is ready.').evaluate()).isEmpty();
+  });
+
+  for (final (whose, time, stays, action) in [
+    (
+      'for switches, one with an action stays until it is closed',
+      (untilClosed: true, atLeast: Duration.zero),
+      const Duration(minutes: 1),
+      'View',
+    ),
+    (
+      'with ten seconds to take action, one with an action has them',
+      (untilClosed: false, atLeast: const Duration(seconds: 10)),
+      const Duration(seconds: 9),
+      'View',
+    ),
+    (
+      'one without an action keeps its own time',
+      (untilClosed: true, atLeast: const Duration(seconds: 10)),
+      const Duration(seconds: 3),
+      null,
+    ),
+  ]) {
+    testWidgets('Android notices: $whose', (tester) async {
+      PlatformUiCapabilities.debugPlatformOverride = TargetPlatform.android;
+      touchExploration.value = false;
+      addTearDown(() => touchExploration.value = null);
+      debugSetNoticeTime(time);
+      addTearDown(debugSetNoticeTime);
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: SizedBox.expand())),
+      );
+      final page = tester.element(find.byType(SizedBox).first);
+      AdaptiveSnackBar.show(page, message: 'It is ready.', action: action);
+      await tester.pumpAndSettle();
+      final closes = time.untilClosed && action != null;
+      check(find.byTooltip('Close').evaluate()).length.equals(closes ? 1 : 0);
+      await tester.pump(stays);
+      await tester.pumpAndSettle();
+      check(find.text('It is ready.').evaluate()).isNotEmpty();
+
+      if (closes) await tester.tap(find.byTooltip('Close'));
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      check(find.text('It is ready.').evaluate()).isEmpty();
+    });
+  }
 
   for (final (platform, sheet) in [
     (TargetPlatform.android, false),
@@ -181,6 +613,42 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
   });
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+    testWidgets('on ${platform.name}, a notice is there from its turn in the '
+        'queue until it has gone, by itself or taken away', (tester) async {
+      PlatformUiCapabilities.debugPlatformOverride = platform;
+      PlatformUiCapabilities.debugIOSMajorVersionOverride = 18;
+      PlatformUiCapabilities.debugNativeIOS26Override = false;
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: SizedBox.expand())),
+      );
+      final page = tester.element(find.byType(SizedBox).first);
+      final [first, second, third] = [
+        for (final message in ['Lost', 'Not sent', 'Copied'])
+          AdaptiveSnackBar.show(page, message: message, whileMeant: () => true),
+      ];
+      List<bool> there() => [first.isThere, second.isThere, third.isThere];
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      check(there()).deepEquals([true, true, true]);
+      for (var i = 0; i < 60 && first.isThere; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      check(there()).deepEquals([false, true, true]);
+      await tester.pump(const Duration(seconds: 1));
+      check(find.text('Not sent').evaluate()).isNotEmpty();
+      second();
+      for (var i = 0; i < 20 && second.isThere; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      check(there()).deepEquals([false, false, true]);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      check(there()).deepEquals([false, false, false]);
+    });
+  }
 
   group('on the iPhone, a notice not to be missed', () {
     final cover = NativeSheetCover.instance;
@@ -513,11 +981,14 @@ void main() {
       check(shown()).isEmpty();
     });
 
-    for (final (whose, asked) in [
-      ('the sheet\'s', () => popup!),
-      ('the page\'s', () => page),
+    for (final (whose, asked, pressed) in [
+      for (final pressed in [false, true]) ...[
+        ('the sheet\'s', () => popup!, pressed),
+        ('the page\'s', () => page, pressed),
+      ],
     ]) {
-      testWidgets('$whose with an action goes when TalkBack dismisses it, and '
+      testWidgets('with a screen reader, $whose with an action goes when '
+          '${pressed ? 'its Close is pressed' : 'TalkBack dismisses it'}, and '
           'the next comes', (tester) async {
         tester.platformDispatcher.accessibilityFeaturesTestValue =
             const FakeAccessibilityFeatures(accessibleNavigation: true);
@@ -532,13 +1003,24 @@ void main() {
         await tester.pump(const Duration(seconds: 30));
         check(seen.evaluate()).isNotEmpty();
 
-        tester.semantics.performAction(
-          find.semantics.byAction(SemanticsAction.dismiss).last,
-          SemanticsAction.dismiss,
-        );
+        if (pressed) {
+          final close = find.byTooltip('Close').hitTestable();
+          expect(
+            tester.getSemantics(close),
+            isSemantics(tooltip: 'Close', isButton: true, hasTapAction: true),
+          );
+          await tester.tap(close);
+        } else {
+          tester.semantics.performAction(
+            find.semantics.byAction(SemanticsAction.dismiss).last,
+            SemanticsAction.dismiss,
+          );
+        }
         await tester.pumpAndSettle();
         check(find.text('Not shared').evaluate()).isEmpty();
         check(find.text('Copied').hitTestable().evaluate()).isNotEmpty();
+        // It goes by itself.
+        check(find.byTooltip('Close').evaluate()).isEmpty();
         await tester.pump(const Duration(seconds: 5));
         await tester.pumpAndSettle();
         check(find.text('Copied').evaluate()).isEmpty();
@@ -584,6 +1066,42 @@ void main() {
           await tester.pump(const Duration(seconds: 5));
           await tester.pumpAndSettle();
         }
+      },
+    );
+
+    testWidgets(
+      'one of the page that came over a sheet and went takes no later '
+      'one along',
+      (tester) async {
+        await open(tester);
+        Navigator.of(popup!).pop();
+        await tester.pumpAndSettle();
+        AdaptiveSnackBar.show(page, message: 'Saved');
+        final waited = AdaptiveSnackBar.show(page, message: 'Shared');
+        await tester.pumpAndSettle();
+        showModalBottomSheet<void>(
+          context: page,
+          builder: (_) => const SizedBox(height: 300),
+        ).ignore();
+        await tester.pumpAndSettle();
+        AdaptiveSnackBar.show(page, message: 'Not shared');
+        await tester.pumpAndSettle();
+        check(find.text('Shared').hitTestable().evaluate()).isNotEmpty();
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpAndSettle();
+        Navigator.of(page).pop();
+        await tester.pumpAndSettle();
+        check(waited.isThere).isFalse();
+
+        AdaptiveSnackBar.show(page, message: 'Copied');
+        await tester.pumpAndSettle();
+        waited();
+        await tester.pumpAndSettle();
+        check(find.text('Copied').hitTestable().evaluate()).isNotEmpty();
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
       },
     );
 

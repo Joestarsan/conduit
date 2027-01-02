@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:checks/checks.dart';
 import 'package:clock/clock.dart';
@@ -16,6 +17,7 @@ import 'package:conduit_core/features/channels/providers/channel_app_replies.dar
 import 'package:conduit_core/features/channels/providers/channel_providers.dart';
 import 'package:conduit/shared/widgets/adaptive_toolbar_components.dart';
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
+import 'package:conduit/shared/widgets/still_list.dart';
 import 'package:conduit/shared/widgets/timeline_day_headers.dart';
 import 'package:conduit/features/channels/views/channel_page.dart';
 import 'package:conduit/features/channels/widgets/channel_app_content.dart';
@@ -25,6 +27,7 @@ import 'package:conduit/features/chat/providers/composer_draft_provider.dart';
 import 'package:conduit/features/navigation/utils/chat_list_back.dart';
 import 'package:conduit/features/navigation/widgets/responsive_drawer_layout.dart';
 import 'package:conduit/l10n/app_localizations.dart';
+import 'package:conduit/l10n/app_localizations_en.dart';
 import 'package:conduit/l10n/conduit_localizations.dart';
 import 'package:conduit/shared/theme/app_theme.dart';
 import 'package:conduit/shared/theme/tweakcn_themes.dart';
@@ -39,6 +42,8 @@ import 'package:flutter_test/flutter_test.dart';
 import '../channel_connection.dart';
 import '../../../support/attached_router.dart';
 
+part 'channel_page_stands_still_cases.dart';
+
 final _channelApiOwnerProvider =
     NotifierProvider<_MutableChannelApiOwner, ApiService?>(
       _MutableChannelApiOwner.new,
@@ -49,31 +54,7 @@ final _channelAuthEpochProvider =
     );
 
 void main() {
-  testWidgets('channel previews exclude the composer as its height changes', (
-    tester,
-  ) async {
-    final api = _ChannelApi(messages: [_messageJson('A folded paper sketch.')]);
-    final container = _appRigContainer(api);
-    addTearDown(container.dispose);
-    await _pumpChannelPage(tester, container);
-    await tester.pumpAndSettle();
-    final composer = find.byType(ModernChatInput).first;
-    for (final lines in [1, 7]) {
-      await tester.enterText(
-        find
-            .descendant(of: composer, matching: find.byType(EditableText))
-            .first,
-        List.filled(lines, 'Fold the next corner.').join('\n'),
-      );
-      await tester.pumpAndSettle();
-      final visible = NativeContextMenuViewport.boundsOf(
-        tester.element(find.byType(ConduitContextMenu).first),
-      );
-      expect(visible, isNotNull);
-      expect(visible!.bottom, closeTo(tester.getRect(composer).top, 0.01));
-      expect(visible.height, greaterThan(0));
-    }
-  });
+  _standsStill();
 
   testWidgets('days are separated, and the day read at the top sticks there', (
     tester,
@@ -332,8 +313,11 @@ void main() {
           )
           .toList();
       expect(
-        draftContexts.map((draft) => draft.scope),
-        containsAll(['channel', 'thread:channel-1']),
+        draftContexts.map((draft) => (draft.scope, draft.chatId)),
+        containsAll([
+          ('channel:channel-1', 'channel-1'),
+          ('channel:channel-1', 'message-1'),
+        ]),
       );
       expect(
         draftContexts.every((draft) => draft.temporary && draft.store == null),
@@ -597,7 +581,7 @@ void main() {
 
   // A long parent was held above the replies, which it pushed off the
   // screen with nothing to scroll (#860).
-  testWidgets('a thread under a long parent scrolls to its replies', (
+  testWidgets('a thread under a long parent opens at its reply', (
     tester,
   ) async {
     final api = _ChannelApi(
@@ -657,19 +641,17 @@ void main() {
           matching: find.byType(Scrollable),
         )
         .first;
-    await tester.scrollUntilVisible(
-      reaction,
-      400,
-      scrollable: threadScrollable,
-    );
-    // Reaching the reply can leave it under the floating composer, wherever
-    // the last step landed; the end of the thread clears it.
+    await tester.pump();
+    expect(reaction.hitTestable(), findsOneWidget);
+    // And up to where the parent begins.
+    final begins = find.textContaining('Line 0 of', findRichText: true);
+    expect(begins.hitTestable(), findsNothing);
     final position = tester.state<ScrollableState>(threadScrollable).position;
     position.jumpTo(position.maxScrollExtent);
     await tester.pump();
 
     check(tester.takeException()).isNull();
-    expect(reaction.hitTestable(), findsOneWidget);
+    expect(begins.hitTestable(), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 1));
@@ -1164,12 +1146,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1));
   });
 
-  // The shell keeps a channel mounted out of sight once another page shows,
-  // and a page pushed over it keeps it behind, so a slow Leave or Delete can
-  // finish there.
+  // The server's answer can come once another page shows.
   for (final action in ['leave', 'delete']) {
     for (final meanwhile in ['stays', 'switches', 'covers']) {
-      testWidgets('a slow $action goes to the chat only from its channel '
+      testWidgets('a slow $action closes the channel alone, at once '
           '(meanwhile the user $meanwhile)', (tester) async {
         final api = _HeldChannelApi(
           channels: [
@@ -1245,6 +1225,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
         check(api.requests).deepEquals(['$action:channel-1']);
+        check(router.state.matchedLocation).equals(Routes.chat);
 
         switch (meanwhile) {
           case 'switches':

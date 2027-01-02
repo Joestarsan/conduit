@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:cupertino_native_better/cupertino_native_better.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/foundation.dart';
@@ -7,11 +9,13 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../core/services/haptic_service.dart';
 import '../../../../core/services/ios_native_dropdown_bridge.dart';
 import '../../../theme/color_tokens.dart' show accentTextOf;
-import '../../../theme/theme_extensions.dart' show Alpha;
+import '../../../theme/theme_extensions.dart' show Alpha, Spacing;
 import 'adaptive_focus_target.dart';
+import 'native_button.dart';
 import 'platform_ui_capabilities.dart';
 import 'popup_anchor.dart';
 import 'sf_symbols.dart';
+
 import 'package:conduit/shared/widgets/closes_for_chat.dart';
 
 /// Native SF Symbol extent for 44-point iOS toolbar and composer controls.
@@ -234,50 +238,112 @@ class AdaptiveButton extends StatelessWidget {
       ? content
       : Semantics(label: semanticLabel, excludeSemantics: true, child: content);
 
+  /// The size of [label], as iOS draws it.
+  Size _words(BuildContext context, {double maxWidth = double.infinity}) {
+    final painter = TextPainter(
+      text: TextSpan(
+        text: label,
+        style: CupertinoTheme.of(context).textTheme.textStyle
+            .merge(labelStyle)
+            .copyWith(
+              fontWeight: MediaQuery.boldTextOf(context)
+                  ? FontWeight.bold
+                  : null,
+            ),
+      ),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout(maxWidth: math.max(0, maxWidth));
+    final size = painter.size;
+    painter.dispose();
+    return size;
+  }
+
+  static bool _isLarge(BuildContext context) =>
+      MediaQuery.textScalerOf(context).scale(1) > 1.3;
+
+  /// The height one line of large words needs where the usual one would cut it.
+  double? _heightOfWords(BuildContext context) {
+    if (!_isLarge(context)) return null;
+    final words = _words(context).height;
+    return words > (minSize?.height ?? _defaultHeight)
+        ? words + Spacing.xs * 2
+        : null;
+  }
+
+  /// Whether large words take several lines in [room]. The system's button has
+  /// one, and cuts the rest.
+  bool _wrapsIn(BuildContext context, BoxConstraints room) {
+    if (!_isLarge(context)) return false;
+    final insets = (padding ?? _defaultPadding).resolve(
+      Directionality.of(context),
+    );
+    final beside =
+        insets.horizontal + (sfSymbol == null ? 0 : sfSymbol!.size + 8);
+    final width = room.maxWidth - beside;
+    return _words(context).width > width &&
+        _words(context, maxWidth: width).height + insets.vertical <=
+            room.maxHeight;
+  }
+
   Widget _buildButton(BuildContext context) {
     if (_canUseNative(context)) {
       final resolvedPadding = padding?.resolve(Directionality.of(context));
       final resolvedRadius = borderRadius?.resolve(Directionality.of(context));
-      CNButtonConfig configFor({required bool shrinkWrap}) => CNButtonConfig(
-        padding: resolvedPadding,
-        borderRadius: resolvedRadius?.topLeft.x,
-        minHeight: minSize?.height ?? _defaultHeight,
-        width: label == null ? minSize?.width : null,
-        shrinkWrap: shrinkWrap,
-        style: _nativeStyle,
-        labelColor: textColor,
-        labelFontFamily: labelStyle?.fontFamily,
-        labelFontSize: label == null
-            ? null
-            : MediaQuery.textScalerOf(context).scale(
-                labelStyle?.fontSize ??
-                    CupertinoTheme.of(context).textTheme.textStyle.fontSize ??
-                    17,
-              ),
-        labelFontWeight: labelStyle?.fontWeight,
-        imagePadding: label != null && sfSymbol != null ? 8 : null,
-        customIconSize: iconSize,
-      );
+      CNButtonConfig configFor({required bool shrinkWrap, double? height}) =>
+          CNButtonConfig(
+            padding: resolvedPadding,
+            borderRadius: resolvedRadius?.topLeft.x,
+            minHeight: height ?? minSize?.height ?? _defaultHeight,
+            width: label == null ? minSize?.width : null,
+            shrinkWrap: shrinkWrap,
+            style: _nativeStyle,
+            labelColor: textColor,
+            labelFontFamily: labelStyle?.fontFamily,
+            labelFontSize: label == null
+                ? null
+                : MediaQuery.textScalerOf(context).scale(
+                    labelStyle?.fontSize ??
+                        CupertinoTheme.of(context)
+                            .textTheme
+                            .textStyle
+                            .fontSize ??
+                        17,
+                  ),
+            labelFontWeight: labelStyle?.fontWeight,
+            imagePadding: label != null && sfSymbol != null ? 8 : null,
+            customIconSize: iconSize,
+          );
       final config = configFor(shrinkWrap: label != null);
       final active = enabled && onPressed != null;
       Widget button;
       final symbol = sfSymbol;
       if (label != null) {
         button = LayoutBuilder(
-          builder: (context, constraints) => CNButton(
-            label: label!,
-            icon: symbol == null
-                ? null
-                : CNSymbol(symbol.name, size: symbol.size, color: symbol.color),
-            onPressed: onPressed,
-            enabled: active,
-            semanticLabel: semanticLabel,
-            tint: color ?? _accent(context),
-            // Sized to its label, the native button holds a new one until it
-            // has that label's width, or 0.3 s. A width the parent sets never
-            // comes to it, and the held label lands over a newer one.
-            config: configFor(shrinkWrap: !constraints.hasTightWidth),
-          ),
+          builder: (context, constraints) {
+            if (_wrapsIn(context, constraints)) return _buildCupertino(context);
+            return CNButton(
+              label: label!,
+              icon: symbol == null
+                  ? null
+                  : CNSymbol(
+                      symbol.name,
+                      size: symbol.size,
+                      color: symbol.color,
+                    ),
+              onPressed: onPressed,
+              enabled: active,
+              semanticLabel: semanticLabel,
+              tint: color ?? _accent(context),
+              // Sized to its label, the native button holds a new one until it
+              // has that label's width, or 0.3 s. A width the parent sets never
+              // comes to it, and the held label lands over a newer one.
+              config: configFor(
+                shrinkWrap: !constraints.hasTightWidth,
+                height: _heightOfWords(context),
+              ),
+            ).hosted;
+          },
         );
       } else if (symbol != null) {
         button = CNButton.icon(
@@ -287,7 +353,7 @@ class AdaptiveButton extends StatelessWidget {
           enabled: active,
           tint: color ?? _accent(context),
           config: config,
-        );
+        ).hosted;
       } else if (icon case final iconData?) {
         final symbolName = conduitSfSymbolForIcon(iconData);
         button = CNButton.icon(
@@ -303,7 +369,7 @@ class AdaptiveButton extends StatelessWidget {
               color ??
               _accent(context),
           config: config,
-        );
+        ).hosted;
       } else {
         button = CNButton(
           label: label ?? '',
@@ -312,7 +378,7 @@ class AdaptiveButton extends StatelessWidget {
           enabled: active,
           tint: color ?? _accent(context),
           config: config,
-        );
+        ).hosted;
       }
       // UIKit buttons otherwise remain above a Flutter dialog's barrier.
       button = Offstage(
@@ -383,10 +449,16 @@ class AdaptiveButton extends StatelessWidget {
   }
 
   Widget _buildCupertino(BuildContext context) {
-    final primary = color ?? Theme.of(context).colorScheme.primary;
+    final colorScheme = Theme.of(context).colorScheme;
+    final primary = color ?? colorScheme.primary;
     final resolvedRadius = borderRadius ?? BorderRadius.circular(8);
     final foreground = switch (style) {
-      AdaptiveButtonStyle.filled => textColor ?? CupertinoColors.white,
+      // The theme's own fill can be nearly white in the dark.
+      AdaptiveButtonStyle.filled =>
+        textColor ??
+            (primary == colorScheme.primary
+                ? colorScheme.onPrimary
+                : CupertinoColors.white),
       AdaptiveButtonStyle.gray =>
         textColor ?? CupertinoColors.label.resolveFrom(context),
       _ =>
@@ -418,7 +490,14 @@ class AdaptiveButton extends StatelessWidget {
       borderRadius: resolvedRadius,
       color: customGlass ? null : background,
       minimumSize: minSize ?? Size(0, _defaultHeight),
-      child: _semanticContent(_content(fallbackColor: foreground)),
+      child: _semanticContent(
+        style == AdaptiveButtonStyle.filled
+            ? IconTheme.merge(
+                data: IconThemeData(color: foreground),
+                child: _content(fallbackColor: foreground),
+              )
+            : _content(fallbackColor: foreground),
+      ),
     );
     final borderSide = style == AdaptiveButtonStyle.bordered
         ? BorderSide(color: color ?? accentTextOf(context))
@@ -445,7 +524,8 @@ class AdaptiveButton extends StatelessWidget {
                   .resolve(Directionality.of(context))
                   .topLeft
                   .x,
-              tint: color,
+              // As the system's own button: plain glass has its colour in the words.
+              tint: style == AdaptiveButtonStyle.prominentGlass ? color : null,
               interactive: false,
             ),
             child: button,
@@ -457,7 +537,8 @@ class AdaptiveButton extends StatelessWidget {
         child: result,
       );
     }
-    if (useSmoothRectangleBorder) {
+    // Glass draws its rim and shadow past its edge, and rounds its own corners.
+    if (useSmoothRectangleBorder && !customGlass) {
       result = ClipPath(
         clipper: ShapeBorderClipper(shape: shape),
         child: result,
@@ -682,7 +763,7 @@ class AdaptivePopupMenuButton<T> {
         shrinkWrap: shrinkWrap,
         buttonStyle: _nativeButtonStyle(buttonStyle),
       );
-      return _newPerAppearance(tint, button);
+      return _newPerAppearance(tint, button.hosted);
     }
     return _flutterMenu<T>(
       key: key,
@@ -736,7 +817,7 @@ class AdaptivePopupMenuButton<T> {
         size: size,
         buttonStyle: _nativeButtonStyle(buttonStyle),
       );
-      button = _newPerAppearance(tint, native);
+      button = _newPerAppearance(tint, native.hosted);
     } else {
       button = _flutterMenu<T>(
         key: key,
@@ -1155,6 +1236,7 @@ class AdaptivePopupMenuButton<T> {
       container: true,
       button: true,
       enabled: false,
+      selected: item.checked ? true : null,
       label: [
         item.label,
         if (item.subtitle?.isNotEmpty == true) item.subtitle!,
@@ -1240,7 +1322,7 @@ class AdaptivePopupMenuButton<T> {
       final String symbol => cupertinoIconForSFSymbol(symbol),
       _ => null,
     };
-    return Row(
+    final content = Row(
       mainAxisSize: material ? MainAxisSize.max : MainAxisSize.min,
       mainAxisAlignment: material
           ? MainAxisAlignment.start
@@ -1303,6 +1385,13 @@ class AdaptivePopupMenuButton<T> {
           ),
         ),
       ],
+    );
+    if (!item.checked) return content;
+    // As each platform's own menus say it.
+    return Semantics(
+      checked: material ? true : null,
+      selected: material ? null : true,
+      child: content,
     );
   }
 }

@@ -1,4 +1,6 @@
+import 'package:conduit/shared/utils/not_reached_message.dart';
 import 'package:conduit/shared/utils/server_said_text.dart';
+import 'package:conduit_core/models/rights_unread.dart';
 import 'package:conduit_core/services/server_said.dart';
 
 import 'dart:async';
@@ -90,6 +92,11 @@ NativeSheetDetailConfig buildWebhookListPage(
   return NativeSheetDetailConfig(
     id: webhookListPageId,
     title: l10n.notificationTargetsTitle,
+    announcement: data == null && !loading
+        ? l10n.notificationTargetsLoadFailed
+        : (data?.stale ?? false)
+        ? l10n.notificationTargetsStale
+        : null,
     sections: [
       NativeSheetSectionConfig(
         footer: l10n.notificationTargetsDescription,
@@ -163,6 +170,7 @@ NativeSheetDetailConfig buildWebhookPage(
     confirmActionId: row('save'),
     confirmActionLabel: l10n.save,
     discardPrompt: nativeDiscardPrompt(l10n),
+    announcement: notice?.text,
     sections: [
       if (notice != null)
         NativeSheetSectionConfig(
@@ -547,17 +555,55 @@ class WebhookSettingsPages extends SettingsPageModule {
           );
         }
       case 'delete' when target != null:
-        if (await _run(
-          l10n,
-          pageId,
-          target,
-          draft,
-          (owner) => _targets.remove(target.id, owner: owner),
-        )) {
-          await _leave(pageId, draft);
-        }
+        await _delete(l10n, pageId, target, draft);
     }
     return true;
+  }
+
+  /// The destination and its page are gone at once. Refused, it is in the list
+  /// again, and the reason is told.
+  Future<void> _delete(
+    AppLocalizations l10n,
+    String pageId,
+    NotificationTarget target,
+    WebhookDraft draft,
+  ) async {
+    final owner = _owner;
+    if (owner == null || !_targets.isCurrentOwner(owner)) {
+      return _say(
+        l10n,
+        pageId,
+        target,
+        draft,
+        l10n.notificationTargetsAccountChanged,
+      );
+    }
+    final deletion = _targets.remove(target.id, owner: owner)..ignore();
+    unawaited(() async {
+      try {
+        await deletion;
+      } catch (error) {
+        bool stillIn() => _targets.isCurrentOwner(owner);
+        if (!stillIn()) return;
+        await _surface.applyDetail(
+          buildWebhookListPage(l10n, data: _data, loading: false),
+        );
+        await _surface.say(
+          l10n,
+          error is NotificationTargetsUnavailableException
+              ? l10n.notificationTargetsUnavailable
+              : withServerSaid(
+                  l10n,
+                  l10n.deleteRefused(target.id),
+                  serverSaid(error),
+                ),
+          isError: true,
+          foreignWords: true,
+          whileMeant: stillIn,
+        );
+      }
+    }());
+    await _leave(pageId, draft);
   }
 
   Future<void> _save(
@@ -645,7 +691,13 @@ class WebhookSettingsPages extends SettingsPageModule {
         pageId,
         target,
         draft,
-        withServerSaid(l10n, fallback ?? l10n.errorMessage, serverSaid(error)),
+        error is RightsUnread
+            ? failedOrNotReached(l10n, error, fallback ?? l10n.errorMessage)
+            : withServerSaid(
+                l10n,
+                fallback ?? l10n.errorMessage,
+                serverSaid(error),
+              ),
       );
     }
     return false;

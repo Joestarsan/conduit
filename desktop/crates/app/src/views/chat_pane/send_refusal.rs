@@ -8,7 +8,7 @@ use conduit_protocol::{ErrorCode, MessageBlockDto, ModelList, QueueState};
 use crate::l10n::L10n;
 use crate::stores::chat::{ChatAction, EarlierMessages};
 use crate::stores::composer::{find_model, model_label};
-use crate::views::chat::error_words::failure_lines;
+use crate::views::chat::error_words::{failure_lines, with_server_words};
 use crate::views::words::tailscale_always_words;
 
 /// The send's refusal `args`: a comparison the core refused names its
@@ -73,6 +73,8 @@ fn known_words(args: &BTreeMap<String, String>, l10n: &L10n) -> Option<String> {
     match arg("reason") {
         Some("httpsOnly") => Some(l10n.server_takes_https_only()),
         Some("settingsUnread") => Some(l10n.settings_unread()),
+        // Its file is held anew: nothing is wrong with that.
+        Some("heldForAnother") => Some(l10n.desktop_channel_send_failed()),
         Some("answerFailure") => failure_lines(arg("failure")?, arg("name"), arg("words"), l10n)
             .map(|lines| lines.join(" ")),
         _ => tailscale_always_words(args, l10n),
@@ -106,6 +108,27 @@ pub fn or_by_code(
     }
 }
 
+/// `said`, or where that is no more than that it failed, what did: a notice stands over
+/// the whole chat. Not for what several actions share.
+pub fn or_by_action(said: String, action: ChatAction, l10n: &L10n) -> String {
+    if said != l10n.desktop_action_failed() {
+        return said;
+    }
+    let pressed = match action {
+        ChatAction::Edit => return l10n.desktop_channel_edit_failed(),
+        ChatAction::Delete => return l10n.desktop_channel_delete_failed(),
+        ChatAction::Prompt => return l10n.libre_chat_answer_failed(),
+        // `desktop_channel_send_failed` says that the words are lost.
+        ChatAction::Send => l10n.send(),
+        ChatAction::Regenerate => l10n.regenerate(),
+        ChatAction::Continue => l10n.desktop_continue_response(),
+        ChatAction::Copy => l10n.copy(),
+        ChatAction::Save => l10n.save_chat(),
+        _ => return said,
+    };
+    l10n.named_action_failed(&pressed)
+}
+
 /// Why whatever was asked for in a chat has no model to run on, by the
 /// refusal's `args` alone: a server that isn't reached, the chat's model gone,
 /// its backend not ready. `None` for anything else.
@@ -129,7 +152,7 @@ fn not_ready_text(reason: Option<&str>, l10n: &L10n) -> Option<String> {
         "directChatOtherModel" => l10n.chat_stays_on_device_needs_direct_model(),
         "modelCannotAnswer" => l10n.chat_model_cannot_answer(),
         "temporaryChatCannotGoOn" => l10n.temporary_chat_cannot_go_on(),
-        "modelsUnread" => l10n.unable_to_load_models(),
+        "modelsUnread" => l10n.voice_call_models_unread(),
         _ => return None,
     })
 }
@@ -137,7 +160,8 @@ fn not_ready_text(reason: Option<&str>, l10n: &L10n) -> Option<String> {
 /// What the window says when the chat's `action` failed: a send in the words
 /// above, any other that a file stopped (Regenerate) by that file's reason,
 /// or one that names a `model` and no reason (the chat's is gone), else
-/// [`super::failure_text`]'s.
+/// [`super::failure_text`]'s. Under a branch the server refused stands what it
+/// said, with its `name`.
 pub fn action_failure_text(
     action: ChatAction,
     reason: Option<&str>,
@@ -147,11 +171,21 @@ pub fn action_failure_text(
 ) -> String {
     match (action, reason) {
         (ChatAction::Send, _) => Some(send_failure_text(args, models, l10n)),
+        (ChatAction::Queue, Some("fileRefused")) => queued_file_refusal_text(args, l10n),
         (_, Some("fileRefused")) => file_refusal_text(args, l10n),
         (_, None) if args.contains_key("model") => Some(l10n.chat_backend_model_unavailable()),
         _ => known_words(args, l10n).or_else(|| not_ready_text(reason, l10n)),
     }
-    .unwrap_or_else(|| super::failure_text(action, reason, l10n))
+    .unwrap_or_else(|| {
+        let said = super::failure_text(action, reason, l10n);
+        match args.get("name") {
+            Some(name) if said == l10n.chat_fork_failed() => {
+                let words = args.get("detail").map(String::as_str);
+                with_server_words(said, Some(name), words, l10n)
+            }
+            _ => said,
+        }
+    })
 }
 
 /// Why a queue's batch was refused: in the app's words for a reason it knows
@@ -161,7 +195,7 @@ pub fn queue_refusal_text(queue: &QueueState, l10n: &L10n) -> String {
         .refusal_args
         .as_ref()
         .and_then(|args| match args.get("reason").map(String::as_str) {
-            Some("fileRefused") => file_refusal_text(args, l10n),
+            Some("fileRefused") => queued_file_refusal_text(args, l10n),
             Some("earlierMessagesNotSent") => EarlierMessages::of(args).map(|e| e.goes_to(l10n)),
             None if args.contains_key("model") => Some(l10n.chat_backend_model_unavailable()),
             reason => known_words(args, l10n).or_else(|| not_ready_text(reason, l10n)),
@@ -221,6 +255,16 @@ fn file_refusal_text(args: &BTreeMap<String, String>, l10n: &L10n) -> Option<Str
         "notRegenerated" => l10n.file_refusal_not_regenerated(),
         _ => return None,
     })
+}
+
+/// [`file_refusal_text`] for a file of a queued message, to which nothing can be
+/// attached again.
+fn queued_file_refusal_text(args: &BTreeMap<String, String>, l10n: &L10n) -> Option<String> {
+    if args.get("refusal").map(String::as_str) != Some("attachedForAnotherModel") {
+        return file_refusal_text(args, l10n);
+    }
+    let name = (args.get("name").cloned()).unwrap_or_else(|| l10n.attachment_label());
+    Some(l10n.queued_file_for_another_model(&name))
 }
 
 /// What is wrong with the attached file `name`, as its chip and its notice
@@ -408,6 +452,25 @@ mod tests {
         }
     }
 
+    /// A branch the server refused says what it said; one the app has a sentence for
+    /// says that alone.
+    #[test]
+    fn a_refused_branch_says_what_the_server_said() {
+        let l10n = L10n::new("en");
+        let said = |reason: &str| {
+            let args = BTreeMap::from([
+                ("reason".to_string(), reason.to_string()),
+                ("name".to_string(), "Harbour".to_string()),
+                ("detail".to_string(), "No tides today.".to_string()),
+            ]);
+            action_failure_text(ChatAction::Fork, Some(reason), &args, None, &l10n)
+        };
+        let words = l10n.answer_error_server_says("Harbour", "No tides today.");
+        let failed = l10n.chat_fork_failed();
+        assert_eq!(said("forkFailed"), format!("{failed}\n{words}"));
+        assert_eq!(said("forkForbidden"), l10n.chat_fork_forbidden());
+    }
+
     /// Continue Response refused for want of the account's settings says so;
     /// a reason this build does not know keeps the plain words.
     #[test]
@@ -447,6 +510,23 @@ mod tests {
             assert_eq!(by_code(said.clone()), said);
         }
         assert_eq!(or_by_code(plain.clone(), None, None, &l10n), plain);
+    }
+
+    /// A notice over the chat says what didn't work; a reason of its own stays.
+    #[test]
+    fn a_plain_failure_names_what_was_asked() {
+        let l10n = L10n::new("en");
+        let plain = l10n.desktop_action_failed();
+        let said = |action| or_by_action(plain.clone(), action, &l10n);
+        assert_eq!(said(ChatAction::Send), "“Send” didn't work. Try again.");
+        assert_eq!(said(ChatAction::Delete), "The message wasn't deleted.");
+        assert_eq!(
+            said(ChatAction::Regenerate),
+            "“Regenerate” didn't work. Try again."
+        );
+        assert_eq!(said(ChatAction::Queue), plain);
+        let away = l10n.desktop_couldnt_reach_server();
+        assert_eq!(or_by_action(away.clone(), ChatAction::Send, &l10n), away);
     }
 
     /// A chat kept on this computer, asked to go on with a server's model.
@@ -571,6 +651,18 @@ mod tests {
             ]),
             l10n.file_refusal_file_too_large("tides.txt", 8)
         );
+        // Nothing can be attached to a queued message again.
+        let other = [
+            ("reason", "fileRefused"),
+            ("refusal", "attachedForAnotherModel"),
+            ("name", "tides.txt"),
+        ];
+        let choose = l10n.queued_file_for_another_model("tides.txt");
+        assert_eq!(said(&other), choose);
+        let args = BTreeMap::from(other.map(|(k, v)| (k.to_string(), v.to_string())));
+        let send_now =
+            action_failure_text(ChatAction::Queue, Some("fileRefused"), &args, None, &l10n);
+        assert_eq!(send_now, choose);
         assert_eq!(
             said(&[("reason", "fileRefused"), ("refusal", "aLaterReason")]),
             "Sent as text"
@@ -582,7 +674,7 @@ mod tests {
         );
         assert_eq!(
             said(&[("reason", "modelsUnread")]),
-            l10n.unable_to_load_models()
+            l10n.voice_call_models_unread()
         );
         assert_eq!(
             said(&[("reason", "temporaryChatCannotGoOn")]),

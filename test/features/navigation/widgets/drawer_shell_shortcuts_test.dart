@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:conduit/features/navigation/providers/sidebar_providers.dart';
 import 'package:conduit/features/navigation/widgets/sidebar_page.dart';
 import 'package:conduit/l10n/app_localizations.dart';
+import 'package:conduit_core/services/api_service.dart' show DefaultModelUnread;
+import 'package:conduit_core/providers/chat_picks_session.dart';
 import 'package:conduit_core/providers/app_providers.dart';
 import 'package:conduit_core/models/folder.dart';
 import 'package:conduit_core/models/model.dart';
@@ -394,9 +396,11 @@ void main() {
     // With no default chosen the server is asked again, cache or not.
     (null, 'server-b', 'server-a', 'server-a', 1),
     (null, 'server-b', null, 'server-b', 1),
-    ('missing-model', 'server-b', 'server-a', 'server-b', 0),
+    ('missing-model', 'server-b', 'server-a', 'server-a', 1),
     (null, kHermesDefaultModelId, 'server-b', 'server-b', 1),
     (null, null, null, 'server-a', 1),
+    // The account's own settings can't be read, and its server names one.
+    (kHermesDefaultModelId, null, 'unread: server-b', 'server-b', 1),
   ]) {
     testWidgets(
       'Open WebUI creation resolves defaults: $appDefault / $cachedDefault / $serverDefault',
@@ -420,6 +424,9 @@ void main() {
             ],
             loadServerDefaultModel: () async {
               requests++;
+              if (serverDefault case final it? when it.startsWith('unread: ')) {
+                throw DefaultModelUnread(serverDefault: it.substring(8));
+              }
               return serverDefault;
             },
             shellChat: const Scaffold(body: Text('Chat content')),
@@ -538,29 +545,6 @@ void main() {
     });
   }
 
-  testWidgets('Open WebUI creation says when models failed to load', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(1024, 768);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(
-      sidebarTestBuildHarness(
-        controllers: SidebarTestSidebarHarnessControllers(),
-        modelsError: StateError('offline'),
-        shellChat: const Scaffold(body: Text('Chat content')),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(
-      find.byKey(const ValueKey<String>('sidebar-create-button')),
-    );
-    await tester.pumpAndSettle();
-    final l10n = AppLocalizations.of(tester.element(find.byType(SidebarPage)))!;
-    expect(find.text(l10n.failedToLoadModels), findsOneWidget);
-    expect(find.text(l10n.noModelsAvailable), findsNothing);
-  });
-
   for (final (models, superseded, expected) in [
     (true, false, PlatformNativeDrawerHandOffOutcome.committed),
     (false, false, PlatformNativeDrawerHandOffOutcome.failed),
@@ -579,6 +563,7 @@ void main() {
       await tester.pumpWidget(
         sidebarTestBuildHarness(
           controllers: SidebarTestSidebarHarnessControllers(),
+          settings: const AppSettings(defaultModel: kHermesDefaultModelId),
           hermesEnabled: true,
           models: [if (models) serverModel],
           loadServerDefaultModel: superseded
@@ -628,6 +613,50 @@ void main() {
     });
   }
 
+  for (final heard in [true, false]) {
+    testWidgets('New Chat starts at once while the server is slow to say its '
+        'usual model (known before: $heard)', (tester) async {
+      tester.view.physicalSize = const Size(1024, 768);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      const usual = Model(id: 'usual', name: 'Usual');
+      const other = Model(id: 'other', name: 'Other');
+      final slow = Completer<String?>();
+      var asked = 0;
+      await tester.pumpWidget(
+        sidebarTestBuildHarness(
+          controllers: SidebarTestSidebarHarnessControllers(),
+          models: const [other, usual],
+          loadServerDefaultModel: () async =>
+              heard && asked++ == 0 ? usual.id : await slow.future,
+          shellChat: const Scaffold(body: Text('Chat content')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(SidebarPage)),
+        listen: false,
+      );
+      if (heard) {
+        await container.read(defaultModelProvider.future);
+        expect(container.read(selectedModelProvider), usual);
+      }
+      container.read(selectedModelProvider.notifier).set(other);
+      final before = container.read(chatPicksSessionProvider);
+      asked = 1;
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sidebar-create-button')),
+      );
+      await tester.pump();
+      expect(container.read(chatPicksSessionProvider), isNot(same(before)));
+      expect(container.read(selectedModelProvider), heard ? usual : null);
+      slow.complete(usual.id);
+      await tester.pumpAndSettle();
+      expect(container.read(selectedModelProvider), usual);
+    });
+  }
+
   testWidgets('the native drawer\'s switcher sets the sidebar\'s history, '
       'and its Hermes New Chat starts a Hermes chat', (tester) async {
     tester.view.physicalSize = const Size(1024, 768);
@@ -661,37 +690,41 @@ void main() {
     expect(container.read(sidebarHistoryTabProvider), SidebarTabId.chats);
   });
 
-  testWidgets('a failed default retains an eligible selected model', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(1024, 768);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    const selected = Model(id: 'server-b', name: 'Server B');
-    await tester.pumpWidget(
-      sidebarTestBuildHarness(
-        controllers: SidebarTestSidebarHarnessControllers(),
-        models: const [
-          Model(id: 'server-a', name: 'Server A'),
-          selected,
-        ],
-        shellChat: const Scaffold(body: Text('Chat content')),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final container = ProviderScope.containerOf(
-      tester.element(find.byType(SidebarPage)),
-      listen: false,
-    );
-    container.read(selectedModelProvider.notifier).set(selected);
-    container.read(pendingFolderIdProvider.notifier).set('demo-folder');
-    await tester.tap(
-      find.byKey(const ValueKey<String>('sidebar-create-button')),
-    );
-    await tester.pumpAndSettle();
-    expect(container.read(selectedModelProvider)?.id, selected.id);
-    expect(container.read(pendingFolderIdProvider), isNull);
-  });
+  for (final hermes in [false, true]) {
+    testWidgets("New Chat takes the server's first model where none is named, "
+        "not the chat before's (Hermes default: $hermes)", (tester) async {
+      tester.view.physicalSize = const Size(1024, 768);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      const selected = Model(id: 'server-b', name: 'Server B');
+      await tester.pumpWidget(
+        sidebarTestBuildHarness(
+          controllers: SidebarTestSidebarHarnessControllers(),
+          settings: AppSettings(
+            defaultModel: hermes ? kHermesDefaultModelId : null,
+          ),
+          models: const [
+            Model(id: 'server-a', name: 'Server A'),
+            selected,
+          ],
+          shellChat: const Scaffold(body: Text('Chat content')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(SidebarPage)),
+        listen: false,
+      );
+      container.read(selectedModelProvider.notifier).set(selected);
+      container.read(pendingFolderIdProvider.notifier).set('demo-folder');
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sidebar-create-button')),
+      );
+      await tester.pumpAndSettle();
+      expect(container.read(selectedModelProvider)?.id, 'server-a');
+      expect(container.read(pendingFolderIdProvider), isNull);
+    });
+  }
 
   testWidgets('selecting a conversation cancels a delayed creation', (
     tester,
@@ -703,6 +736,7 @@ void main() {
     await tester.pumpWidget(
       sidebarTestBuildHarness(
         controllers: SidebarTestSidebarHarnessControllers(),
+        settings: const AppSettings(defaultModel: kHermesDefaultModelId),
         models: const [Model(id: 'server-model', name: 'Server model')],
         loadServerDefaultModel: () => result.future,
         shellChat: const Scaffold(body: Text('Chat content')),
@@ -821,7 +855,7 @@ void main() {
       await tester.pumpWidget(
         sidebarTestBuildHarness(
           controllers: SidebarTestSidebarHarnessControllers(),
-          settings: const AppSettings(defaultModel: 'preferred'),
+          settings: const AppSettings(defaultModel: kHermesDefaultModelId),
           pendingModels: result.future,
           shellChat: const Scaffold(body: Text('Chat content')),
         ),
@@ -862,6 +896,7 @@ void main() {
     await tester.pumpWidget(
       sidebarTestBuildHarness(
         controllers: SidebarTestSidebarHarnessControllers(),
+        settings: const AppSettings(defaultModel: kHermesDefaultModelId),
         hermesEnabled: true,
         models: [
           hermes,
@@ -901,6 +936,7 @@ void main() {
     await tester.pumpWidget(
       sidebarTestBuildHarness(
         controllers: SidebarTestSidebarHarnessControllers(),
+        settings: const AppSettings(defaultModel: kHermesDefaultModelId),
         models: const [Model(id: 'server-model', name: 'Server model')],
         loadServerDefaultModel: () => result.future,
         apiServerConfig: const ServerConfig(

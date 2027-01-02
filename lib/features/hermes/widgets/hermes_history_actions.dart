@@ -13,8 +13,9 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../l10n/app_localizations.dart';
+import '../../../shared/utils/chat_action_notices.dart';
 import '../../../shared/utils/ui_utils.dart';
-import 'hermes_session_tile.dart' show openHermesSession;
+import 'hermes_session_tile.dart' show openHermesSession, sameHermesConnection;
 
 /// What a Hermes reply's menu may offer for the chat's history.
 typedef HermesReplyHistoryActions = ({bool branch, bool undo});
@@ -60,6 +61,7 @@ Future<void> branchHermesChatFromMessage(
 ) async {
   final l10n = AppLocalizations.of(context)!;
   final report = Navigator.of(context, rootNavigator: true).context;
+  final isSame = sameHermesConnection(context);
   final conversation = ref.read(activeConversationProvider);
   final sessionId = conversation?.metadata['hermesSessionId'];
   if (conversation == null || sessionId is! String) return;
@@ -69,6 +71,8 @@ Future<void> branchHermesChatFromMessage(
   // A chat chosen while the branch is made wins: the branch waits in the
   // list.
   final navigation = ref.read(hermesSessionNavigationEpochProvider);
+  final copied = startHermesSessionCopy(context, sessionId);
+  if (copied == null) return;
   try {
     final branch = await ref
         .read(hermesSessionsProvider.notifier)
@@ -90,14 +94,17 @@ Future<void> branchHermesChatFromMessage(
       transcript: branch.transcript,
     );
   } catch (error) {
+    copied();
     DebugLogger.error(
       'branch-from-message-failed',
       scope: 'hermes/sessions',
       data: {'errorType': error.runtimeType.toString()},
     );
-    if (report.mounted) {
+    if (report.mounted && isSame()) {
       UiUtils.showMessage(report, l10n.hermesBranchFailed, isError: true);
     }
+  } finally {
+    copied();
   }
 }
 
@@ -109,18 +116,27 @@ Future<void> undoLastHermesTurnInChat(BuildContext context) async {
   // the app's providers, not the reply's.
   final report = Navigator.of(context, rootNavigator: true).context;
   final providers = ProviderScope.containerOf(context, listen: false);
+  final sessionId = providers
+      .read(activeConversationProvider)
+      ?.metadata['hermesSessionId'];
+  if (sessionId is! String) return;
+  final ended = startHermesUndo(context, sessionId);
+  if (ended == null) return;
+  final isSame = sameHermesConnection(context);
   try {
     final undone = await undoLastHermesTurn(providers);
-    if (undone && report.mounted) {
+    ended();
+    if (undone && report.mounted && isSame()) {
       UiUtils.showMessage(report, l10n.hermesUndoLastTurnDone);
     }
   } catch (error) {
+    ended();
     DebugLogger.error(
       'undo-last-turn-failed',
       scope: 'hermes/sessions',
       data: {'errorType': error.runtimeType.toString()},
     );
-    if (report.mounted) {
+    if (report.mounted && isSame()) {
       UiUtils.showMessage(report, l10n.hermesUndoLastTurnFailed, isError: true);
     }
   }

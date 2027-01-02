@@ -149,6 +149,8 @@ void main() {
             _Certifying.new,
           ),
           appDatabaseProvider.overrideWith((ref) => active),
+          apiServiceProvider.overrideWithValue(null),
+          isOnlineProvider.overrideWithValue(true),
           notesListProvider.overrideWith(_NoNotes.new),
           currentUserProvider2.overrideWithValue(null),
           // Who is in charge, as the account scope reads it; the switches
@@ -1319,16 +1321,11 @@ void main() {
     await paths.asked;
     await PreferencesStore.put(PreferenceKeys.activeServerId, 'server-b');
     release.complete();
-    await expectLater(
-      adding,
-      throwsA(
-        isA<RpcError>().having(
-          (e) => e.code,
-          'code',
-          ConduitErrorCodes.sessionExpired,
-        ),
-      ),
-    );
+    expect((await adding).recordings, isEmpty);
+
+    // It is kept for A, which finds it in the note again.
+    await PreferencesStore.put(PreferenceKeys.activeServerId, 'server-a');
+    expect((await notes.recordings('kiln-log')).recordings, hasLength(1));
   });
 }
 

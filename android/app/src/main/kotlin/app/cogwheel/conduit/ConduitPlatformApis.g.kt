@@ -360,10 +360,7 @@ enum class PlatformNativeScreen(val raw: Int) {
 
 /** How a native screen ended. */
 enum class PlatformNativeScreenExit(val raw: Int) {
-  /**
-   * Not shown: this build or platform has no such screen, or another native
-   * screen is up.
-   */
+  /** Not shown: no such screen here, or another native screen is up. */
   UNAVAILABLE(0),
   /** The person went back. */
   CLOSED(1),
@@ -476,8 +473,6 @@ enum class PlatformNativeChatTemporaryAction(val raw: Int) {
 }
 
 /**
- * What the native chat page shows of the app's open chat: what Flutter's
- * top bar works out, and how the page looks.
  * What Flutter's composer knows of the draft it names
  * ([PlatformNativeChatPageState.draftChatId]).
  */
@@ -1861,10 +1856,7 @@ data class PlatformNativeSheetItem (
   val checked: Boolean? = null,
   /** Draws the row in the accent color, as an action. */
   val accent: Boolean? = null,
-  /**
-   * Draws the row as the sheet's profile summary: its large avatar beside
-   * the row's own title and subtitle.
-   */
+  /** The sheet's profile summary: a large avatar beside title and subtitle. */
   val usesProfileAvatar: Boolean? = null,
   val filterAllLabel: String? = null,
   /** Asked before the row acts; the row's title confirms. */
@@ -2416,10 +2408,7 @@ data class PlatformNativeSheetDetail (
   /** A bar button that closes the sheet and then sends this action. */
   val trailingActionId: String? = null,
   val trailingActionSfSymbol: String? = null,
-  /**
-   * With it, the bar button pushes this page, as a row leading to it
-   * would, rather than sending [trailingActionId].
-   */
+  /** With it, the bar button pushes this page and sends no action. */
   val trailingActionDetailId: String? = null,
   /**
    * What the page asks before its unsaved changes are dropped, by Back,
@@ -2433,6 +2422,8 @@ data class PlatformNativeSheetDetail (
   val busy: Boolean? = null,
   /** Read out by assistive technology as the page is described with it. */
   val announcement: String? = null,
+  /** The row that says [announcement], shown over the page, not in its list. */
+  val notice: PlatformNativeSheetItem? = null,
   /**
    * Holds changes not yet saved, made on this page or on the pages it
    * leads to: leaving asks the discard question.
@@ -2463,10 +2454,11 @@ data class PlatformNativeSheetDetail (
       val discardCancelLabel = pigeonVar_list[14] as String?
       val busy = pigeonVar_list[15] as Boolean?
       val announcement = pigeonVar_list[16] as String?
-      val edited = pigeonVar_list[17] as Boolean?
-      val search = pigeonVar_list[18] as PlatformNativeSheetSearch?
-      val calendar = pigeonVar_list[19] as PlatformNativeSheetMonthCalendar?
-      return PlatformNativeSheetDetail(id, title, subtitle, items, sections, confirmActionId, confirmActionLabel, maxHeightFraction, trailingActionId, trailingActionSfSymbol, trailingActionDetailId, discardTitle, discardMessage, discardConfirmLabel, discardCancelLabel, busy, announcement, edited, search, calendar)
+      val notice = pigeonVar_list[17] as PlatformNativeSheetItem?
+      val edited = pigeonVar_list[18] as Boolean?
+      val search = pigeonVar_list[19] as PlatformNativeSheetSearch?
+      val calendar = pigeonVar_list[20] as PlatformNativeSheetMonthCalendar?
+      return PlatformNativeSheetDetail(id, title, subtitle, items, sections, confirmActionId, confirmActionLabel, maxHeightFraction, trailingActionId, trailingActionSfSymbol, trailingActionDetailId, discardTitle, discardMessage, discardConfirmLabel, discardCancelLabel, busy, announcement, notice, edited, search, calendar)
     }
   }
   fun toList(): List<Any?> {
@@ -2488,6 +2480,7 @@ data class PlatformNativeSheetDetail (
       discardCancelLabel,
       busy,
       announcement,
+      notice,
       edited,
       search,
       calendar,
@@ -2501,7 +2494,7 @@ data class PlatformNativeSheetDetail (
       return true
     }
     val other = other as PlatformNativeSheetDetail
-    return ConduitPlatformApisPigeonUtils.deepEquals(this.id, other.id) && ConduitPlatformApisPigeonUtils.deepEquals(this.title, other.title) && ConduitPlatformApisPigeonUtils.deepEquals(this.subtitle, other.subtitle) && ConduitPlatformApisPigeonUtils.deepEquals(this.items, other.items) && ConduitPlatformApisPigeonUtils.deepEquals(this.sections, other.sections) && ConduitPlatformApisPigeonUtils.deepEquals(this.confirmActionId, other.confirmActionId) && ConduitPlatformApisPigeonUtils.deepEquals(this.confirmActionLabel, other.confirmActionLabel) && ConduitPlatformApisPigeonUtils.deepEquals(this.maxHeightFraction, other.maxHeightFraction) && ConduitPlatformApisPigeonUtils.deepEquals(this.trailingActionId, other.trailingActionId) && ConduitPlatformApisPigeonUtils.deepEquals(this.trailingActionSfSymbol, other.trailingActionSfSymbol) && ConduitPlatformApisPigeonUtils.deepEquals(this.trailingActionDetailId, other.trailingActionDetailId) && ConduitPlatformApisPigeonUtils.deepEquals(this.discardTitle, other.discardTitle) && ConduitPlatformApisPigeonUtils.deepEquals(this.discardMessage, other.discardMessage) && ConduitPlatformApisPigeonUtils.deepEquals(this.discardConfirmLabel, other.discardConfirmLabel) && ConduitPlatformApisPigeonUtils.deepEquals(this.discardCancelLabel, other.discardCancelLabel) && ConduitPlatformApisPigeonUtils.deepEquals(this.busy, other.busy) && ConduitPlatformApisPigeonUtils.deepEquals(this.announcement, other.announcement) && ConduitPlatformApisPigeonUtils.deepEquals(this.edited, other.edited) && ConduitPlatformApisPigeonUtils.deepEquals(this.search, other.search) && ConduitPlatformApisPigeonUtils.deepEquals(this.calendar, other.calendar)
+    return ConduitPlatformApisPigeonUtils.deepEquals(this.id, other.id) && ConduitPlatformApisPigeonUtils.deepEquals(this.title, other.title) && ConduitPlatformApisPigeonUtils.deepEquals(this.subtitle, other.subtitle) && ConduitPlatformApisPigeonUtils.deepEquals(this.items, other.items) && ConduitPlatformApisPigeonUtils.deepEquals(this.sections, other.sections) && ConduitPlatformApisPigeonUtils.deepEquals(this.confirmActionId, other.confirmActionId) && ConduitPlatformApisPigeonUtils.deepEquals(this.confirmActionLabel, other.confirmActionLabel) && ConduitPlatformApisPigeonUtils.deepEquals(this.maxHeightFraction, other.maxHeightFraction) && ConduitPlatformApisPigeonUtils.deepEquals(this.trailingActionId, other.trailingActionId) && ConduitPlatformApisPigeonUtils.deepEquals(this.trailingActionSfSymbol, other.trailingActionSfSymbol) && ConduitPlatformApisPigeonUtils.deepEquals(this.trailingActionDetailId, other.trailingActionDetailId) && ConduitPlatformApisPigeonUtils.deepEquals(this.discardTitle, other.discardTitle) && ConduitPlatformApisPigeonUtils.deepEquals(this.discardMessage, other.discardMessage) && ConduitPlatformApisPigeonUtils.deepEquals(this.discardConfirmLabel, other.discardConfirmLabel) && ConduitPlatformApisPigeonUtils.deepEquals(this.discardCancelLabel, other.discardCancelLabel) && ConduitPlatformApisPigeonUtils.deepEquals(this.busy, other.busy) && ConduitPlatformApisPigeonUtils.deepEquals(this.announcement, other.announcement) && ConduitPlatformApisPigeonUtils.deepEquals(this.notice, other.notice) && ConduitPlatformApisPigeonUtils.deepEquals(this.edited, other.edited) && ConduitPlatformApisPigeonUtils.deepEquals(this.search, other.search) && ConduitPlatformApisPigeonUtils.deepEquals(this.calendar, other.calendar)
   }
 
   override fun hashCode(): Int {
@@ -2523,13 +2516,14 @@ data class PlatformNativeSheetDetail (
     result = 31 * result + ConduitPlatformApisPigeonUtils.deepHash(this.discardCancelLabel)
     result = 31 * result + ConduitPlatformApisPigeonUtils.deepHash(this.busy)
     result = 31 * result + ConduitPlatformApisPigeonUtils.deepHash(this.announcement)
+    result = 31 * result + ConduitPlatformApisPigeonUtils.deepHash(this.notice)
     result = 31 * result + ConduitPlatformApisPigeonUtils.deepHash(this.edited)
     result = 31 * result + ConduitPlatformApisPigeonUtils.deepHash(this.search)
     result = 31 * result + ConduitPlatformApisPigeonUtils.deepHash(this.calendar)
     return result
   }
   override fun toString(): String {
-    return "PlatformNativeSheetDetail(id=$id, title=$title, subtitle=$subtitle, items=$items, sections=$sections, confirmActionId=$confirmActionId, confirmActionLabel=$confirmActionLabel, maxHeightFraction=$maxHeightFraction, trailingActionId=$trailingActionId, trailingActionSfSymbol=$trailingActionSfSymbol, trailingActionDetailId=$trailingActionDetailId, discardTitle=$discardTitle, discardMessage=$discardMessage, discardConfirmLabel=$discardConfirmLabel, discardCancelLabel=$discardCancelLabel, busy=$busy, announcement=$announcement, edited=$edited, search=$search, calendar=$calendar)"
+    return "PlatformNativeSheetDetail(id=$id, title=$title, subtitle=$subtitle, items=$items, sections=$sections, confirmActionId=$confirmActionId, confirmActionLabel=$confirmActionLabel, maxHeightFraction=$maxHeightFraction, trailingActionId=$trailingActionId, trailingActionSfSymbol=$trailingActionSfSymbol, trailingActionDetailId=$trailingActionDetailId, discardTitle=$discardTitle, discardMessage=$discardMessage, discardConfirmLabel=$discardConfirmLabel, discardCancelLabel=$discardCancelLabel, busy=$busy, announcement=$announcement, notice=$notice, edited=$edited, search=$search, calendar=$calendar)"
   }
 }
 
@@ -2659,10 +2653,7 @@ data class PlatformNativeSheetCalendarMark (
 data class PlatformNativeSheetSearch (
   val id: String,
   val placeholder: String? = null,
-  /**
-   * The query the page's rows answer; the field keeps text being typed
-   * unless this changes.
-   */
+  /** The query the page's rows answer; typing stays unless this changes. */
   val value: String
 )
  {
@@ -2862,10 +2853,7 @@ data class PlatformNativeSheetModelSelectorRequest (
   val allowsCustomReasoningEffort: Boolean,
   val customReasoningEffortTitle: String,
   val customReasoningEffortHint: String,
-  /**
-   * The selected model's own settings (a coding agent's effort or service
-   * tier), one row each.
-   */
+  /** The selected model's own settings (effort, service tier), a row each. */
   val modelControls: List<PlatformNativeSheetModelControl>,
   /** What a control's row says while nothing is picked and it has no default. */
   val modelControlDefaultTitle: String
@@ -4571,7 +4559,11 @@ data class PlatformNativeChatTrayItem (
   }
 }
 
-/** Generated class from Pigeon that represents data sent in messages. */
+/**
+ * What the native chat page shows of the app's open chat, and how it looks.
+ *
+ * Generated class from Pigeon that represents data sent in messages.
+ */
 data class PlatformNativeChatPageState (
   /**
    * The app's open chat, as the protocol's `chats.list` names it; null on
@@ -4598,10 +4590,7 @@ data class PlatformNativeChatPageState (
    */
   val temporaryAction: PlatformNativeChatTemporaryAction,
   val temporaryActionEnabled: Boolean,
-  /**
-   * The top bar offers Computer: the chosen terminal has a desktop or a
-   * browser.
-   */
+  /** The top bar offers Computer: the terminal has a desktop or a browser. */
   val computer: Boolean,
   /** The top bar offers New Chat: there is a chat or a message to leave. */
   val showsNewChat: Boolean,
@@ -6991,7 +6980,9 @@ interface NativeDropdownHostApi {
   fun show(request: PlatformDropdownRequest, callback: (Result<String?>) -> Unit)
   /** Prepares native menu presentation and reports availability. */
   fun initializeContextMenu(): Boolean
-  fun showContextMenu(requestId: Long, request: PlatformDropdownRequest, previewPng: ByteArray, callback: (Result<String?>) -> Unit)
+  fun showContextMenu(id: Long, menu: PlatformDropdownRequest, png: ByteArray, callback: (Result<String?>) -> Unit)
+  /** Answers as that menu starts to close, or with [gone] once it is gone. */
+  fun contextMenuCloses(id: Long, gone: Boolean, callback: (Result<Unit>) -> Unit)
   fun cancelContextMenu(requestId: Long)
 
   companion object {
@@ -7043,16 +7034,36 @@ interface NativeDropdownHostApi {
         if (api != null) {
           channel.setMessageHandler { message, reply ->
             val args = message as List<Any?>
-            val requestIdArg = args[0] as Long
-            val requestArg = args[1] as PlatformDropdownRequest
-            val previewPngArg = args[2] as ByteArray
-            api.showContextMenu(requestIdArg, requestArg, previewPngArg) { result: Result<String?> ->
+            val idArg = args[0] as Long
+            val menuArg = args[1] as PlatformDropdownRequest
+            val pngArg = args[2] as ByteArray
+            api.showContextMenu(idArg, menuArg, pngArg) { result: Result<String?> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(ConduitPlatformApisPigeonUtils.wrapError(error))
               } else {
                 val data = result.getOrNull()
                 reply.reply(ConduitPlatformApisPigeonUtils.wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.conduit.NativeDropdownHostApi.contextMenuCloses$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val idArg = args[0] as Long
+            val goneArg = args[1] as Boolean
+            api.contextMenuCloses(idArg, goneArg) { result: Result<Unit> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(ConduitPlatformApisPigeonUtils.wrapError(error))
+              } else {
+                reply.reply(ConduitPlatformApisPigeonUtils.wrapResult(null))
               }
             }
           }
@@ -7128,10 +7139,7 @@ interface NativeImageViewerHostApi {
  * Generated interface from Pigeon that represents a handler of messages from Flutter.
  */
 interface NativeScreenHostApi {
-  /**
-   * Completes once the screen has gone, saying how, so Flutter acts after
-   * it is off screen.
-   */
+  /** Completes once the screen is off, saying how: Flutter acts after that. */
   fun present(request: PlatformNativeScreenRequest, callback: (Result<PlatformNativeScreenResult>) -> Unit)
   /**
    * Takes the screen shown away at once, if there is one: Flutter has gone
@@ -8264,6 +8272,23 @@ class NativeSheetFlutterApi(private val binaryMessenger: BinaryMessenger, privat
       }
     }
   }
+  fun onQuestionShown(idArg: String, callback: (Result<Unit>) -> Unit)
+{
+    val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
+    val channelName = "dev.flutter.pigeon.conduit.NativeSheetFlutterApi.onQuestionShown$separatedMessageChannelSuffix"
+    val channel = BasicMessageChannel<Any?>(binaryMessenger, channelName, codec)
+    channel.send(listOf(idArg)) {
+      if (it is List<*>) {
+        if (it.size > 1) {
+          callback(Result.failure(FlutterError(it[0] as String, it[1] as? String, it[2])))
+        } else {
+          callback(Result.success(Unit))
+        }
+      } else {
+        callback(Result.failure(ConduitPlatformApisPigeonUtils.createConnectionError(channelName)))
+      }
+    }
+  }
   fun onDetailAppeared(eventArg: PlatformNativeSheetDetailAppearedEvent, callback: (Result<Unit>) -> Unit)
 {
     val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
@@ -8367,6 +8392,27 @@ class NativeSheetFlutterApi(private val binaryMessenger: BinaryMessenger, privat
       }
     }
   }
+  /** Whether the open result sheet closes with [result]; else its rows say why. */
+  fun mayConfirmSheet(resultArg: PlatformNativeSheetActionResult, callback: (Result<Boolean>) -> Unit)
+{
+    val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
+    val channelName = "dev.flutter.pigeon.conduit.NativeSheetFlutterApi.mayConfirmSheet$separatedMessageChannelSuffix"
+    val channel = BasicMessageChannel<Any?>(binaryMessenger, channelName, codec)
+    channel.send(listOf(resultArg)) {
+      if (it is List<*>) {
+        if (it.size > 1) {
+          callback(Result.failure(FlutterError(it[0] as String, it[1] as? String, it[2])))
+        } else if (it[0] == null) {
+          callback(Result.failure(FlutterError("null-error", "Flutter api returned null value for non-null return value.", "")))
+        } else {
+          val output = it[0] as Boolean
+          callback(Result.success(output))
+        }
+      } else {
+        callback(Result.failure(ConduitPlatformApisPigeonUtils.createConnectionError(channelName)))
+      }
+    }
+  }
   /** Whether sign-in [sessionId]'s main frame may load [url]; null ends it. */
   fun webSignInAllowsNavigation(sessionIdArg: String, urlArg: String, callback: (Result<Boolean?>) -> Unit)
 {
@@ -8386,10 +8432,7 @@ class NativeSheetFlutterApi(private val binaryMessenger: BinaryMessenger, privat
       }
     }
   }
-  /**
-   * Whether sign-in [sessionId]'s web view, having loaded [url], should
-   * run its check.
-   */
+  /** Whether sign-in [sessionId] should run its check on the loaded [url]. */
   fun webSignInChecksPage(sessionIdArg: String, urlArg: String, callback: (Result<Boolean>) -> Unit)
 {
     val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""

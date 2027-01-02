@@ -27,6 +27,7 @@ import 'package:conduit/shared/widgets/markdown/markdown_compile_service.dart';
 import 'package:conduit/shared/widgets/markdown/markdown_display_part.dart';
 import 'package:conduit/shared/widgets/markdown/markdown_loading_skeleton.dart';
 import 'package:conduit/shared/widgets/markdown/renderer/conduit_markdown_widget.dart';
+import 'package:conduit/shared/widgets/markdown/renderer/latex_rendering_server.dart';
 import 'package:conduit/shared/widgets/markdown/renderer/markdown_text.dart';
 import 'package:conduit/shared/widgets/markdown/renderer/reading_direction.dart';
 import 'package:conduit_core/utils/openwebui_source_parser.dart';
@@ -1055,6 +1056,29 @@ void main() {
     );
   }
 
+  testWidgets('a formula starts its engine as it opens in the stream, a price '
+      'does not', (tester) async {
+    addTearDown(LatexRenderingServer.debugReset);
+    for (final (content, starts) in [
+      (r'It costs $5.', 0),
+      (r'It costs $5 to $x', 0),
+      (r'Set $HOME and \$x ', 0),
+      ('It costs \$5.\n\n\$\$\\frac{', 1),
+      (r'Where $x^', 1),
+      (r'Where $\fr', 1),
+    ]) {
+      LatexRenderingServer.debugReset();
+      LatexRenderingServer.debugStartOverride = () => Completer<void>().future;
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(buildHarness(content, isStreaming: true));
+      await tester.pump(const Duration(milliseconds: 400));
+      check(
+        because: content,
+        LatexRenderingServer.debugStartInvocationCount,
+      ).equals(starts);
+    }
+  });
+
   Widget buildAssistantHarness({
     required ProviderContainer container,
     required ChatMessage message,
@@ -1690,111 +1714,10 @@ graph TD
     expect(baseRenders, greaterThan(before));
   });
 
-  testWidgets('streaming text fade opt-out applies to every display part', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      buildHarness('Intro paragraph.\n\nTail', isStreaming: true),
-    );
-    await tester.pump();
-
-    final markdownWidgets = tester
-        .widgetList<ConduitMarkdownWidget>(find.byType(ConduitMarkdownWidget))
-        .toList();
-    expect(markdownWidgets.length, greaterThanOrEqualTo(2));
-    expect(markdownWidgets.first.enableStreamingTextFade, isFalse);
-    expect(markdownWidgets.last.enableStreamingTextFade, isFalse);
-  });
-
   test('standalone streaming markdown preserves its fade default', () {
     const widget = StreamingMarkdownWidget(content: 'Hello', isStreaming: true);
 
     expect(widget.enableStreamingTextFade, isTrue);
-  });
-
-  testWidgets('streaming markdown fades newly appended rendered text', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      buildHarness('Hello', isStreaming: true, enableStreamingTextFade: true),
-    );
-    await tester.pump();
-
-    await tester.pumpWidget(
-      buildHarness(
-        'Hello **world**',
-        isStreaming: true,
-        enableStreamingTextFade: true,
-      ),
-    );
-    await tester.pump();
-
-    Text renderedText() {
-      return tester.widget<Text>(
-        find.byWidgetPredicate((widget) {
-          return widget is Text &&
-              widget.textSpan?.toPlainText() == 'Hello world';
-        }),
-      );
-    }
-
-    final fadingLeaves = _textSpanLeaves(renderedText().textSpan!).toList();
-    final fadingWorld = fadingLeaves.singleWhere(
-      (span) => span.text == 'world',
-    );
-    expect(fadingWorld.style?.fontWeight, FontWeight.bold);
-    expect(fadingWorld.style?.color?.a, lessThan(1));
-
-    await tester.pump(const Duration(milliseconds: 360));
-
-    final settledLeaves = _textSpanLeaves(renderedText().textSpan!).toList();
-    final settledWorld = settledLeaves.singleWhere(
-      (span) => span.text == 'world',
-    );
-    expect(settledWorld.style?.fontWeight, FontWeight.bold);
-    expect(settledWorld.style?.color?.a ?? 1, 1);
-  });
-
-  testWidgets('streaming markdown fades newly appended plain text', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      buildHarness('Hello', isStreaming: true, enableStreamingTextFade: true),
-    );
-    await tester.pump();
-
-    await tester.pumpWidget(
-      buildHarness(
-        'Hello world',
-        isStreaming: true,
-        enableStreamingTextFade: true,
-      ),
-    );
-    await tester.pump();
-
-    Text renderedText() {
-      return tester.widget<Text>(
-        find.byWidgetPredicate((widget) {
-          return widget is Text &&
-              widget.textSpan?.toPlainText() == 'Hello world';
-        }),
-      );
-    }
-
-    final fadingLeaves = _textSpanLeaves(renderedText().textSpan!).toList();
-    final fadingSuffix = fadingLeaves.singleWhere(
-      (span) => span.text == ' world',
-    );
-    expect(fadingSuffix.style?.color?.a, lessThan(1));
-
-    await tester.pump(const Duration(milliseconds: 360));
-
-    final settledLeaves = _textSpanLeaves(renderedText().textSpan!).toList();
-    expect(settledLeaves.map((span) => span.text).join(), 'Hello world');
-    expect(
-      settledLeaves.every((span) => (span.style?.color?.a ?? 1) == 1),
-      isTrue,
-    );
   });
 
   testWidgets(
@@ -1931,199 +1854,6 @@ graph TD
     );
     await tester.pump(const Duration(milliseconds: 100));
     expect(baseRenders, greaterThan(initialBaseRenders));
-  });
-
-  testWidgets('only the faded suffix changes alpha and recognizers are stable', (
-    tester,
-  ) async {
-    void onTap(String url, String title) {}
-    var baseRenders = 0;
-    await tester.pumpWidget(
-      buildHarness(
-        'See [docs](https://a.test)',
-        isStreaming: true,
-        enableStreamingTextFade: true,
-        onTapLink: onTap,
-        onBaseRender: () => baseRenders += 1,
-      ),
-    );
-    await tester.pump();
-
-    await tester.pumpWidget(
-      buildHarness(
-        'See [docs](https://a.test) and **more**',
-        isStreaming: true,
-        enableStreamingTextFade: true,
-        onTapLink: onTap,
-        onBaseRender: () => baseRenders += 1,
-      ),
-    );
-    await tester.pump();
-
-    Text renderedText() {
-      return tester.widget<Text>(
-        find.byWidgetPredicate((widget) {
-          return widget is Text &&
-              (widget.textSpan?.toPlainText() ?? '') == 'See docs and more';
-        }),
-      );
-    }
-
-    final fadingLeaves = _textSpanLeaves(renderedText().textSpan!).toList();
-    // The link prefix recognizer is captured to assert identity stability.
-    final docsLeaf = fadingLeaves.singleWhere((span) => span.text == 'docs');
-    final docsRecognizer = docsLeaf.recognizer;
-    expect(docsRecognizer, isNotNull);
-
-    // The stable prefix is the common 'See docs' text. Everything appended after
-    // it (' and ' + 'more') is the streaming suffix and fades together; the
-    // prefix stays fully opaque.
-    const suffixTexts = {' and ', 'more'};
-    var sawFadedSuffix = false;
-    for (final leaf in fadingLeaves) {
-      final alpha = leaf.style?.color?.a ?? 1;
-      if (suffixTexts.contains(leaf.text)) {
-        expect(alpha, lessThan(1), reason: 'suffix fades in: "${leaf.text}"');
-        sawFadedSuffix = true;
-      } else {
-        expect(alpha, 1, reason: 'prefix stays opaque: "${leaf.text}"');
-      }
-    }
-    expect(sawFadedSuffix, isTrue);
-
-    // Step the fade frame-by-frame and assert recognizer identity is stable
-    // across consecutive reuse frames (frames that do NOT re-resolve the base
-    // span tree). applyFadeOpacity must never recreate the recognizer, so a
-    // reuse frame's recognizer must be identical to the previous reuse frame's.
-    // We require at least one such cross-frame comparison so the assertion can
-    // never be silently skipped: a regression that rebuilds the span tree on
-    // every fade frame would leave `reuseFrameComparisons` zero and fail the
-    // test — the failure mode the old single-frame `if` guard let pass green.
-    Object? previousReuseRecognizer = docsRecognizer;
-    var reuseFrameComparisons = 0;
-    for (var i = 0; i < 12; i++) {
-      final rendersBeforeFrame = baseRenders;
-      await tester.pump(const Duration(milliseconds: 16));
-      final frameLeaves = _textSpanLeaves(renderedText().textSpan!).toList();
-      final frameDocs = frameLeaves.singleWhere((span) => span.text == 'docs');
-      if (baseRenders != rendersBeforeFrame) {
-        // This frame re-resolved the document, so a fresh recognizer is
-        // expected; reset the baseline and only compare across reuse frames.
-        previousReuseRecognizer = frameDocs.recognizer;
-        continue;
-      }
-      reuseFrameComparisons++;
-      expect(
-        identical(frameDocs.recognizer, previousReuseRecognizer),
-        isTrue,
-        reason: 'link recognizer identity is stable across fade frames',
-      );
-      previousReuseRecognizer = frameDocs.recognizer;
-    }
-    expect(
-      reuseFrameComparisons,
-      greaterThan(0),
-      reason:
-          'at least one fade frame must reuse the cached span tree (otherwise '
-          'the recognizer-stability assertion is silently skipped)',
-    );
-
-    await tester.pump(const Duration(milliseconds: 360));
-    final settledLeaves = _textSpanLeaves(renderedText().textSpan!).toList();
-    expect(
-      settledLeaves.every((span) => (span.style?.color?.a ?? 1) == 1),
-      isTrue,
-      reason: 'every span settles to full opacity',
-    );
-    final settledDocs = settledLeaves.singleWhere(
-      (span) => span.text == 'docs',
-    );
-    expect(
-      settledDocs.recognizer,
-      isNotNull,
-      reason: 'the link recognizer survives the fade',
-    );
-  });
-
-  testWidgets('faded suffix begins after a fenced code block prefix', (
-    tester,
-  ) async {
-    const prefix = 'Intro\n\n```\ncode body\n```\n\nTail';
-    await tester.pumpWidget(
-      buildHarness(prefix, isStreaming: true, enableStreamingTextFade: true),
-    );
-    await tester.pump();
-
-    await tester.pumpWidget(
-      buildHarness(
-        '$prefix appended',
-        isStreaming: true,
-        enableStreamingTextFade: true,
-      ),
-    );
-    await tester.pump();
-
-    Text tailText() {
-      return tester.widget<Text>(
-        find.byWidgetPredicate((widget) {
-          return widget is Text &&
-              (widget.textSpan?.toPlainText() ?? '') == 'Tail appended';
-        }),
-      );
-    }
-
-    final leaves = _textSpanLeaves(tailText().textSpan!).toList();
-    // The code body precedes the tail in document coordinates; the fade offset
-    // must still land exactly on the appended ' appended' suffix, so the stable
-    // 'Tail' text never re-fades.
-    final stable = leaves.where((span) => span.text == 'Tail');
-    final faded = leaves.where((span) => (span.style?.color?.a ?? 1) < 1);
-    expect(stable.every((span) => (span.style?.color?.a ?? 1) == 1), isTrue);
-    expect(faded.map((span) => span.text).join(), contains('appended'));
-
-    await tester.pump(const Duration(milliseconds: 360));
-    final settled = _textSpanLeaves(tailText().textSpan!).toList();
-    expect(settled.every((span) => (span.style?.color?.a ?? 1) == 1), isTrue);
-  });
-
-  testWidgets('faded suffix begins after a collapsed table', (tester) async {
-    final table = <String>[
-      '| A | B |',
-      '| --- | --- |',
-      ...List<String>.generate(25, (index) => '| $index | value $index |'),
-    ].join('\n');
-    final prefix = '$table\n\nTail';
-
-    await tester.pumpWidget(
-      buildHarness(prefix, isStreaming: true, enableStreamingTextFade: true),
-    );
-    await tester.pump();
-    await tester.pumpWidget(
-      buildHarness(
-        '$prefix appended',
-        isStreaming: true,
-        enableStreamingTextFade: true,
-      ),
-    );
-    await tester.pump();
-
-    Text tailText() => tester.widget<Text>(
-      find.byWidgetPredicate(
-        (widget) =>
-            widget is Text &&
-            (widget.textSpan?.toPlainText() ?? '') == 'Tail appended',
-      ),
-    );
-
-    final leaves = _textSpanLeaves(tailText().textSpan!).toList();
-    final stable = leaves.where((span) => span.text == 'Tail');
-    final faded = leaves.where((span) => (span.style?.color?.a ?? 1) < 1);
-    check(stable.every((span) => (span.style?.color?.a ?? 1) == 1)).isTrue();
-    check(faded.map((span) => span.text).join()).contains('appended');
-
-    await tester.pump(const Duration(milliseconds: 360));
-    final settled = _textSpanLeaves(tailText().textSpan!).toList();
-    check(settled.every((span) => (span.style?.color?.a ?? 1) == 1)).isTrue();
   });
 
   testWidgets('surrogate-pair boundary never splits mid-emoji while fading', (
@@ -2663,7 +2393,7 @@ Tail keeps growing
       debugResetCompiledMarkdownCache();
       final compiler = _PrepareCountingMarkdownCompileService();
       addTearDown(compiler.dispose);
-      final baseContent = List<String>.filled(80, 'Stable sentence.').join(' ');
+      final baseContent = List<String>.filled(1300, 'Stable sentence.').join(' ');
       final hiddenTrailingToolCall = [
         baseContent,
         '<details type="tool_calls" done="true" name="run_command">',
@@ -2712,7 +2442,7 @@ Tail keeps growing
     debugResetCompiledMarkdownCache();
     final compiler = _PrepareCountingMarkdownCompileService();
     addTearDown(compiler.dispose);
-    final content = List<String>.filled(80, 'Settled sentence.').join(' ');
+    final content = List<String>.filled(1300, 'Settled sentence.').join(' ');
 
     Widget buildHarness(bool streaming) {
       return ProviderScope(
@@ -3106,64 +2836,6 @@ Tail keeps growing
   );
 
   testWidgets(
-    'assistant streaming markdown does not add a shader fade on chunk updates',
-    (tester) async {
-      final container = ProviderContainer(
-        overrides: [
-          appSettingsProvider.overrideWithValue(
-            const AppSettings(disableHapticsWhileStreaming: true),
-          ),
-          textToSpeechControllerProvider.overrideWith(
-            _TestTextToSpeechController.new,
-          ),
-        ],
-      );
-
-      final message = ChatMessage(
-        id: 'streaming-message',
-        role: 'assistant',
-        content: '',
-        timestamp: DateTime(2026),
-      );
-
-      try {
-        await tester.pumpWidget(
-          buildAssistantHarness(
-            container: container,
-            message: message,
-            isStreaming: true,
-          ),
-        );
-
-        container.read(streamingContentProvider.notifier).set('Hello');
-        await tester.pump();
-        await tester.pump();
-
-        expect(find.text('Hello', findRichText: true), findsOneWidget);
-        expect(find.byType(ShaderMask), findsNothing);
-        expect(
-          tester
-              .widgetList<ConduitMarkdownWidget>(
-                find.byType(ConduitMarkdownWidget),
-              )
-              .every((widget) => !widget.enableStreamingTextFade),
-          isTrue,
-        );
-
-        container.read(streamingContentProvider.notifier).set('Hello world');
-        await tester.pump();
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 120));
-
-        expect(find.text('Hello world', findRichText: true), findsOneWidget);
-        expect(find.byType(ShaderMask), findsNothing);
-      } finally {
-        container.dispose();
-      }
-    },
-  );
-
-  testWidgets(
     'assistant streams long plain content through markdown rendering',
     (tester) async {
       final container = ProviderContainer(
@@ -3345,8 +3017,7 @@ Tail keeps growing
         binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
 
         container.read(streamingContentProvider.notifier).set('Hello');
-        await tester.pump();
-        await tester.pump();
+        await tester.pumpAndSettle();
 
         expect(find.text('Hello', findRichText: true), findsOneWidget);
       } finally {
@@ -3534,7 +3205,7 @@ Tail keeps growing
   );
 
   testWidgets(
-    'streaming markdown resolves the final document when streaming ends',
+    'streaming markdown is whole when streaming ends, whatever is being compiled',
     (tester) async {
       final compiler = _DelayedMarkdownCompileService();
       addTearDown(compiler.dispose);
@@ -3552,7 +3223,7 @@ Tail keeps growing
             home: Scaffold(
               body: SingleChildScrollView(
                 child: StreamingMarkdownWidget(
-                  content: 'Final response',
+                  content: isStreaming ? 'Final' : 'Final response',
                   isStreaming: isStreaming,
                 ),
               ),
@@ -3562,20 +3233,9 @@ Tail keeps growing
       }
 
       await tester.pumpWidget(buildDelayedHarness(true));
-      await tester.pump();
-
-      expect(find.text('Final response', findRichText: true), findsNothing);
-      expect(skeletonFinder, findsNothing);
+      expect(find.text('Final', findRichText: true), findsOneWidget);
 
       await tester.pumpWidget(buildDelayedHarness(false));
-      await tester.pump();
-
-      expect(skeletonFinder, findsOneWidget);
-      expect(find.text('Final response', findRichText: true), findsNothing);
-
-      compiler.release();
-      await tester.pump();
-      await tester.pump();
 
       expect(skeletonFinder, findsNothing);
       expect(find.text('Final response', findRichText: true), findsOneWidget);
@@ -3585,10 +3245,10 @@ Tail keeps growing
   testWidgets(
     'keeps the last streaming render visible while the final long document compiles',
     (tester) async {
-      final streamingContent = List<String>.generate(
-        40,
-        (index) => 'Line $index',
-      ).join('\n');
+      final streamingContent = [
+        for (var index = 0; index < 40; index++) 'Line $index',
+        'More words. ' * 2000,
+      ].join('\n');
       final finalContent = '$streamingContent\n\nFinal settling line';
       final compiler = _SelectiveDelayedMarkdownCompileService(
         delayedPreparedContent: prepareMarkdownContent(

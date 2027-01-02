@@ -13,6 +13,8 @@ import 'package:conduit_core/features/hermes/services/hermes_desktop_api_service
 import 'package:conduit_core/features/hermes/services/hermes_desktop_transport.dart';
 import 'package:conduit_core/features/hermes/services/hermes_api_service.dart';
 import 'package:conduit_core/features/hermes/services/hermes_run_transport.dart';
+import 'package:conduit_core/features/hermes/services/hermes_session_provenance.dart'
+    show markNativeHermesConversation;
 import 'package:conduit_core/features/tailscale/models/tailscale_models.dart';
 import 'package:conduit_core/features/tailscale/services/tailscale_router.dart';
 import 'package:conduit_core/models/chat_message.dart';
@@ -43,7 +45,20 @@ void main() {
       seen = <EventEnvelope>[];
       events.attach('w1', seen.add);
       broker = UiRequestsService(events);
-      container = ProviderContainer();
+      container = ProviderContainer(
+        overrides: [
+          activeConversationProvider.overrideWith(
+            () => _Chat(
+              Conversation(
+                id: 'c1',
+                title: 'Garden shed',
+                createdAt: DateTime.utc(2026, 11, 11),
+                updatedAt: DateTime.utc(2026, 11, 11),
+              ),
+            ),
+          ),
+        ],
+      );
       addTearDown(container.dispose);
       held = <String>[];
       cards = HermesCardsService(
@@ -328,6 +343,58 @@ void main() {
         });
       });
     }
+
+    test('a card that is asked again while its answer waits for the reply can be '
+        'answered', () async {
+      final runs = _Runs();
+      final chat = ProviderContainer(
+        overrides: [
+          hermesApiServiceProvider.overrideWithValue(runs),
+          activeConversationProvider.overrideWith(
+            () => _Chat(
+              Conversation(
+                id: 'c1',
+                title: 'Garden shed',
+                createdAt: DateTime.utc(2026, 11, 11),
+                updatedAt: DateTime.utc(2026, 11, 11),
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(chat.dispose);
+      void ask(String requestId) => cards.project(
+        'local:hermes_session-1',
+        chat,
+        'c1',
+        answer(<String, dynamic>{
+          'kind': 'clarification',
+          'requestId': requestId,
+          'executionGeneration': 1,
+          'questions': <Object>[
+            <String, Object>{'qid': 'q1', 'question': 'Which paint?'},
+          ],
+        }),
+      );
+      ask('srq-1');
+      await pumpEventQueue();
+      final card = HermesDecisionAnswer(
+        requestId: requests().single.requestId,
+        answers: const [HermesClarifyAnswer(questionId: 'q1', answer: 'White')],
+      );
+      runs.asItAnswers = () => ask('srq-2');
+
+      final first = await cards.answer(card);
+      expect(runs.answered, <String>['srq-1']);
+      expect(first.status, HermesDecisionStatus.failed);
+      expect(settled(), isEmpty);
+
+      runs.asItAnswers = null;
+      final second = await cards.answer(card);
+      expect(runs.answered, <String>['srq-1', 'srq-2']);
+      expect(second.status, HermesDecisionStatus.answered);
+      expect(settled(), <String>[card.requestId]);
+    });
 
     test('a question answered elsewhere settles its card', () async {
       final waiting = answer(<String, dynamic>{'kind': 'sudo'});
@@ -714,7 +781,33 @@ final class _Chat extends ActiveConversationNotifier {
   final Conversation conversation;
 
   @override
-  Conversation? build() => conversation;
+  Conversation? build() => markNativeHermesConversation(conversation);
+}
+
+/// Takes every answer to a run's question.
+final class _Runs extends HermesApiService {
+  _Runs()
+    : super(
+        config: const HermesConfig(
+          enabled: true,
+          baseUrl: 'https://hermes.example',
+          apiKey: 'key',
+        ),
+      );
+
+  final answered = <String>[];
+  void Function()? asItAnswers;
+
+  @override
+  Future<void> answerClarify(
+    String runId, {
+    required String promptId,
+    required int executionGeneration,
+    required String answer,
+  }) async {
+    answered.add(promptId);
+    asItAnswers?.call();
+  }
 }
 
 /// Asks [route] for each request's route, then fails it: the server is down.

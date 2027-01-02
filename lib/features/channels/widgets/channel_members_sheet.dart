@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:conduit/shared/widgets/closes_for_chat.dart';
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,12 +14,14 @@ import 'package:conduit/shared/widgets/conduit_components.dart';
 import 'package:conduit/shared/widgets/conduit_loading.dart';
 import 'package:conduit/shared/utils/ui_utils.dart';
 import 'package:conduit/shared/widgets/themed_dialogs.dart';
+import 'package:conduit/shared/widgets/sheet_column.dart';
 import 'package:conduit/shared/widgets/themed_sheets.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
 import 'package:conduit_core/features/channels/providers/channel_members_providers.dart';
 import 'package:conduit_core/features/channels/providers/channel_providers.dart';
 import 'package:conduit_core/features/workspace/models/workspace_common.dart';
 import 'package:conduit_core/utils/user_avatar_utils.dart';
+
 import 'channel_read_state.dart';
 
 /// Searchable, paged list of a channel's members, with Add and Remove for
@@ -49,6 +52,7 @@ class ChannelMembersSheet extends ConsumerStatefulWidget {
   }) {
     return ThemedSheets.showCustom<void>(
       context: context,
+      routeSettings: const ClosesForChat(),
       builder: (_) =>
           ChannelMembersSheet(owner: owner, onMembersChanged: onMembersChanged),
     );
@@ -59,13 +63,20 @@ class ChannelMembersSheet extends ConsumerStatefulWidget {
       _ChannelMembersSheetState();
 }
 
-class _ChannelMembersSheetState extends ConsumerState<ChannelMembersSheet> {
+class _ChannelMembersSheetState extends ConsumerState<ChannelMembersSheet>
+    with HoldsOpen {
   static const _searchDebounce = Duration(milliseconds: 300);
 
   final _searchController = TextEditingController();
   Timer? _debounce;
   bool _closing = false;
   String? _actionError;
+
+  /// Removals whose outcome is still to be said.
+  int _removing = 0;
+
+  @override
+  bool get holdsOpen => _removing > 0;
 
   ChannelMembersOwner get _owner => widget.owner;
 
@@ -117,7 +128,13 @@ class _ChannelMembersSheetState extends ConsumerState<ChannelMembersSheet> {
     );
     if (!confirmed || !mounted) return;
     setState(() => _actionError = null);
-    final result = await _controller.removeMember(member.id);
+    _removing++;
+    final ChannelMemberMutationResult result;
+    try {
+      result = await _controller.removeMember(member.id);
+    } finally {
+      _removing--;
+    }
     if (result == ChannelMemberMutationResult.done) {
       widget.onMembersChanged?.call();
     }
@@ -139,6 +156,7 @@ class _ChannelMembersSheetState extends ConsumerState<ChannelMembersSheet> {
     final state = ref.read(channelMembersControllerProvider(_owner));
     await ThemedSheets.showCustom<void>(
       context: context,
+      routeSettings: const ClosesForChat(),
       builder: (_) => ChannelAddMembersSheet(
         owner: _owner,
         onMembersChanged: widget.onMembersChanged,
@@ -164,10 +182,9 @@ class _ChannelMembersSheetState extends ConsumerState<ChannelMembersSheet> {
 
     final count = state.total ?? channel?.userCount ?? state.members.length;
     return _KeyboardAwareSheet(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
+      child: SheetColumn(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        header: [
           Row(
             children: [
               Expanded(
@@ -186,7 +203,7 @@ class _ChannelMembersSheetState extends ConsumerState<ChannelMembersSheet> {
                   ),
                   iconColor: theme.iconSecondary,
                   isCompact: true,
-                  onPressed: state.mutating ? null : _add,
+                  onPressed: _add,
                 ),
               SheetCloseButton(
                 tooltip: l10n.close,
@@ -219,8 +236,9 @@ class _ChannelMembersSheetState extends ConsumerState<ChannelMembersSheet> {
               ),
             ),
           const SizedBox(height: Spacing.sm),
-          Flexible(child: _body(context, l10n, state, management)),
         ],
+        body: (controller) =>
+            _body(context, l10n, state, management, controller),
       ),
     );
   }
@@ -230,6 +248,7 @@ class _ChannelMembersSheetState extends ConsumerState<ChannelMembersSheet> {
     AppLocalizations l10n,
     ChannelMembersState state,
     ChannelMemberManagement management,
+    ScrollController controller,
   ) {
     final theme = context.conduitTheme;
     switch (state.phase) {
@@ -243,7 +262,8 @@ class _ChannelMembersSheetState extends ConsumerState<ChannelMembersSheet> {
       case ChannelMembersPhase.ownerChanged:
         return const SizedBox.shrink();
       case ChannelMembersPhase.failed:
-        return Padding(
+        return SingleChildScrollView(
+          primary: false,
           padding: const EdgeInsets.all(Spacing.lg),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -266,7 +286,8 @@ class _ChannelMembersSheetState extends ConsumerState<ChannelMembersSheet> {
         );
       case ChannelMembersPhase.ready:
         if (state.members.isEmpty) {
-          return Padding(
+          return SingleChildScrollView(
+            primary: false,
             padding: const EdgeInsets.all(Spacing.lg),
             child: Text(
               l10n.channelMembersEmpty,
@@ -282,6 +303,7 @@ class _ChannelMembersSheetState extends ConsumerState<ChannelMembersSheet> {
     final currentUserId = ref.watch(currentUserProvider2.select((u) => u?.id));
     return ListView.builder(
       key: const Key('channel-members-list'),
+      controller: controller,
       shrinkWrap: true,
       // The search keyboard covers the lower rows and Load more; scrolling
       // the list is how the person gets them back.
@@ -310,7 +332,6 @@ class _ChannelMembersSheetState extends ConsumerState<ChannelMembersSheet> {
           state.members[index],
           canRemove: management.canManage,
           isSelf: state.members[index].id == currentUserId,
-          busy: state.mutating,
         );
       },
     );
@@ -322,7 +343,6 @@ class _ChannelMembersSheetState extends ConsumerState<ChannelMembersSheet> {
     ChannelMember member, {
     required bool canRemove,
     required bool isSelf,
-    required bool busy,
   }) {
     final theme = context.conduitTheme;
     final name = member.name.isEmpty ? l10n.channelUnknownMember : member.name;
@@ -345,7 +365,7 @@ class _ChannelMembersSheetState extends ConsumerState<ChannelMembersSheet> {
         ),
         iconColor: theme.iconSecondary,
         isCompact: true,
-        onPressed: busy ? null : () => _remove(member, name),
+        onPressed: () => _remove(member, name),
       );
     } else {
       trailing = null;
@@ -403,12 +423,16 @@ class ChannelAddMembersSheet extends ConsumerStatefulWidget {
       _ChannelAddMembersSheetState();
 }
 
-class _ChannelAddMembersSheetState
-    extends ConsumerState<ChannelAddMembersSheet> {
+class _ChannelAddMembersSheetState extends ConsumerState<ChannelAddMembersSheet>
+    with HoldsOpen {
   final List<WorkspacePrincipalPreview> _selected = [];
   bool _submitting = false;
   bool _closing = false;
   String? _error;
+
+  /// Whoever is being added stays picked until the server has answered.
+  @override
+  bool get holdsOpen => _selected.isNotEmpty;
 
   ChannelMembersOwner get _owner => widget.owner;
 
@@ -509,10 +533,8 @@ class _ChannelAddMembersSheetState
     return _KeyboardAwareSheet(
       child: Material(
         type: MaterialType.transparency,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+        child: SheetColumn(
+          header: [
             Row(
               children: [
                 Expanded(
@@ -528,17 +550,17 @@ class _ChannelAddMembersSheetState
               ],
             ),
             const SizedBox(height: Spacing.sm),
-            if (_selected.isNotEmpty)
-              Flexible(
-                child: ListView(
-                  key: const Key('channel-add-selected-list'),
-                  shrinkWrap: true,
-                  children: [
-                    for (final principal in _selected)
-                      _selectedRow(context, l10n, principal),
-                  ],
-                ),
-              ),
+          ],
+          body: (controller) => ListView(
+            key: const Key('channel-add-selected-list'),
+            controller: controller,
+            shrinkWrap: true,
+            children: [
+              for (final principal in _selected)
+                _selectedRow(context, l10n, principal),
+            ],
+          ),
+          footer: [
             if (!canPickAny)
               Padding(
                 padding: const EdgeInsets.only(top: Spacing.sm),
@@ -611,9 +633,7 @@ class _ChannelAddMembersSheetState
         : l10n.libraryAccessUnknownPerson;
     final email = principal.email?.trim();
     return AdaptiveListTile(
-      key: Key(
-        'channel-add-selected-${principal.type.name}-${principal.id}',
-      ),
+      key: Key('channel-add-selected-${principal.type.name}-${principal.id}'),
       leading: isGroup
           ? Icon(
               UiUtils.platformIcon(
@@ -631,9 +651,7 @@ class _ChannelAddMembersSheetState
           ? null
           : Text(email, maxLines: 1, overflow: TextOverflow.ellipsis),
       trailing: ConduitIconButton(
-        key: Key(
-          'channel-add-remove-${principal.type.name}-${principal.id}',
-        ),
+        key: Key('channel-add-remove-${principal.type.name}-${principal.id}'),
         tooltip: l10n.libraryAccessRemovePrincipal(name),
         icon: UiUtils.platformIcon(
           ios: CupertinoIcons.xmark,

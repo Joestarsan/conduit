@@ -488,6 +488,45 @@
           "icon": "direct"
         }
       ]
+    },
+    {
+      "version": "4.5.0",
+      "title": "Nouveautés",
+      "intro": "Bonjour ! Les réponses s'affichent maintenant mot à mot à un rythme régulier, et la page reste là où vous lisez, même une fois la réponse terminée. Presque tout ce que vous touchez se voit aussitôt, même avec un serveur lent. Ce que vous n'avez pas encore envoyé est toujours là après un redémarrage, avec ses fichiers. Vous pouvez maintenir le bouton du micro pendant que vous parlez, et les nouveaux chats peuvent aller dans un dossier de votre choix.",
+      "bullets": [
+        {
+          "text": "À lire si vous utilisez Hermes : dans la version 4.4.0, après l'ouverture d'un chat Hermes puis un retour en arrière, le message suivant du chat précédent partait à Hermes, avec toute la conversation antérieure de ce chat. C'est corrigé.",
+          "icon": "hermes"
+        },
+        {
+          "text": "Ce qui change : un chat continue avec le dernier modèle que vous y avez utilisé, même après un redémarrage. Ce peut être Hermes ou une connexion payante : regardez en haut du chat avant d'envoyer. L'onglet Notes s'appelle Bibliothèque si votre compte peut utiliser les artefacts, et vos notes y sont toujours. Avec Open WebUI 0.13.4 ou plus récent, un chat s'ouvre avec le terminal qu'il avait dans le navigateur. Les nouveaux chats commencent avec le Modèle par défaut des Réglages, quel que soit votre choix lors de la configuration de Conduit. Si les notifications sont activées dans votre compte, Conduit peut demander une fois si cet appareil peut les afficher.",
+          "icon": "polish"
+        },
+        {
+          "text": "Réponses : les mots arrivent régulièrement au lieu de venir par à-coups, avec tous les serveurs et tous les modèles. Après le dernier mot, plus rien ne bouge, et les messages précédents ne disparaissent plus un instant quand vous redemandez ou modifiez une question. Une réponse lancée sur un autre appareil continue dans le chat ouvert. Les formules sont aussi dessinées dans le raisonnement d'un modèle, et Copier avec le raisonnement se trouve dans le menu Plus d'une réponse.",
+          "icon": "polish"
+        },
+        {
+          "text": "Aussitôt : dès que vous touchez Envoyer, votre message est dans le chat et la zone de saisie est vide. Épingler, déplacer, renommer, archiver et supprimer des chats, modifier des dossiers, ainsi que les réactions, modifications et messages dans les canaux : tout se voit immédiatement. Si votre serveur refuse, l'état d'avant revient et l'app le dit.",
+          "icon": "direct"
+        },
+        {
+          "text": "Messages non envoyés : les fichiers, pages web, notes et connaissances ajoutés à un message sont toujours là après un redémarrage, avec son texte. Les messages qui attendaient derrière une réponse, ou que LibreChat ou Hermes n'avait pas encore reçus, reviennent dans la zone de saisie de leur chat et partent quand vous les envoyez. Les chats temporaires et ceux que quelqu'un a partagés avec vous ne les gardent pas.",
+          "icon": "direct"
+        },
+        {
+          "text": "Voix et couleurs : activez Maintenir pour parler dans Réglages › Voix, puis maintenez le bouton du micro pendant que vous parlez. Relâcher envoie ce que vous avez dit dans un appel Standard, et le place dans la zone de saisie en dictée. Relâchez à côté du bouton, et c'est abandonné. Sur Android 12 et versions ultérieures, Couleurs de l’appareil, dans Réglages › Apparence, donne à Conduit les couleurs de votre fond d'écran.",
+          "icon": "polish"
+        },
+        {
+          "text": "Open WebUI et comptes : choisissez où vont les nouveaux chats dans Réglages › Discussions › Dossier des nouveaux chats. Avec Open WebUI 0.13.4 ou plus récent, vous pouvez écrire dans un chat que quelqu'un a partagé avec vous, si les réponses y sont autorisées. Quand votre serveur LibreChat passe en https, connectez-vous-y et votre compte suit. Un serveur joint par le Tailscale intégré à Conduit répond de nouveau après un passage de Conduit en arrière-plan. La déconnexion prévient d'abord quand des chats ou des notes présents uniquement sur cet appareil vont être supprimés.",
+          "icon": "direct"
+        },
+        {
+          "text": "Hermes : une réponse continue quand vous fermez l'app, et elle est là à votre retour, avec le bouton d'arrêt et ce que Hermes vous demande. Ce qu'il dit avant d'utiliser un outil reste dans la réponse, tout comme son raisonnement, si votre Hermes l'affiche. Les Salons qui ont du nouveau portent un point. Quand votre connexion à un Hermes doté d'une page de connexion a pris fin, l'app propose Se reconnecter. Si vous choisissez une autre connexion Hermes, la réponse continue sur celle que vous quittez et peut y consommer des tokens.",
+          "icon": "hermes"
+        }
+      ]
     }
   ]
 }

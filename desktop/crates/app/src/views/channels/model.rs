@@ -5,11 +5,12 @@
 //!   then the date), by the core's rule ([`timeline_days`]).
 //! * Messages from one sender **group** under one name and avatar while
 //!   they follow each other within [`GROUP_WINDOW_MS`]; a day, another
-//!   sender, a gap or an app's private answer starts a new group (the
-//!   phone groups by sender alone; a desktop log is read across longer
-//!   gaps).
+//!   sender, a gap or an app's private answer starts a new group, by the
+//!   core's rule (`channelPostHasHeading`).
 //! * An app's **private answer** follows its message.
 //! * **Older** heads the list while earlier messages are left to load.
+
+use std::fmt::Display;
 
 use chrono::{DateTime, NaiveDate, TimeZone};
 use conduit_protocol::{ChannelAppReplyEvent, ChannelMessageDto};
@@ -17,7 +18,8 @@ use conduit_protocol::{ChannelAppReplyEvent, ChannelMessageDto};
 use crate::l10n::L10n;
 use crate::views::timeline_days::timeline_days;
 
-/// Within this, a sender's messages share one heading.
+/// Within this, a sender's messages share one heading. The core's
+/// `kChannelPostPause`: `channel_post_headings.json` holds both to it.
 pub const GROUP_WINDOW_MS: i64 = 5 * 60 * 1000;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,8 +66,8 @@ impl TimelineRow {
 }
 
 /// A channel's rows: `messages` oldest first, `replies` the app answers on
-/// show, `has_older` whether earlier messages are left, `unread` whether they
-/// could not be read last.
+/// show, `has_older` whether earlier messages are left, `unread` whether none could be
+/// read: then only what wasn't sent is there, under why.
 pub fn channel_rows<Tz: TimeZone>(
     messages: &[ChannelMessageDto],
     replies: &[ChannelAppReplyEvent],
@@ -74,10 +76,12 @@ pub fn channel_rows<Tz: TimeZone>(
     unread: bool,
     now: &DateTime<Tz>,
 ) -> Vec<TimelineRow> {
-    if unread && messages.is_empty() {
-        return vec![TimelineRow::Unread];
-    }
     let mut rows = Vec::with_capacity(messages.len() + 8);
+    if unread {
+        rows.push(TimelineRow::Unread);
+        push_messages(&mut rows, messages, replies, true, now);
+        return rows;
+    }
     if has_older {
         rows.push(TimelineRow::Older);
     }
@@ -100,7 +104,6 @@ pub fn thread_rows<Tz: TimeZone>(
     unread: bool,
     now: &DateTime<Tz>,
 ) -> Vec<TimelineRow> {
-    let unread = unread && replies.is_empty();
     let mut rows = Vec::with_capacity(replies.len() + 4);
     if let Some(parent) = parent {
         rows.push(TimelineRow::Parent(parent.id.clone()));
@@ -116,9 +119,7 @@ pub fn thread_rows<Tz: TimeZone>(
     }
     if unread {
         rows.push(TimelineRow::Unread);
-        return rows;
-    }
-    if has_older {
+    } else if has_older {
         rows.push(TimelineRow::Older);
     }
     push_messages(&mut rows, replies, app_replies, false, now);
@@ -244,6 +245,11 @@ pub fn strip_mentions(content: &str) -> String {
     out
 }
 
+/// What VoiceOver gets of a message: who and when, and a mention by its name.
+pub fn spoken(name: &impl Display, time: &impl Display, content: &str) -> String {
+    format!("{name}, {time}: {}", strip_mentions(content))
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::Local;
@@ -323,7 +329,7 @@ mod tests {
             message("d", "u2", t + 120_000 + GROUP_WINDOW_MS + 1),
             message("e", "u2", t + 120_000 + GROUP_WINDOW_MS + 2),
         ];
-        let rows = channel_rows(&messages, &[reply("d")], true, true, true, &noon);
+        let rows = channel_rows(&messages, &[reply("d")], true, true, false, &noon);
         assert_eq!(rows[0], TimelineRow::Older);
         assert_eq!(rows[1], TimelineRow::Day(noon.date_naive()));
         assert_eq!(
@@ -338,6 +344,47 @@ mod tests {
             ]
         );
         assert!(rows.iter().any(|r| r.key() == "r-d-a1"));
+    }
+
+    #[test]
+    fn the_cores_shared_heading_cases() {
+        use crate::shared_cases::{cases, same, str_at, verdict};
+        const FILE: &str = "channel_post_headings.json";
+        let results = cases(FILE)
+            .iter()
+            .map(|case| {
+                let f = case.take(&["posts", "headings"]);
+                let posts = f["posts"].as_array().unwrap();
+                let mut answered = vec![];
+                let mut now = Local::now();
+                let messages: Vec<ChannelMessageDto> = posts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, post)| {
+                        let post = post.as_object().unwrap();
+                        let at: chrono::NaiveDateTime =
+                            str_at(post, "at").unwrap().parse().unwrap();
+                        now = at.and_local_timezone(Local).unwrap();
+                        let id = format!("m{i}");
+                        if post.contains_key("appAnswered") {
+                            answered.push(reply(&id));
+                        }
+                        let sender = str_at(post, "sender").unwrap();
+                        let mut message = message(&id, sender, now.timestamp_millis());
+                        message.reply_to_id = post.get("answers").map(|_| "a1".to_string());
+                        message
+                    })
+                    .collect();
+                let rows = channel_rows(&messages, &answered, false, true, false, &now);
+                let got: Vec<bool> = starts(&rows)
+                    .into_iter()
+                    .map(|(_, starts)| starts)
+                    .collect();
+                let want: Vec<bool> = serde_json::from_value(f["headings"].clone()).unwrap();
+                (case.name.clone(), same(got, want))
+            })
+            .collect();
+        verdict(FILE, results, &[]);
     }
 
     #[test]
@@ -363,6 +410,26 @@ mod tests {
             [TimelineRow::Empty]
         );
         assert!(channel_rows(&[], &[], false, false, false, &two).is_empty());
+    }
+
+    /// What wasn't sent stands under it.
+    #[test]
+    fn why_nothing_could_be_read_stands_over_what_was_not_sent() {
+        let noon = Local.with_ymd_and_hms(2026, 11, 10, 12, 0, 0).unwrap();
+        let t = noon.timestamp_millis();
+        let unsent = [message("a", "u1", t)];
+        let keys =
+            |rows: Vec<TimelineRow>| -> Vec<String> { rows.iter().map(TimelineRow::key).collect() };
+        let unread = TimelineRow::Unread.key();
+        assert_eq!(
+            keys(channel_rows(&unsent, &[], false, true, true, &noon)),
+            [unread.as_str(), "day-2026-11-10", "m-a"]
+        );
+        let parent = message("p", "u1", t - 1);
+        assert_eq!(
+            keys(thread_rows(Some(&parent), &unsent, &[], false, true, &noon)),
+            ["p-p", unread.as_str(), "m-a"]
+        );
     }
 
     #[test]

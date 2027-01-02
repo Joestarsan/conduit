@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:conduit_core/auth/auth_state_manager.dart';
 import 'package:conduit_core/features/hermes/models/hermes_model.dart';
 import 'package:conduit_core/features/librechat/models/librechat_capabilities.dart';
 import 'package:conduit_core/features/librechat/models/librechat_server.dart';
@@ -8,6 +9,7 @@ import 'package:conduit_core/features/librechat/services/librechat_api_service.d
 import 'package:conduit_core/features/librechat/services/librechat_http_client.dart';
 import 'package:conduit_core/models/model.dart';
 import 'package:conduit_core/models/prompt.dart';
+import 'package:conduit_core/models/user.dart';
 import 'package:conduit_core/providers/app_providers.dart';
 import 'package:conduit_core/providers/backend_mode_providers.dart';
 import 'package:conduit_core/providers/primary_account_providers.dart';
@@ -132,10 +134,39 @@ void main() {
     expect(answered.content, 'Team Mobile, blockers: none. Again, Mobile.');
   });
 
+  test('a number comes with its limits', () async {
+    const prompt = Prompt(
+      command: '/bed',
+      title: 'Bed',
+      content: '{{rows | number:min="2":max="12.5"}} rows of {{what}}',
+    );
+    final asked = await serviceWith(<Prompt>[prompt])
+        .render(const RenderPrompt(command: '/bed'));
+    expect(asked.inputs.map((i) => (i.min, i.max)), [(2, 12.5), (null, null)]);
+  });
+
   test('the clipboard is what the window sent', () async {
     final rendered = await serviceWith(<Prompt>[withClipboard])
         .render(const RenderPrompt(command: '/explain', clipboard: 'x = 1'));
     expect(rendered.content, 'Explain this: x = 1');
+  });
+
+  test('an account without a name is User to the model, by no address or user '
+      'name', () async {
+    container = ProviderContainer(
+      overrides: [
+        authStateManagerProvider.overrideWith(_Nameless.new),
+      ],
+    );
+    await container.read(authStateManagerProvider.future);
+    const prompt = Prompt(
+      command: '/letter',
+      title: 'Letter',
+      content: 'Signed, {{USER_NAME}}.',
+    );
+    final rendered = await serviceWith(<Prompt>[prompt])
+        .render(const RenderPrompt(command: '/letter'));
+    expect(rendered.content, 'Signed, User.');
   });
 
   test('an unknown command is not found', () async {
@@ -150,6 +181,20 @@ void main() {
       ),
     );
   });
+}
+
+final class _Nameless extends AuthStateManager {
+  @override
+  Future<AuthState> build() async => const AuthState(
+    status: AuthStatus.authenticated,
+    token: 'token',
+    user: User(
+      id: 'u1',
+      username: 'robin',
+      email: 'robin@example.test',
+      role: 'user',
+    ),
+  );
 }
 
 /// A LibreChat server with one prompt.

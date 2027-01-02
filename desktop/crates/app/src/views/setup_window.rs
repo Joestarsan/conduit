@@ -16,7 +16,7 @@
 //! height: it opens hidden and shows itself at that height, so Try the
 //! Demo is never below its bottom edge. The window is titled for its page:
 //! "Set Up Conduit" or "Sign In". A `ui.request` card, toasts and the
-//! reconnecting banner show over it as they do over the main window.
+//! reconnecting banner show in it too.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -40,11 +40,11 @@ use crate::stores::session::Route;
 use crate::views::add_account::needs_fit;
 use crate::views::approvals::ApprovalsView;
 use crate::views::connection_issue::ConnectionIssueView;
-use crate::views::librechat_sign_in::LibreChatSignInView;
+use crate::views::librechat_sign_in::{LibreChatSignInEvent, LibreChatSignInView};
 use crate::views::onboarding::{OnboardingView, Step};
 use crate::views::sign_in::SignInView;
 use crate::views::status::{reconnect_banner, status_screen};
-use crate::views::toasts::toast_overlay;
+use crate::views::toasts::toast_dock;
 
 /// The content column's width.
 pub const COLUMN: f32 = 460.;
@@ -59,6 +59,10 @@ pub const SETUP_TOP: f32 = 24.;
 /// What the display keeps around the window off the Mac: the OS's title
 /// bar, and on Linux the top bar its display's bounds still include.
 const OS_FRAME: f32 = 80.;
+
+/// What a waiting card leaves of the window for its page, and the least it gets itself.
+const LEAST_PAGE: f32 = 300.;
+const LEAST_CARD: f32 = 240.;
 
 /// How long the window may stay hidden waiting for its chooser: a daemon
 /// slow to answer shows its status card by then.
@@ -155,7 +159,11 @@ impl SetupWindow {
             view.sheet = false;
             view
         });
-        let approvals = cx.new(|cx| ApprovalsView::new(stores.clone(), window, cx));
+        let approvals = cx.new(|cx| {
+            let mut view = ApprovalsView::new(stores.clone(), window, cx);
+            view.without_chats = true;
+            view
+        });
         let subscriptions = vec![
             // What decides the page: laid out at once while hidden.
             cx.observe_in(&stores.connection, window, |s, _, window, cx| {
@@ -173,6 +181,14 @@ impl SetupWindow {
             }),
             cx.observe(&connection_issue, |_, _, cx| cx.notify()),
             cx.observe(&librechat, |_, _, cx| cx.notify()),
+            // Its first step was come to from the ended account's sign-in:
+            // that starts again with the next frame.
+            cx.subscribe(&librechat, |s, _, e: &LibreChatSignInEvent, cx| {
+                if *e == LibreChatSignInEvent::Back {
+                    s.librechat_for = None;
+                    cx.notify();
+                }
+            }),
             cx.observe(&approvals, |_, _, cx| cx.notify()),
             // Moved to another display, or its display changed: fitted
             // to the one it is on.
@@ -190,11 +206,13 @@ impl SetupWindow {
                 if window.is_window_active() {
                     crate::sync_keyboard_access(cx);
                 }
+                crate::desktop::seen_changed(cx);
             }),
         ];
         let form = sign_in.downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             let _ = form.update(cx, |form, cx| form.window_closes(cx));
+            crate::desktop::seen_changed(cx);
             true
         });
         let focus = cx.focus_handle();
@@ -265,6 +283,12 @@ impl SetupWindow {
         if !self.fit.shown.get() {
             lay_out(window, cx);
         }
+    }
+
+    /// The chat whose question's card the window shows.
+    pub fn card_chat(&self, cx: &App) -> Option<String> {
+        let (_, blocked) = self.status(cx);
+        (!blocked).then(|| self.approvals.read(cx).card_chat(cx))?
     }
 
     /// The route, as the window shows it.
@@ -504,6 +528,7 @@ impl Render for SetupWindow {
                     | Status::KeychainPrompt { .. }
                     | Status::VersionMismatch { .. }
             );
+        crate::views::sheet::show_answers(&self.scroll, window, cx);
         if !chooser && !starting && reveal(&self.fit, window, cx) {
             self.refit(window, cx);
         }
@@ -585,18 +610,24 @@ impl Render for SetupWindow {
             )),
             _ => None,
         };
+        // The only window there is, the main one being closed: the card stays, under
+        // the page, which scrolls in what is left.
         let approvals = (!blocked && self.approvals.read(cx).has_request(cx)).then(|| {
+            let room = f32::from(window.viewport_size().height) - LEAST_PAGE;
+            let room = Some(px(room.max(LEAST_CARD)));
+            self.approvals.update(cx, |a, _| a.room = room);
             div()
-                .absolute()
-                .bottom(px(20.))
-                .left_0()
-                .right_0()
+                .flex_none()
                 .flex()
                 .justify_center()
                 .px(px(20.))
+                .pt(px(12.))
+                .pb(px(12.))
                 .child(self.approvals.clone())
         });
-        let toasts = toast_overlay(&self.stores.toasts, window, cx);
+        // Between the two, in the layout: over no button of either.
+        let toasts =
+            toast_dock(&self.stores.toasts, 4., window, cx).map(|d| d.flex_none().px(px(20.)));
         // A click on no control focuses the window itself: named, so
         // VoiceOver says where focus went rather than the whole window.
         div()
@@ -620,9 +651,12 @@ impl Render for SetupWindow {
             }))
             .relative()
             .size_full()
-            .child(content)
-            .children(approvals)
+            .flex()
+            .flex_col()
+            .bg(grouped_tones(cx.conduit()).0)
+            .child(div().flex_1().min_h_0().child(content))
             .children(toasts)
+            .children(approvals)
             .children(banner)
     }
 }
@@ -815,6 +849,48 @@ mod choice_tests {
     };
     use crate::views::forms;
 
+    /// What the sign-in through the server's own page came to, in a window too low for
+    /// the form: each time anew.
+    #[gpui_kit::test]
+    fn why_a_sign_in_ended_comes_into_view(cx: &mut TestAppContext) {
+        use crate::stores::accounts::tests::{account, list};
+        use crate::views::sheet::bench::drawn;
+        let daemon = FakeDaemon::new();
+        let scratch = crate::temp_dir_kept_for_test();
+        let stores = cx.update(|cx| {
+            crate::views::test_globals(cx);
+            Stores::for_test(daemon.rpc(), &scratch, cx)
+        });
+        let ended = list(vec![account("a", "Avery", true, false)]);
+        stores.accounts.update(cx, |a, cx| a.adopt(ended, cx));
+        (stores.connection).update(cx, |c, _| c.set_starting_for_test());
+        (stores.session).update(cx, |s, cx| s.preview_route(Some(Route::SignIn), cx));
+        let (view, vcx) = cx.add_window_view(|window, cx| SetupWindow::new(stores, window, cx));
+        vcx.simulate_resize(gpui_kit::size(px(520.), px(260.)));
+        drawn(vcx);
+        let page = view.read_with(vcx, |s, cx| s.page(cx));
+        assert_eq!(page, Page::SignIn);
+        let (form, scroll) = view.read_with(vcx, |s, _| (s.sign_in.clone(), s.scroll.clone()));
+        for press in 1..=2 {
+            form.update(vcx, |f, cx| {
+                crate::views::sheet::asked(cx);
+                f.note = Some("Sign-in cancelled".into());
+                cx.notify();
+            });
+            drawn(vcx);
+            let said = vcx.debug_bounds("form-answer").expect("the note");
+            let seen = scroll.bounds();
+            assert!(
+                said.top() >= seen.top() && said.bottom() <= seen.bottom(),
+                "{press}: {said:?} in {seen:?}"
+            );
+            assert!(scroll.offset().y < px(0.), "the premise: it lay below");
+            scroll.set_offset(gpui_kit::point(px(0.), px(0.)));
+            view.update(vcx, |_, cx| cx.notify());
+            drawn(vcx);
+        }
+    }
+
     /// Closed by hand, with its button or by key, the window ends the sign-in
     /// under way, though the app's state goes on holding its view.
     #[gpui_kit::test]
@@ -863,6 +939,70 @@ mod choice_tests {
             // No window was tried: that would have failed here, and said so.
             form.read_with(&vcx.cx, |f, _| assert!(f.error.is_none()));
         }
+    }
+
+    /// Back from Use a Different Server is at the sign-in of the account whose
+    /// session ended, as before.
+    #[gpui_kit::test]
+    fn back_from_another_server_is_the_ended_accounts_sign_in(cx: &mut TestAppContext) {
+        use crate::views::librechat_sign_in::Step as At;
+        let daemon = FakeDaemon::new();
+        daemon.on::<methods::LibrechatProbe>(|p| {
+            Ok(serde_json::json!({
+                "outcome": "found",
+                "server": {
+                    "baseUrl": p["url"], "title": "Harbour",
+                    "passwordSignIn": true, "ldap": false, "ldapUsesUsername": false,
+                    "ssoProviders": [],
+                },
+            }))
+        });
+        let scratch = crate::temp_dir_kept_for_test();
+        let stores = cx.update(|cx| {
+            crate::views::test_globals(cx);
+            Stores::for_test(daemon.rpc(), &scratch, cx)
+        });
+        let ended = serde_json::from_value(serde_json::json!({
+            "accounts": [],
+            "primary": "libreChat",
+            "activeLibreChatAccountId": "lc-harbour",
+            "libreChatSession": "needsSignIn",
+            "libreChatAccounts": [{
+                "id": "lc-harbour", "title": "Harbour",
+                "baseUrl": "https://harbour.example.org", "isActive": true,
+            }],
+        }))
+        .unwrap();
+        stores.accounts.update(cx, |a, cx| a.adopt(ended, cx));
+        stores
+            .connection
+            .update(cx, |c, _| c.set_starting_for_test());
+        stores
+            .session
+            .update(cx, |s, cx| s.preview_route(Some(Route::SignIn), cx));
+        let (view, vcx) = cx.add_window_view(|window, cx| SetupWindow::new(stores, window, cx));
+        let form = view.read_with(vcx, |v, _| v.librechat.clone());
+        let at = |vcx: &mut VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            vcx.run_until_parked();
+            form.read_with(vcx, |f, cx| {
+                (f.step, f.ended.clone(), forms::text(&f.address, cx))
+            })
+        };
+        let sign_in = at(vcx);
+        assert_eq!(sign_in.0, At::Methods);
+        assert!(sign_in.1.is_some(), "it says whose session ended");
+
+        form.update_in(vcx, |f, window, cx| f.back(window, cx));
+        assert_eq!(at(vcx).0, At::Server);
+        form.update_in(vcx, |f, window, cx| {
+            f.address.update(cx, |i, cx| {
+                i.set_value("https://quay.example.org", window, cx)
+            });
+            f.back(window, cx)
+        });
+        assert_eq!(at(vcx), sign_in);
     }
 
     /// The setup window on Connect Directly, focus where the window put it.
@@ -919,5 +1059,190 @@ mod choice_tests {
 
         pick(MENU_AUTH, Auth::None.value(), vcx);
         assert_eq!(direct.read_with(vcx, |d, _| d.auth), Auth::None);
+    }
+}
+
+#[cfg(test)]
+mod card_tests {
+    use conduit_protocol::{AcceptedResult, HermesSessions, UiRequest, methods};
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    use serde_json::json;
+
+    use super::*;
+    use crate::stores::rpc::fake::FakeDaemon;
+
+    fn asks(id: &str, chat: &str) -> UiRequest {
+        serde_json::from_value(json!({
+            "requestId": id, "kind": "hermesDecision", "messageCode": "hermes.approval",
+            "messageArgs": {"summary": "ls"}, "defaultChoice": "deny",
+            "detail": {"chatId": chat, "choices": ["once", "deny"]},
+        }))
+        .unwrap()
+    }
+
+    fn settle(vcx: &mut VisualTestContext) {
+        for _ in 0..6 {
+            vcx.executor().advance_clock(Duration::from_millis(100));
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx)
+            });
+            vcx.run_until_parked();
+        }
+    }
+
+    /// While an account signs in, this is the only window: what waits is answered here,
+    /// under the form and not over it, and by the name its chat had while the chats
+    /// were listed. One that was never listed goes without.
+    #[gpui_kit::test]
+    fn a_waiting_card_leaves_the_form_free_and_says_its_chats_name(cx: &mut TestAppContext) {
+        let daemon = FakeDaemon::new();
+        daemon.returns::<methods::UiRespond>(AcceptedResult { accepted: true });
+        let scratch = crate::temp_dir_kept_for_test();
+        let stores = cx.update(|cx| {
+            crate::views::test_globals(cx);
+            Stores::for_test(daemon.rpc(), &scratch, cx)
+        });
+        let listed: HermesSessions = serde_json::from_value(json!({"sessions": [
+            {"id": "s1", "chatId": "local:hermes_s1", "title": "Tide tables"},
+        ]}))
+        .unwrap();
+        stores.areas.update(cx, |a, cx| a.adopt_hermes(listed, cx));
+        stores
+            .navigation
+            .update(cx, |n, cx| n.open("local:hermes_s1", cx));
+        let ask = |id: &str, chat: &str, cx: &mut VisualTestContext| {
+            stores
+                .ui_requests
+                .update(cx, |u, cx| u.on_request(asks(id, chat), cx));
+        };
+        let s = stores.clone();
+        let (_main, vcx) = cx.add_window_view(move |window, cx| ApprovalsView::new(s, window, cx));
+        ask("r1", "local:hermes_s1", vcx);
+        settle(vcx);
+        // The chat lists go with the session.
+        stores.areas.update(vcx, |a, cx| a.reset(cx));
+        stores
+            .session
+            .update(vcx, |s, cx| s.preview_route(Some(Route::SignIn), cx));
+        let s = stores.clone();
+        let (view, vcx) = vcx
+            .cx
+            .add_window_view(move |window, cx| SetupWindow::new(s, window, cx));
+        stores
+            .connection
+            .update(vcx, |c, _| c.set_starting_for_test());
+        vcx.update(|window, _| window.simulate_a11y_activation());
+        settle(vcx);
+        view.read_with(vcx, |v, cx| assert_eq!(v.page(cx), Page::SignIn));
+        let said = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, _| window.debug_a11y_tree_json())
+                .expect("a tree")
+        };
+        let page = |vcx: &mut VisualTestContext| view.read_with(vcx, |v, _| v.scroll.bounds());
+
+        let card = vcx.debug_bounds("approval-card").expect("the card");
+        assert!(
+            page(vcx).bottom() <= card.top(),
+            "over the form: {:?} {card:?}",
+            page(vcx)
+        );
+        assert!(said(vcx).contains("Tide tables"));
+        assert!(!said(vcx).contains("New Chat"));
+
+        vcx.update(|window, cx| window.dispatch_action(Box::new(AllowRequest), cx));
+        vcx.run_until_parked();
+        assert_eq!(daemon.calls::<methods::UiRespond>().len(), 1);
+        stores
+            .ui_requests
+            .update(vcx, |u, cx| u.on_settled("r1", cx));
+        settle(vcx);
+        let height = vcx.update(|window, _| window.viewport_size().height);
+        assert_eq!(page(vcx).bottom(), height, "the form has its room again");
+
+        ask("r2", "local:hermes_s2", vcx);
+        settle(vcx);
+        assert!(vcx.debug_bounds("approval-card").is_some());
+        assert!(vcx.debug_bounds("approval-chat").is_none());
+        assert!(!said(vcx).contains("New Chat"));
+    }
+
+    /// The approval whose card stands under the sign-in form says nothing more in that
+    /// window; with the app behind another it alerts. Another chat's, behind that card,
+    /// has its notice, over neither the form nor the card.
+    #[gpui_kit::test]
+    fn a_notice_covers_nothing_and_repeats_no_card(cx: &mut TestAppContext) {
+        use crate::desktop::{Front, alerts};
+        let daemon = FakeDaemon::new();
+        daemon.on::<methods::NotificationsRoute>(|p| {
+            let surface = match (p["viewing"] == true, p["foreground"] == true) {
+                (true, _) => "suppressed",
+                (_, true) => "banner",
+                _ => "system",
+            };
+            Ok(json!({"surface": surface, "cue": false, "systemSound": false}))
+        });
+        let scratch = crate::temp_dir_kept_for_test();
+        let stores = cx.update(|cx| {
+            crate::views::test_globals(cx);
+            let stores = Stores::for_test(daemon.rpc(), &scratch, cx);
+            crate::install_state_for_test(stores.clone(), cx);
+            stores
+        });
+        (stores.session).update(cx, |s, cx| s.preview_route(Some(Route::SignIn), cx));
+        (stores.connection).update(cx, |c, _| c.set_starting_for_test());
+        let s = stores.clone();
+        let (view, vcx) = cx.add_window_view(move |window, cx| SetupWindow::new(s, window, cx));
+        vcx.simulate_resize(gpui_kit::size(px(640.), px(640.)));
+        let v = view.clone();
+        let active = |app_active: bool, vcx: &mut VisualTestContext| {
+            vcx.update(|_, cx| {
+                cx.set_global(Front {
+                    app_active,
+                    ..Front::default()
+                })
+            })
+        };
+        active(true, vcx);
+        vcx.update(|window, cx| {
+            let handle = window.window_handle();
+            cx.global_mut::<crate::AppState>().setup_window = Some((handle, v));
+            window.activate_window();
+        });
+        let ask = |id: &str, chat: &str, vcx: &mut VisualTestContext| {
+            let request = asks(id, chat);
+            let asked = request.clone();
+            (stores.ui_requests).update(vcx, |u, cx| u.on_request(asked, cx));
+            vcx.update(|_, cx| alerts::asked(&request, cx));
+            (vcx.executor()).advance_clock(crate::shell::notify::WAITING_GRACE);
+            settle(vcx);
+        };
+        let notices = |vcx: &mut VisualTestContext| -> Vec<String> {
+            let toasts = stores.toasts.read_with(vcx, |t, _| t.toasts.clone());
+            toasts.into_iter().filter_map(|t| t.about).collect()
+        };
+        ask("r1", "local:hermes_s1", vcx);
+        assert_eq!(daemon.calls::<methods::NotificationsRoute>().len(), 1);
+        assert!(vcx.debug_bounds("approval-card").is_some());
+        assert_eq!(notices(vcx), Vec::<String>::new());
+
+        ask("r2", "local:hermes_s2", vcx);
+        assert_eq!(notices(vcx), ["waiting:local:hermes_s2"]);
+        let page = view.read_with(vcx, |v, _| v.scroll.bounds());
+        let notice = vcx.debug_bounds("toast").expect("the notice");
+        let card = vcx.debug_bounds("approval-card").expect("the card");
+        assert!(
+            page.bottom() <= notice.top() && notice.bottom() <= card.top(),
+            "{page:?} {notice:?} {card:?}"
+        );
+
+        active(false, vcx);
+        vcx.deactivate_window();
+        vcx.run_until_parked();
+        vcx.executor().advance_clock(alerts::LEAVING_SETTLES);
+        vcx.run_until_parked();
+        let calls = daemon.calls::<methods::NotificationsRoute>();
+        assert_eq!(calls.len(), 3);
+        assert!(calls[2]["viewing"] != true && calls[2]["foreground"] != true);
     }
 }

@@ -267,6 +267,7 @@ impl LibreChatSignInView {
     }
 
     fn probe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::views::sheet::asked(cx);
         if self.busy {
             return;
         }
@@ -375,6 +376,7 @@ impl LibreChatSignInView {
     }
 
     fn sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::views::sheet::asked(cx);
         let Some(server) = self.server.clone() else {
             return;
         };
@@ -408,6 +410,7 @@ impl LibreChatSignInView {
     }
 
     fn verify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::views::sheet::asked(cx);
         let Some(flow_id) = self.flow_id.clone() else {
             return;
         };
@@ -431,6 +434,7 @@ impl LibreChatSignInView {
 
     /// Single sign-on with `provider`, in a browser window.
     pub fn start_sso(&mut self, provider: String, window: &mut Window, cx: &mut Context<Self>) {
+        crate::views::sheet::asked(cx);
         let Some(server) = self.server.clone() else {
             return;
         };
@@ -702,13 +706,28 @@ impl LibreChatSignInView {
                 // The answer is read some time after the question closed:
                 // another account may have taken charge since.
                 let Ok(Some(task)) = cx.update(|_, cx| {
-                    switch_while_in_charge(&stores, &asked_under, asked_over, account_id, cx)
+                    let id = account_id.clone();
+                    switch_while_in_charge(&stores, &asked_under, asked_over, id, cx)
                 }) else {
                     return;
                 };
-                if let Ok(result) = task.await
-                    && result.outcome != AccountChangeOutcome::BlockedByActiveReply
-                {
+                let Ok(result) = task.await else { return };
+                if result.outcome == AccountChangeOutcome::BlockedByActiveReply {
+                    // Another reply began while the daemon was away.
+                    let _ = this.update_in(cx, |s, window, cx| {
+                        let mine = AccountChange::Switch {
+                            account_id: account_id.clone(),
+                        };
+                        s.stores.accounts.update(cx, |a, cx| {
+                            if a.blocked.as_ref() == Some(&mine) {
+                                a.dismiss_blocked(cx);
+                            }
+                        });
+                        if s.round == round {
+                            s.ask_to_switch(account_id, result.leaving.as_ref(), window, cx);
+                        }
+                    });
+                } else {
                     // The switch stands; the form tells it signed in only
                     // when it has not started over meanwhile.
                     let _ = this.update(cx, |s, cx| {
@@ -1219,9 +1238,9 @@ fn server_chip(
 
 /// The forced switch to `account_id` (it stops the answer being written),
 /// sent only while the account in charge is still `asked_under`, the one
-/// the question was asked over: checked here, with no wait between the
-/// check and the call, and by conduitd against `asked_over` (that
-/// account's id), since this list can lag an account change.
+/// the question was asked over: checked here, and by conduitd against
+/// `asked_over` (that account's id), since this list can lag an account
+/// change, and what is typed is stored before the call.
 fn switch_while_in_charge(
     stores: &Stores,
     asked_under: &Option<String>,

@@ -2,11 +2,13 @@ part of 'app_providers.dart';
 
 /// Helper function to select cached model based on settings and available models.
 /// Used by both chat page and defaultModel provider to ensure consistent behavior.
-/// Returns a cached model if available, otherwise returns null.
+/// Returns a cached model if available, otherwise returns null. Where
+/// [desiredModelId] is not among them that is the first one, but for [onlyDesired].
 Future<Model?> selectCachedModel(
   OptimizedStorageService storage,
-  String? desiredModelId,
-) async {
+  String? desiredModelId, {
+  bool onlyDesired = false,
+}) async {
   try {
     final cachedModels = sanitizeRemoteHermesModels(
       sanitizeRemoteDirectModels(await storage.getLocalModels()),
@@ -26,7 +28,7 @@ Future<Model?> selectCachedModel(
       }
     }
 
-    return match ?? cachedModels.first;
+    return match ?? (onlyDesired ? null : cachedModels.first);
   } catch (error, stackTrace) {
     DebugLogger.error(
       'cache-select-failed',
@@ -42,6 +44,23 @@ Future<Model?> selectCachedModel(
 // Active chats tracking (mirrors OpenWebUI Sidebar.svelte activeChatIds)
 // ---------------------------------------------------------------------------
 
+/// The chats of [activeChatIdsProvider] with every answer over, where the server
+/// still makes a title, tags or follow-ups. That can take long, and the chat
+/// lists don't show such a chat as answering.
+final onlyTasksChatIdsProvider =
+    NotifierProvider<OnlyTasksChatIds, Set<String>>(OnlyTasksChatIds.new);
+
+class OnlyTasksChatIds extends Notifier<Set<String>> {
+  @override
+  Set<String> build() => const <String>{};
+
+  void _add(String chatId) => state = {...state, chatId};
+
+  void _keep(bool Function(String chatId) stays) {
+    if (!state.every(stays)) state = state.where(stays).toSet();
+  }
+}
+
 /// Tracks the set of chat IDs that have an active background task running.
 ///
 /// Updated via `chat:active` socket events emitted by the backend when a
@@ -49,7 +68,11 @@ Future<Model?> selectCachedModel(
 @Riverpod(keepAlive: true)
 class ActiveChatIds extends _$ActiveChatIds {
   @override
-  Set<String> build() => const <String>{};
+  Set<String> build() {
+    ref.onDispose(_starts.close);
+    ref.onDispose(_idle.close);
+    return const <String>{};
+  }
 
   // Monotonic activation tokens so a delayed, conditional clear can detect that
   // a chat was (re)activated after the clear was scheduled and skip itself.
@@ -71,12 +94,64 @@ class ActiveChatIds extends _$ActiveChatIds {
     }
   }
 
+  /// Every answer in [chatId] is over, unless one began since [token].
+  void onlyTasksLeft(String chatId, int? token) {
+    if (token == null || _activationToken[chatId] != token) return;
+    ref.read(onlyTasksChatIdsProvider.notifier)._add(chatId);
+  }
+
+  void _keepOnlyTasks(bool Function(String chatId) stays) =>
+      ref.read(onlyTasksChatIdsProvider.notifier)._keep(stays);
+
+  final _starts =
+      StreamController<({String chatId, bool again, bool isOthers})>.broadcast(
+        sync: true,
+      );
+
+  /// Each chat an event says starts an answer, not one that is only marked here. One
+  /// that starts `again` counts as answering already, which changes nothing to listen
+  /// to: the task of the answer before may still make a title. One that `isOthers`
+  /// another person asked for, in a chat they share.
+  Stream<({String chatId, bool again, bool isOthers})> get starts =>
+      _starts.stream;
+
+  /// The server's event that [chatId] starts an answer.
+  void started(String chatId, {bool isOthers = false}) {
+    final again = state.contains(chatId);
+    setActive(chatId);
+    if (!_starts.isClosed) {
+      _starts.add((chatId: chatId, again: again, isOthers: isOthers));
+    }
+  }
+
+  final _idle = StreamController<String>.broadcast(sync: true);
+
+  /// Each chat the server says runs nothing, or no answer, any more; never one
+  /// that only lost its mark, as all do when another account comes into use.
+  ///
+  /// It can say so twice of an answer: its list names a chat only until the
+  /// answer is finished ([endedHere] goes by that), and the event comes once the
+  /// follow-ups and the title are made too, which can take far longer.
+  Stream<String> get idle => _idle.stream;
+
+  /// The server says that nothing runs in [chatId] any more.
+  void ended(String chatId) {
+    setInactive(chatId);
+    if (!_idle.isClosed) _idle.add(chatId);
+  }
+
+  /// [ended], for an answer to a question asked at [token].
+  void endedIfUnchanged(String chatId, int? token) {
+    if (_activationToken[chatId] == token) ended(chatId);
+  }
+
   /// Mark a chat as active (background task running).
   /// A delayed task receipt must respect any socket update since the request.
   void setActive(String chatId, {int? since}) {
     if (since != null && (_changedAt[chatId] ?? 0) > since) return;
     _activationToken[chatId] = _changedAt[chatId] = ++_seq;
     _endedHere.remove(chatId);
+    _keepOnlyTasks((id) => id != chatId);
     if (state.contains(chatId)) return;
     state = {...state, chatId};
   }
@@ -88,11 +163,17 @@ class ActiveChatIds extends _$ActiveChatIds {
     _endedHere.remove(chatId);
     if (!state.contains(chatId)) return;
     state = {...state}..remove(chatId);
+    _keepOnlyTasks((id) => id != chatId);
   }
 
-  /// A mark to take before asking the server, for [setAll]'s `since`, or for
-  /// [clear].
-  int mark() => _seq;
+  /// A mark to take before asking the server, for [setAll]'s `since`, for
+  /// [clear] or for [endedSince].
+  int mark() => ++_seq;
+
+  /// Whether the server said after [mark] that nothing runs in [chatId]: what it was
+  /// asked before then is older.
+  bool endedSince(String chatId, int mark) =>
+      !state.contains(chatId) && (_changedAt[chatId] ?? 0) > mark;
 
   /// Drops the chats active at [mark]; one an event started after it stays.
   void clear(int mark) {
@@ -101,6 +182,7 @@ class ActiveChatIds extends _$ActiveChatIds {
     final kept = state.where(_changedAt.containsKey).toSet();
     _endedHere.retainAll(kept);
     state = kept.isEmpty ? const <String>{} : kept;
+    _keepOnlyTasks(kept.contains);
   }
 
   /// The current activation token for [chatId], or null if not active. Capture
@@ -139,7 +221,14 @@ class ActiveChatIds extends _$ActiveChatIds {
     }
     if (since == null) _changedAt.clear();
     _endedHere.retainAll(next);
+    final ended = since == null ? const <String>{} : state.difference(next);
+    // As old as the question: it says nothing of what was asked later ([endedSince]).
+    for (final id in ended) {
+      _changedAt[id] = since!;
+    }
     state = next;
+    _keepOnlyTasks(next.contains);
+    if (!_idle.isClosed) ended.forEach(_idle.add);
   }
 }
 
@@ -343,6 +432,7 @@ class ActiveChatsSync extends _$ActiveChatsSync {
       return;
     }
     final generation = ++_bindingGeneration;
+    _untilIdle.clear();
     _asked = null;
     final authSessionEpoch = _boundAuthSessionEpoch;
     _boundSocket = socket;
@@ -378,6 +468,7 @@ class ActiveChatsSync extends _$ActiveChatsSync {
         _handleChatTitleEvent(map);
         _handleChatTasksEvent(map);
         _handleAccessEvent(map);
+        _handleReplyFinished(socket!, map);
       },
     );
 
@@ -514,7 +605,7 @@ class ActiveChatsSync extends _$ActiveChatsSync {
         }
         if (!ref.mounted || !identical(timer, _askAgain)) return;
         if (!identical(api, ref.read(apiServiceProvider))) break;
-        if (runs == false) chats.setInactiveIfUnchanged(id, token);
+        if (runs == false) chats.endedIfUnchanged(id, token);
         runs == null ? failed = true : answered = true;
         if (!reached) {
           // Nor would it answer about the others.
@@ -549,7 +640,7 @@ class ActiveChatsSync extends _$ActiveChatsSync {
       return false;
     }
     for (final MapEntry(key: id, value: token) in tokens.entries) {
-      if (!running.contains(id)) chats.setInactiveIfUnchanged(id, token);
+      if (!running.contains(id)) chats.endedIfUnchanged(id, token);
     }
     return true;
   }
@@ -570,9 +661,17 @@ class ActiveChatsSync extends _$ActiveChatsSync {
     }
     final notifier = ref.read(activeChatIdsProvider.notifier);
     if (active) {
-      notifier.setActive(chatId);
+      // Only what a chat's other readers hear names who asked.
+      final asker = map['user_id'];
+      final me = ref.read(currentUserProvider2)?.id;
+      notifier.started(
+        chatId,
+        isOthers: asker is String && me != null && asker != me,
+      );
     } else {
-      notifier.setInactive(chatId);
+      notifier.ended(chatId);
+      final idle = _untilIdle[chatId];
+      if (idle != null && !idle.isCompleted) idle.complete();
     }
     // Every event names the approval state on 0.13; older servers name none,
     // and nothing waits for one there.
@@ -582,6 +681,79 @@ class ActiveChatsSync extends _$ActiveChatsSync {
           chatId,
           pending: payload is Map && payload['pending_approval'] == true,
         );
+  }
+
+  /// Fetches a chat whose reply is over where nothing follows the chat, as
+  /// its page would: it was left meanwhile, or asked from another device. Only
+  /// then does its row say Unread, as a notification of the reply says now.
+  ///
+  /// A reply that isn't streamed is told of before the server saves it. The copy
+  /// is then without it, and is fetched once more as nothing runs in the chat any
+  /// more. A server too old to say that leaves it to the next sync.
+  ///
+  /// With no other answer on its way the chat no longer counts as answering,
+  /// though the server may still make its title.
+  void _handleReplyFinished(SocketService socket, Map<String, dynamic> map) {
+    final id = const NotificationEventClassifier().chatOfEndedReply(map);
+    if (id == null || isTemporaryChat(id) || socket.followsChat(id)) return;
+    final generation = _bindingGeneration;
+    final idle = _untilIdle[id] = Completer<void>();
+    final chats = ref.read(activeChatIdsProvider.notifier);
+    final token = chats.activationToken(id);
+    unawaited(() async {
+      final saved = await _fetchFinishedReply(id, map['message_id']);
+      if (saved &&
+          token != null &&
+          await _answersAreOver(id) &&
+          ref.mounted &&
+          generation == _bindingGeneration) {
+        chats.onlyTasksLeft(id, token);
+      }
+      if (!saved) await idle.future;
+      if (identical(_untilIdle[id], idle)) _untilIdle.remove(id);
+      if (saved ||
+          !ref.mounted ||
+          generation != _bindingGeneration ||
+          socket.followsChat(id)) {
+        return;
+      }
+      await _fetchFinishedReply(id, map['message_id']);
+    }());
+  }
+
+  /// The chats a finished reply is being fetched in, each until the server says
+  /// that nothing runs there.
+  final _untilIdle = <String, Completer<void>>{};
+
+  Future<bool> _answersAreOver(String chatId) async {
+    if (!ref.mounted) return false;
+    final messages = ref.read(appDatabaseProvider)?.messagesDao;
+    try {
+      return await messages?.hasUnfinishedAnswer(chatId) == false;
+    } catch (_) {
+      // Its database closed meanwhile: the server's word ends the mark.
+      return false;
+    }
+  }
+
+  /// Whether the chat is stored with reply [messageId] finished.
+  Future<bool> _fetchFinishedReply(String chatId, Object? messageId) async {
+    final database = ref.read(appDatabaseProvider);
+    try {
+      await ref.read(syncEngineProvider.notifier).pullChatNow(chatId);
+      return messageId is! String ||
+          await database?.messagesDao.answerFinished(chatId, messageId) !=
+              false;
+    } catch (error, stackTrace) {
+      DebugLogger.error(
+        'finished-reply-not-fetched',
+        scope: 'chat/global-sync',
+        error: error,
+        stackTrace: stackTrace,
+        data: {'chatId': chatId},
+      );
+      return false;
+    }
   }
 
   /// Open WebUI's web client reads what the account may do again on this one.

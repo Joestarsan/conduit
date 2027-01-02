@@ -488,6 +488,45 @@
           "icon": "direct"
         }
       ]
+    },
+    {
+      "version": "4.5.0",
+      "title": "What's new",
+      "intro": "Hi! Answers now appear word by word at a steady pace, and the page stays where you are reading, also once an answer has ended. Most of what you press shows at once, even with a slow server. What you haven't sent yet is there again after a restart, with its files. You can hold the microphone button while you speak, and new chats can go to a folder of your choice.",
+      "bullets": [
+        {
+          "text": "Please read if you use Hermes: in 4.4.0, after you opened a Hermes chat and went back, the next message in the chat you had left went to Hermes, and that chat's whole earlier conversation went along with it. This is fixed.",
+          "icon": "hermes"
+        },
+        {
+          "text": "Different from before: a chat goes on with the model you last used in it, also after a restart. That can be Hermes or a connection that costs money, so look at the top of the chat before you send. The Notes tab is called Library if your account may use artifacts, and your notes are still in it. With Open WebUI 0.13.4 or newer, a chat opens on the terminal it was left on in the browser. New chats start on the Default Model you set in Settings, whatever you chose when you set Conduit up. If notifications are on in your account, Conduit may ask once whether this device may show them.",
+          "icon": "polish"
+        },
+        {
+          "text": "Answers: words come steadily instead of in jumps, with every server and model. After the last word, nothing moves any more, and earlier messages no longer go missing for a moment when you ask again or edit a question. An answer you started on another device goes on in the open chat. Formulas are drawn in a model's thinking, too, and Copy with Thinking is in an answer's More menu.",
+          "icon": "polish"
+        },
+        {
+          "text": "At once: your message is in the chat and the message box is empty as you press Send. Pinning, moving, renaming, archiving and deleting chats, changes to folders, and reactions, edits and messages in channels show right away. If your server refuses one, it goes back and the app says so.",
+          "icon": "direct"
+        },
+        {
+          "text": "Unsent messages: files, web pages, notes and knowledge you added to a message are still there after a restart, with its words. Messages that waited behind an answer, or that LibreChat or Hermes hadn't received yet, are back in their chat's message box, and go out when you send them. Temporary chats and chats somebody shared with you don't keep them.",
+          "icon": "direct"
+        },
+        {
+          "text": "Voice and colors: turn on Hold to Talk in Settings › Voice, and hold the microphone button while you speak. Letting go sends what you said in a Standard call, and puts it into the message box in dictation. Let go beside the button, and it is thrown away. On Android 12 and later, Device Colors in Settings › Appearance gives Conduit the colors of your wallpaper.",
+          "icon": "polish"
+        },
+        {
+          "text": "Open WebUI and accounts: choose where new chats go in Settings › Chats › New Chats Go To. With Open WebUI 0.13.4 or newer, you can write in a chat somebody shared with you, if they allow replies. When your LibreChat server moves to https, sign in there and your account moves along. A server you reach through Conduit's inbuilt Tailscale answers again after Conduit was in the background. Signing out says first when chats or notes that are only on this device will be deleted.",
+          "icon": "direct"
+        },
+        {
+          "text": "Hermes: an answer goes on when you close the app, and is there when you come back, with Stop and with what Hermes asks you. What it says before it uses a tool stays in the answer, and so does its thinking, if your Hermes shows it. Rooms with something new have a dot. When your sign-in at a Hermes with a login page has ended, the app offers Sign In Again. If you choose another Hermes connection, an answer goes on at the one you leave, and can cost tokens there.",
+          "icon": "hermes"
+        }
+      ]
     }
   ]
 }

@@ -752,12 +752,6 @@ exceptions:
     owner: hermes
     reason: "Existing use awaiting migration to the platform UI seam"
     removal: platform-ui-migration
-  - path: lib/features/hermes/widgets/hermes_job_editor.dart
-    package: "package:material_ui/material_ui.dart"
-    count: 1
-    owner: hermes
-    reason: "Existing use awaiting migration to the platform UI seam"
-    removal: platform-ui-migration
   - path: lib/features/hermes/widgets/hermes_jobs_sheet.dart
     package: "package:material_ui/material_ui.dart"
     count: 1
@@ -1266,12 +1260,6 @@ exceptions:
     package: "package:material_ui/material_ui.dart"
     count: 1
     owner: platform-integration
-    reason: "Existing use awaiting migration to the platform UI seam"
-    removal: platform-ui-migration
-  - path: lib/shared/services/animation_service.dart
-    package: "package:material_ui/material_ui.dart"
-    count: 1
-    owner: shared-widgets
     reason: "Existing use awaiting migration to the platform UI seam"
     removal: platform-ui-migration
   - path: lib/shared/services/brand_service.dart

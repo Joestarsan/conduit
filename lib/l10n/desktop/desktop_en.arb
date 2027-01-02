@@ -621,14 +621,6 @@
   "@desktopNoteLoadFailed": {
     "description": "Shown in the note's pane when it could not be read."
   },
-  "desktopNoteCopyKept": "This note was changed in two places. The other version is in a conflict copy.",
-  "@desktopNoteCopyKept": {
-    "description": "Quiet line in an open note's pane, with Open Copy and Done: the note was changed here and on another device, and the text that isn't shown was kept as a note of its own. It can be either one's text. Use the words of the note list's badge 'Conflict copy' (noteConflictCopyBadge)."
-  },
-  "desktopNoteOpenCopy": "Open Copy",
-  "@desktopNoteOpenCopy": {
-    "description": "Button beside desktopNoteCopyKept: opens the conflict copy. Title Case."
-  },
   "desktopNoteUnsavedTitle": "Keep your changes to “{title}”?",
   "@desktopNoteUnsavedTitle": {
     "description": "Title of the alert when a note whose changes could not be saved is left; title is the note's title.",
@@ -858,6 +850,28 @@
   "desktopWebSignInNotFinished": "The sign-in didn't finish. Try again.",
   "@desktopWebSignInNotFinished": {
     "description": "Sign-in error after a sign-in through an Open WebUI server's own page (0.14.2 or later) did not finish: the page was blocked or refused, the request ran out of time, or the server refused the code."
+  },
+  "desktopSignInPageNotLoaded": "The sign-in page couldn't be loaded. Check your connection and the server's address, then try again.",
+  "@desktopSignInPageNotLoaded": {
+    "description": "Error on the form a sign-in window (single sign-on, LibreChat, a sign-in proxy) was opened from: the window closed because a page in it, the server's or the identity provider's, could not be loaded. The form's own button tries again."
+  },
+  "desktopSignInPageBlocked": "Conduit blocked a page of this sign-in: {address}",
+  "@desktopSignInPageBlocked": {
+    "description": "Error where a sign-in was begun (single sign-on, a server's own page, LibreChat, a sign-in proxy, a tool, a Hermes dashboard): its window closed because the sign-in led to a page that Conduit does not load there. {address} is the page's host, with its port: 127.0.0.1:9091.",
+    "placeholders": {
+      "address": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopSignInNoSecondWindow": "Conduit opens no second window for a sign-in: {address}",
+  "@desktopSignInNoSecondWindow": {
+    "description": "Above the page in a sign-in window, when that page asked for a window of its own, which Conduit does not open. The page stays. {address} is the host the other window was for, with its port, or the scheme of another app's address (mailto:).",
+    "placeholders": {
+      "address": {
+        "type": "String"
+      }
+    }
   },
   "desktopPastedTokenRetired": "This server no longer accepts pasted tokens. Choose another sign-in method.",
   "@desktopPastedTokenRetired": {
@@ -2163,10 +2177,6 @@
   "@desktopWorkspaceKnowledgeDeleteFolderConfirmTitle": {
     "description": "Confirmation dialog title for deleting a knowledge base directory. (Desktop copy of the phone's workspaceKnowledgeDeleteFolderConfirmTitle, translated for the desktop.)"
   },
-  "desktopWorkspaceKnowledgeDeleted": "Knowledge base deleted.",
-  "@desktopWorkspaceKnowledgeDeleted": {
-    "description": "Confirmation that the knowledge base was deleted. (Desktop copy of the phone's workspaceKnowledgeDeleted, translated for the desktop.)"
-  },
   "desktopWorkspaceKnowledgeDescription": "Description",
   "@desktopWorkspaceKnowledgeDescription": {
     "description": "Label for the knowledge base description field. (Desktop copy of the phone's workspaceKnowledgeDescription, translated for the desktop.)"
@@ -2319,6 +2329,10 @@
   "@desktopWorkspaceLoadFailed": {
     "description": "Error message shown when the Workspace fails to load. (Desktop copy of the phone's workspaceLoadFailed, translated for the desktop.)"
   },
+  "desktopWorkspaceModelOptionsUnread": "What this model can use couldn’t be loaded.",
+  "@desktopWorkspaceModelOptionsUnread": {
+    "description": "In the model editor, under Base Model and above Knowledge: the base models, knowledge, tools, skills, filters and actions to choose from could not be read; Try Again reads them again."
+  },
   "desktopWorkspaceModelActions": "Actions",
   "@desktopWorkspaceModelActions": {
     "description": "Label for the action functions selector. (Desktop copy of the phone's workspaceModelActions, translated for the desktop.)"
@@ -2355,10 +2369,6 @@
   "desktopWorkspaceModelDeleteConfirmTitle": "Delete model?",
   "@desktopWorkspaceModelDeleteConfirmTitle": {
     "description": "Confirmation dialog title for deleting a model. (Desktop copy of the phone's workspaceModelDeleteConfirmTitle, translated for the desktop.)"
-  },
-  "desktopWorkspaceModelDeleted": "Model deleted.",
-  "@desktopWorkspaceModelDeleted": {
-    "description": "Confirmation that the model was deleted. (Desktop copy of the phone's workspaceModelDeleted, translated for the desktop.)"
   },
   "desktopWorkspaceModelDescription": "Description",
   "@desktopWorkspaceModelDescription": {
@@ -2505,10 +2515,6 @@
   "@desktopWorkspacePromptDeleteConfirmTitle": {
     "description": "Confirmation dialog title for deleting a prompt. (Desktop copy of the phone's workspacePromptDeleteConfirmTitle, translated for the desktop.)"
   },
-  "desktopWorkspacePromptDeleted": "Prompt deleted.",
-  "@desktopWorkspacePromptDeleted": {
-    "description": "Confirmation that a prompt was deleted. (Desktop copy.) (Desktop copy of the phone's workspacePromptDeleted, translated for the desktop.)"
-  },
   "desktopWorkspacePromptDetailsSaved": "Name and command saved.",
   "@desktopWorkspacePromptDetailsSaved": {
     "description": "Confirmation that prompt name and command were updated. (Desktop copy.) (Desktop copy of the phone's workspacePromptDetailsSaved, translated for the desktop.)"
@@ -2634,10 +2640,6 @@
   "@desktopWorkspaceSkillDeleteConfirmTitle": {
     "description": "Confirmation dialog title for deleting a skill. (Desktop copy of the phone's workspaceSkillDeleteConfirmTitle, translated for the desktop.)"
   },
-  "desktopWorkspaceSkillDeleted": "Skill deleted.",
-  "@desktopWorkspaceSkillDeleted": {
-    "description": "Confirmation that a skill was deleted. (Desktop copy.) (Desktop copy of the phone's workspaceSkillDeleted, translated for the desktop.)"
-  },
   "desktopWorkspaceSkillDescription": "Description",
   "@desktopWorkspaceSkillDescription": {
     "description": "Label for the optional skill description field. (Desktop copy of the phone's workspaceSkillDescription, translated for the desktop.)"
@@ -2710,10 +2712,6 @@
   "desktopWorkspaceToolDeleteConfirmTitle": "Delete tool?",
   "@desktopWorkspaceToolDeleteConfirmTitle": {
     "description": "Title of the tool delete confirmation dialog. (Desktop copy of the phone's workspaceToolDeleteConfirmTitle, translated for the desktop.)"
-  },
-  "desktopWorkspaceToolDeleted": "Tool deleted.",
-  "@desktopWorkspaceToolDeleted": {
-    "description": "Confirmation that a tool was deleted. (Desktop copy.) (Desktop copy of the phone's workspaceToolDeleted, translated for the desktop.)"
   },
   "desktopWorkspaceToolDescription": "Description",
   "@desktopWorkspaceToolDescription": {
@@ -3770,10 +3768,6 @@
   "@desktopAllModels": {
     "description": "Section label in the model picker."
   },
-  "desktopAnswering": "Sending your answer…",
-  "@desktopAnswering": {
-    "description": "Shown on an approval card while its answer is sent."
-  },
   "desktopApprovalFailed": "Your answer didn't arrive. Try again.",
   "@desktopApprovalFailed": {
     "description": "Shown on an approval card when sending the answer failed."
@@ -4610,6 +4604,14 @@
   "@desktopQuickAskEmpty": {
     "description": "Empty state of the Quick Ask window before the first question."
   },
+  "desktopQuickAskEmptyNotSaved": "Ask anything. The answer shows here.",
+  "@desktopQuickAskEmptyNotSaved": {
+    "description": "Empty state of the Quick Ask window before the first question, where the answer is not saved: the server allows this account temporary chats only."
+  },
+  "desktopQuickAskNotSentInChat": "Your message wasn't sent. It's in its chat's message box.",
+  "@desktopQuickAskNotSentInChat": {
+    "description": "In the Quick Ask window's footer after New Chat: a message sent before that, in a chat that is stored, was not sent. Its words wait unsent in the message box of that chat, in the main window."
+  },
   "desktopOpenInConduit": "Open in Conduit",
   "@desktopOpenInConduit": {
     "description": "Button in the Quick Ask window that shows the main window on the same conversation."
@@ -4658,6 +4660,15 @@
   "desktopChannelSaveFailed": "The channel wasn't saved.",
   "@desktopChannelSaveFailed": {
     "description": "Error in the channel sheet when the server did not make or change the channel."
+  },
+  "desktopChannelEditRefused": "Conduit couldn't change “{channel}”. Try again.",
+  "@desktopChannelEditRefused": {
+    "description": "Notice when the server did not take a change of a channel's name or description that already showed; the channel is as it was again. Its button opens the form with what was typed.",
+    "placeholders": {
+      "channel": {
+        "type": "String"
+      }
+    }
   },
   "desktopChannelMarkRead": "Mark as Read",
   "@desktopChannelMarkRead": {
@@ -5035,7 +5046,7 @@
   "@desktopCloseToMenuBar": {
     "description": "Switch in Settings > Desktop: closing the main window keeps the app running with a menu-bar item."
   },
-  "desktopCloseToMenuBarDescription": "Closing the window keeps Conduit running in the menu bar, so Quick Ask and notifications keep working.",
+  "desktopCloseToMenuBarDescription": "Closing the window keeps Conduit running in the menu bar, so Quick Ask and notifications keep working. While this is on, Conduit has no Dock icon and no menus at the top of the screen.",
   "@desktopCloseToMenuBarDescription": {
     "description": "Help under the close-to-menu-bar switch."
   },
@@ -5489,6 +5500,15 @@
   "@desktopFolderSettingsMenu": {
     "description": "A folder's context menu item that opens its settings sheet: name, icon, system prompt, default models and knowledge. Title Case with an ellipsis."
   },
+  "desktopFolderEditRefused": "Conduit couldn't change “{folder}”. Try again.",
+  "@desktopFolderEditRefused": {
+    "description": "Notice when the server did not take a folder's new name or icon that already showed; the folder is as it was again. Its button opens Folder Settings with what was chosen.",
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      }
+    }
+  },
   "desktopFolderSettingsTitle": "Folder Settings",
   "@desktopFolderSettingsTitle": {
     "description": "Title of a folder's settings sheet."
@@ -5643,11 +5663,6 @@
   "@desktopValveRequired": {
     "description": "Tool Settings: after a setting's name when it must have a value."
   },
-  "desktopFolderNameTaken": "The name “{name}” is already taken.",
-  "@desktopFolderNameTaken": {
-    "description": "Title of the alert when a desktop sidebar folder is given a name another folder beside it has. {name} is that name.",
-    "placeholders": { "name": { "type": "String", "example": "Recipes" } }
-  },
   "desktopFolderNameTakenMessage": "Choose a different name.",
   "@desktopFolderNameTakenMessage": {
     "description": "Message of the alert when a desktop sidebar folder's name is already taken; the name field opens again after it."
@@ -5799,6 +5814,15 @@
   "desktopHermesRoomInfoMenu": "Room Info…",
   "@desktopHermesRoomInfoMenu": {
     "description": "Menu item and toolbar button that opens a Hermes Group Chat's Room Info sheet (purpose, notes, who answers, its bots)."
+  },
+  "desktopHermesRoomRenameRefused": "Conduit couldn't rename “{room}”. Try again.",
+  "@desktopHermesRoomRenameRefused": {
+    "description": "Notice when Hermes did not take a Group Chat's new name that already showed; the room has its old name again. Its button opens Room Info with the name that was typed.",
+    "placeholders": {
+      "room": {
+        "type": "String"
+      }
+    }
   },
   "desktopHermesDisbandRoomMenu": "Disband Room…",
   "@desktopHermesDisbandRoomMenu": {
@@ -6577,15 +6601,6 @@
       }
     }
   },
-  "desktopHermesMcpRemoved": "Removed {name}.",
-  "@desktopHermesMcpRemoved": {
-    "description": "Toast after removing an MCP server.",
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
   "desktopHermesMcpKeySaved": "Saved the API key for {name}.",
   "@desktopHermesMcpKeySaved": {
     "description": "Toast after setting an MCP server's API key.",
@@ -7039,6 +7054,10 @@
   "desktopSharedChatsNone": "You have no shared chats.",
   "@desktopSharedChatsNone": {
     "description": "Settings › Data Controls › Shared Chats in the desktop app, when the account has no share links."
+  },
+  "desktopEmojiPanel": "Emoji & Symbols",
+  "@desktopEmojiPanel": {
+    "description": "VoiceOver name and tooltip of the button beside the field for a folder's icon, in the desktop app's Folder Settings. It opens the Mac's own panel, which the Edit menu calls Emoji & Symbols: use Apple's name for it."
   },
   "desktopStatusEmoji": "Emoji",
   "@desktopStatusEmoji": {
@@ -8780,5 +8799,23 @@
   "desktopArtifactOpen": "Open",
   "@desktopArtifactOpen": {
     "description": "Artifacts: a row's menu item that opens its page here."
+  },
+  "desktopHoldToTalkKey": "You can also hold {keys}.",
+  "@desktopHoldToTalkKey": {
+    "description": "Settings › Voice: added to the Hold to Talk setting's description on the Mac. {keys} is the Dictate shortcut, e.g. ⇧⌘L.",
+    "placeholders": {
+      "keys": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopCallHoldToTalk": "Hold the microphone or {keys} to talk",
+  "@desktopCallHoldToTalk": {
+    "description": "State line of a voice call with Hold to Talk on, while it rests muted. {keys} is a shortcut or the Space key.",
+    "placeholders": {
+      "keys": {
+        "type": "String"
+      }
+    }
   }
 }

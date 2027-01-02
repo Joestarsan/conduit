@@ -98,22 +98,6 @@
   "@settingsData": {
     "description": "Title of the data and connection preferences page."
   },
-  "settingsAccessibility": "Accessibility",
-  "@settingsAccessibility": {
-    "description": "Title of the accessibility preferences page."
-  },
-  "settingsReduceMotion": "Reduce Motion",
-  "@settingsReduceMotion": {
-    "description": "Switch for reducing motion in the interface."
-  },
-  "settingsAnimationSpeed": "Animation Speed",
-  "@settingsAnimationSpeed": {
-    "description": "Slider for the animation speed multiplier."
-  },
-  "settingsHighContrast": "High Contrast",
-  "@settingsHighContrast": {
-    "description": "Switch for increasing contrast in the interface."
-  },
   "settingsTransportSignIn": "Sign in to Open WebUI to change the connection mode.",
   "@settingsTransportSignIn": {
     "description": "Explains why socket transport settings are unavailable without an Open WebUI account."
@@ -340,6 +324,13 @@
   "errorMessage": "Something went wrong. Please try again.",
   "@errorMessage": {
     "description": "Generic error message for unexpected failures."
+  },
+  "namedActionFailed": "“{action}” didn't work. Try again.",
+  "@namedActionFailed": {
+    "description": "Something didn't work, said where it can't be seen what that was: a notice after its menu, sheet or page is gone. {action} is the name of what was pressed, as its button or row has it, such as “Group by Project” or “Delete Memory”.",
+    "placeholders": {
+      "action": {"type": "String"}
+    }
   },
   "closeButtonSemantic": "Close",
   "@closeButtonSemantic": {
@@ -2590,6 +2581,18 @@
   "@noteConflictCopyBadge": {
     "description": "Badge label shown on a conflict-copy note in the list and editor so the user understands two copies of the note exist."
   },
+  "noteShownInCopy": "The text shown here is in a conflict copy. The note itself has the other version.",
+  "@noteShownInCopy": {
+    "description": "In an open note, while somebody writes in it: the note was changed on another device too, the text on screen was kept in a conflict copy, and the note holds the other device's text, which shows once the writing rests. In the Mac app it stands in the footer in place of 'Saved'. Use the words of noteCopyKept."
+  },
+  "noteCopyKept": "This note was changed in two places. The other version is in a conflict copy.",
+  "@noteCopyKept": {
+    "description": "Quiet notice in an open note, with noteOpenCopy and Done: the note was changed here and on another device, and the text that isn't shown was kept as a note of its own. It can be either one's text. Use the words of the note list's badge 'Conflict copy' (noteConflictCopyBadge)."
+  },
+  "noteOpenCopy": "Open Copy",
+  "@noteOpenCopy": {
+    "description": "Button beside noteCopyKept: opens the conflict copy. Title Case."
+  },
   "createFirstNoteHint": "Capture an idea, task, or reference.",
   "@createFirstNoteHint": {
     "description": "Hint text encouraging user to create their first note."
@@ -3802,6 +3805,16 @@
   "@terminalNoServersConfigured": {
     "description": "Empty state shown when there are no terminal servers configured."
   },
+  "agentMachineOnly": "This agent runs on {machine}",
+  "@agentMachineOnly": {
+    "description": "Shown in the terminal lists of a chat with a coding agent (such as Codex or Claude Code), which runs on a terminal of its own: no other can be chosen there.",
+    "placeholders": {
+      "machine": {
+        "type": "String",
+        "example": "Build box"
+      }
+    }
+  },
   "folderMachineOnly": "Only {machine} can be used in this folder",
   "@folderMachineOnly": {
     "description": "Shown in the terminal lists for a chat in an Open WebUI folder that fixes the machine its chats run on: no other terminal can be chosen there, and when the account cannot use that machine, the chat runs on none.",
@@ -3839,6 +3852,10 @@
   "terminalShellsNote": "A shell runs on the server until you end it, even while its page is closed.",
   "@terminalShellsNote": {
     "description": "Under the list of running shells: they go on without their page."
+  },
+  "terminalShellsNoteDirect": "Only the shells that Conduit started on this device are listed.",
+  "@terminalShellsNoteDirect": {
+    "description": "Under the list of running shells of a terminal that several people may use with one key, before terminalShellsNote: shells begun elsewhere or by others are not in it."
   },
   "terminalShellsNone": "No shells are running for this page.",
   "@terminalShellsNone": {
@@ -4089,6 +4106,33 @@
   "@channelDelete": {
     "description": "Button label to delete a channel"
   },
+  "channelLeaveRefused": "Conduit couldn't leave “{channel}”. Try again.",
+  "@channelLeaveRefused": {
+    "description": "Notice when the server did not leave a channel that was already taken off the list; the channel is in the list again.",
+    "placeholders": {
+      "channel": {
+        "type": "String"
+      }
+    }
+  },
+  "deleteRefused": "Conduit couldn't delete “{name}”. Try again.",
+  "@deleteRefused": {
+    "description": "Notice when the server did not delete something that was already taken off its list, such as a scheduled task or a prompt; it is in the list again.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "channelDeleteRefused": "Conduit couldn't delete “{channel}”. Try again.",
+  "@channelDeleteRefused": {
+    "description": "Notice when the server did not delete a channel that was already taken off the list; the channel is in the list again.",
+    "placeholders": {
+      "channel": {
+        "type": "String"
+      }
+    }
+  },
   "channelEdit": "Edit Channel",
   "@channelEdit": {
     "description": "Button label to edit channel details"
@@ -4175,6 +4219,22 @@
   "channelMessageDelete": "Delete",
   "@channelMessageDelete": {
     "description": "Context menu option to delete own message"
+  },
+  "channelMessageDeleteTitle": "Delete this message?",
+  "@channelMessageDeleteTitle": {
+    "description": "Title of the question before a channel message is deleted"
+  },
+  "channelMessageDeleteConfirm": "It's deleted for everyone in the channel.",
+  "@channelMessageDeleteConfirm": {
+    "description": "What deleting a channel message does, in the question before it"
+  },
+  "channelMessageDeleteConfirmThread": "It's deleted for everyone in the channel, and its thread goes, too.",
+  "@channelMessageDeleteConfirmThread": {
+    "description": "As channelMessageDeleteConfirm, where the message has replies in a thread"
+  },
+  "channelMessageDeleted": "Message deleted",
+  "@channelMessageDeleted": {
+    "description": "Said, beside Undo, once a channel message that wasn't sent was deleted"
   },
   "channelLoadError": "Failed to load channels",
   "@channelLoadError": {
@@ -4391,6 +4451,13 @@
       }
     }
   },
+  "wordsNotSaved": "“{title}” wasn't saved. Your words are still there.",
+  "@wordsNotSaved": {
+    "description": "The server refused what was typed on a page of Settings. Said there, or as a notice where that was left: the words are in their field again. {title} is the page's title, such as “GPT-4 System Prompt”, “System Prompt” for one's own, or “Profile”.",
+    "placeholders": {
+      "title": {"type": "String"}
+    }
+  },
   "modelSystemPromptEditorDescription": "Saved to Open WebUI model params.system.",
   "@modelSystemPromptEditorDescription": {
     "description": "Description for editable model system prompts."
@@ -4481,7 +4548,7 @@
   "@manageMemoriesDescription": {
     "description": "Subtitle for the memories management card."
   },
-  "savedMemoriesCount": "{count} saved memories",
+  "savedMemoriesCount": "{count, plural, =1{1 saved memory} other{{count} saved memories}}",
   "@savedMemoriesCount": {
     "description": "Shows how many memories are saved.",
     "placeholders": {
@@ -4967,6 +5034,16 @@
   "@scrollToBottom": {
     "description": "Tooltip for the button that scrolls a chat to the newest message."
   },
+  "folderNameTaken": "The name “{name}” is already taken.",
+  "@folderNameTaken": {
+    "description": "Said in a folder's form, or as an alert's title in the Mac's sidebar, when another folder beside it has the name given. {name} is that name.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "Recipes"
+      }
+    }
+  },
   "editFolder": "Edit Folder",
   "@editFolder": {
     "description": "Title and menu label for editing a folder."
@@ -5288,6 +5365,14 @@
   "@editPhoto": {
     "description": "Action to edit the profile photo."
   },
+  "replyMessageDeleted": "The message you're replying to was deleted",
+  "@replyMessageDeleted": {
+    "description": "Shown above a channel's message box in place of 'Replying to ...' once the message being answered was deleted. What is written is then sent as an ordinary message."
+  },
+  "replySentAlone": "The message you replied to was deleted, so yours was sent on its own.",
+  "@replySentAlone": {
+    "description": "A short notice in a channel, right after sending: the message being answered had been deleted, so what was written went out as an ordinary message."
+  },
   "replyingToUser": "Replying to {name}",
   "@replyingToUser": {
     "description": "Label shown above the channel composer when replying to a user.",
@@ -5405,6 +5490,14 @@
   "notificationsEnabledDescription": "Allow notification banners and system alerts.",
   "@notificationsEnabledDescription": {
     "description": "Master toggle description."
+  },
+  "notificationOtherChatsTitle": "Other Chats on This Device",
+  "@notificationOtherChatsTitle": {
+    "description": "Title of the switch for the notifications of chats that no Open WebUI account keeps: Hermes, LibreChat, and Direct and Apple chats stored on this device. Shown under Allow Notifications, which is the Open WebUI account's."
+  },
+  "notificationOtherChatsDescription": "Notifications for chats not kept in Open WebUI.",
+  "@notificationOtherChatsDescription": {
+    "description": "Subtitle of the switch notificationOtherChatsTitle. Two lines at most on a small phone."
   },
   "notificationSoundTitle": "Sound",
   "@notificationSoundTitle": {
@@ -5767,6 +5860,22 @@
   "workspaceDenied": "You do not have permission to manage this workspace section.",
   "workspaceUnsupported": "This server does not support workspace management.",
   "workspaceLoadFailed": "Workspace could not be loaded.",
+  "workspaceModelKnowledgeUnread": "Unable to load knowledge.",
+  "@workspaceModelKnowledgeUnread": {
+    "description": "On the model editor's page that chooses them: the knowledge bases could not be read; Retry reads them again."
+  },
+  "workspaceModelSkillsUnread": "Unable to load skills.",
+  "@workspaceModelSkillsUnread": {
+    "description": "On the model editor's page that chooses them: the skills could not be read; Retry reads them again."
+  },
+  "workspaceModelFiltersUnread": "Unable to load filters.",
+  "@workspaceModelFiltersUnread": {
+    "description": "On the model editor's page that chooses them: the filter functions could not be read; Retry reads them again."
+  },
+  "workspaceModelActionsUnread": "Unable to load actions.",
+  "@workspaceModelActionsUnread": {
+    "description": "On the model editor's page that chooses them: the action functions could not be read; Retry reads them again."
+  },
   "workspaceRetry": "Retry",
   "workspaceSearchHint": "Search workspace resources",
   "workspaceLoadMore": "Load More",
@@ -5979,8 +6088,6 @@
   "@workspaceModelSaved": {"description":"Confirmation that the model was saved."},
   "workspaceModelSaveFailed": "The model could not be saved.",
   "@workspaceModelSaveFailed": {"description":"Error when saving the model fails."},
-  "workspaceModelDeleted": "Model deleted.",
-  "@workspaceModelDeleted": {"description":"Confirmation that the model was deleted."},
   "workspaceKnowledgeCreateTitle": "New Knowledge Base",
   "@workspaceKnowledgeCreateTitle": {"description":"Title of the create form for a new knowledge base."},
   "workspaceKnowledgeName": "Name",
@@ -5993,8 +6100,6 @@
   "@workspaceKnowledgeSaved": {"description":"Confirmation that the knowledge base was saved."},
   "workspaceKnowledgeSaveFailed": "The knowledge base could not be saved.",
   "@workspaceKnowledgeSaveFailed": {"description":"Error when saving a knowledge base fails."},
-  "workspaceKnowledgeDeleted": "Knowledge base deleted.",
-  "@workspaceKnowledgeDeleted": {"description":"Confirmation that the knowledge base was deleted."},
   "workspaceKnowledgeDelete": "Delete Knowledge Base",
   "@workspaceKnowledgeDelete": {"description":"Overflow action that deletes the knowledge base."},
   "workspaceKnowledgeDeleteConfirmMessage": "This permanently removes {name} and detaches its files.",
@@ -6054,7 +6159,9 @@
   "workspaceKnowledgeFolderName": "Folder Name",
   "@workspaceKnowledgeFolderName": {"description":"Label for the folder name field."},
   "workspaceKnowledgeFolderCreateFailed": "The folder could not be created.",
-  "@workspaceKnowledgeFolderCreateFailed": {"description":"Error when creating or renaming a knowledge base folder fails."},
+  "@workspaceKnowledgeFolderCreateFailed": {"description":"Error when creating a knowledge base folder fails."},
+  "workspaceKnowledgeFolderRenameFailed": "The folder could not be renamed.",
+  "@workspaceKnowledgeFolderRenameFailed": {"description":"Error when renaming a knowledge base folder fails."},
   "workspaceKnowledgeRenameFolder": "Rename Folder",
   "@workspaceKnowledgeRenameFolder": {"description":"Action to rename a knowledge base directory."},
   "workspaceKnowledgeDeleteFolder": "Delete Folder",
@@ -6147,8 +6254,6 @@
   "@workspacePromptDelete": {"description":"Overflow action that deletes a prompt."},
   "workspacePromptDeleteConfirmMessage": "\"{name}\" will be permanently deleted.",
   "@workspacePromptDeleteConfirmMessage": {"description":"Confirmation dialog body for deleting a prompt.","placeholders":{"name":{"type":"String"}}},
-  "workspacePromptDeleted": "Prompt deleted",
-  "@workspacePromptDeleted": {"description":"Confirmation that a prompt was deleted."},
   "workspacePromptSaved": "Prompt saved",
   "@workspacePromptSaved": {"description":"Confirmation that a prompt was saved."},
   "workspacePromptSaveFailed": "Couldn't save the prompt. Please try again.",
@@ -6191,8 +6296,6 @@
   "@workspacePromptHistoryDelete": {"description":"Action that deletes a prompt history entry."},
   "workspacePromptHistoryDeleteConfirmMessage": "This version snapshot will be removed. This can't be undone.",
   "@workspacePromptHistoryDeleteConfirmMessage": {"description":"Confirmation dialog body for deleting a prompt version."},
-  "workspacePromptHistoryDeleted": "Version deleted",
-  "@workspacePromptHistoryDeleted": {"description":"Confirmation that a prompt version was deleted."},
   "workspacePromptHistoryDeleteProduction": "The live production version can't be deleted.",
   "@workspacePromptHistoryDeleteProduction": {"description":"Error shown when trying to delete the active production version."},
   "workspaceSkillCreateTitle": "New Skill",
@@ -6241,8 +6344,6 @@
   "@workspaceSkillDelete": {"description":"Overflow action that deletes a skill."},
   "workspaceSkillDeleteConfirmMessage": "\"{name}\" will be permanently deleted.",
   "@workspaceSkillDeleteConfirmMessage": {"description":"Confirmation dialog body for deleting a skill.","placeholders":{"name":{"type":"String"}}},
-  "workspaceSkillDeleted": "Skill deleted",
-  "@workspaceSkillDeleted": {"description":"Confirmation that a skill was deleted."},
   "workspaceSkillImport": "Import Skills",
   "@workspaceSkillImport": {"description":"Title of the JSON skill import sheet."},
   "workspaceSkillImportMarkdown": "Import Markdown",
@@ -6287,8 +6388,6 @@
   "@workspaceToolWarning": {"description":"Security warning shown beneath the tool source editor."},
   "workspaceToolSaved": "Tool saved",
   "@workspaceToolSaved": {"description":"Confirmation that a tool was saved."},
-  "workspaceToolDeleted": "Tool deleted",
-  "@workspaceToolDeleted": {"description":"Confirmation that a tool was deleted."},
   "workspaceToolSaveFailed": "Couldn't save the tool.",
   "@workspaceToolSaveFailed": {"description":"Error shown when saving a tool fails."},
   "workspaceToolManageAccess": "Manage Access",
@@ -7234,14 +7333,6 @@
   "@hermesJobDeleteMessage": {
     "description": "Confirmation body for deleting a Hermes scheduled job."
   },
-  "hermesJobDeleteFailed": "Could not delete scheduled job.",
-  "@hermesJobDeleteFailed": {
-    "description": "Error shown when deleting a Hermes scheduled job fails."
-  },
-  "hermesJobDeleted": "Scheduled job deleted.",
-  "@hermesJobDeleted": {
-    "description": "Success message after deleting a Hermes scheduled job."
-  },
   "hermesJobEditorEditTitle": "Edit Job",
   "@hermesJobEditorEditTitle": {
     "description": "Title of the editor when changing an existing Hermes job."
@@ -7988,10 +8079,6 @@
   "@hermesRoomNotRunning": {
     "description": "Shown when Hermes does not run the room right now, so nothing can be sent."
   },
-  "hermesRoomSendUnclear": "Hermes didn't confirm the message. Send it again; it won't be posted twice.",
-  "@hermesRoomSendUnclear": {
-    "description": "Shown when Hermes did not confirm a room message; sending again is safe."
-  },
   "hermesRoomStoppedCount": "{count, plural, =0{Nothing was running} =1{Stopped 1 task} other{Stopped {count} tasks}}",
   "@hermesRoomStoppedCount": {
     "description": "Result of stopping a room's work.",
@@ -8132,6 +8219,19 @@
   "@hermesApprovalAccessReadWrite": {
     "description": "On a Hermes approval for a folder: the access asked for is to read and change its files."
   },
+  "hermesApprovalRestNotShown": "{count, plural, =1{About 1 more character isn't shown here.} other{About {count} more characters aren't shown here.}}",
+  "@hermesApprovalRestNotShown": {
+    "description": "On a Hermes approval whose command or text is too long for the card: how much of it is left out, above the buttons that allow or deny it.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "hermesApprovalPartHidden": "Part of this is hidden, as it may hold a password or a key.",
+  "@hermesApprovalPartHidden": {
+    "description": "On a Hermes approval, above the buttons that allow or deny it: a part of the command or text is replaced by [REDACTED]."
+  },
   "hermesClarificationTitle": "Hermes Needs Clarification",
   "@hermesClarificationTitle": {
     "description": "Title of a Hermes card asking the user to clarify a request."
@@ -8268,6 +8368,12 @@
   "@markdownShowMoreLines": {"description":"Action that expands a collapsed Markdown code block.","placeholders":{"count":{"type":"int","example":"12"}}},
   "markdownShowLess": "Show Less",
   "@markdownShowLess": {"description":"Action that collapses an expanded Markdown code block."},
+  "assistantCallEndsAfterAnswer": "End Call After the Answer",
+  "@assistantCallEndsAfterAnswer": {"description": "Settings › Voice: a switch. A call begun by the Android assistant, Siri or a Shortcut ends by itself after one answer."},
+  "assistantCallEndsAfterAnswerAndroid": "A call you start with the Android assistant ends once it has answered you. If the answer asks you something, the call goes on.",
+  "@assistantCallEndsAfterAnswerAndroid": {"description": "Explains assistantCallEndsAfterAnswer on Android."},
+  "assistantCallEndsAfterAnswerSiri": "A call you start with Siri or Shortcuts ends once it has answered you. If the answer asks you something, the call goes on.",
+  "@assistantCallEndsAfterAnswerSiri": {"description": "Explains assistantCallEndsAfterAnswer on iPhone and iPad. Siri and Shortcuts are Apple's names."},
   "voiceHoldToTalkDescription": "Hold the microphone button while you speak. Standard calls start muted. A short tap still turns the microphone on or off.",
   "@voiceHoldToTalkDescription": {"description":"Explains the Hold to Talk setting. Standard is the name of the voice call kind, as in voiceCallModeStandard."},
   "voiceCallHoldRelease": "Let go to send",
@@ -8276,6 +8382,8 @@
   "@voiceHoldRelease": {"description":"Hint while the dictation button is held: letting go ends the dictation."},
   "voiceHoldBeside": "Let go to discard",
   "@voiceHoldBeside": {"description":"Said while the finger that holds the microphone button is beside it: letting go there throws away what was said."},
+  "voiceCallChatWaits": "Please check the chat: there is something to approve or answer there. I will wait.",
+  "@voiceCallChatWaits": {"description":"Said aloud once by the voice of a voice call, when the answer waits in the chat for an approval or for an answer from the person. Written to be heard, not read."},
   "voiceCallNoticeNothingHeard": "No words were heard, so nothing was sent.",
   "@voiceCallNoticeNothingHeard": {"description":"Notice in a voice call: the microphone button was held, and no words were heard."},
   "voiceCallNoticeHoldTooLong": "That's the longest you can hold.",
@@ -8319,7 +8427,7 @@
   "directMcpTestSucceeded": "{count, plural, =1{Connected — 1 tool found.} other{Connected — {count} tools found.}}",
   "@directMcpTestSucceeded": {"description":"Successful MCP connection test result with the listed tool count.","placeholders":{"count":{"type":"int"}}},
   "directMcpTestFailed": "Could not list tools from this MCP server.",
-  "@directMcpTestFailed": {"description":"Error shown when an MCP connection test fails."},
+  "@directMcpTestFailed": {"description":"Error shown when an MCP connection test fails. Also the line under an MCP server in the chat's + menu that was reached but whose tools can't be used."},
   "directMcpSaveFailed": "Could not save this MCP server.",
   "@directMcpSaveFailed": {"description":"Error shown when an MCP server cannot be saved."},
   "directMcpLoadFailed": "Could not load MCP servers from secure storage.",
@@ -8442,6 +8550,8 @@
   "@directMcpContentUnsupported": {"description":"Error shown when MCP content cannot be inserted as text."},
   "directMcpContentChanged": "This item changed on the server. Refresh and choose it again.",
   "@directMcpContentChanged": {"description":"Error shown when the selected MCP inventory item changed before retrieval."},
+  "directMcpContentPromptRenewed": "This prompt changed on the server. Check it, then continue.",
+  "@directMcpContentPromptRenewed": {"description":"Shown above the form for an MCP prompt's arguments, which shows the prompt as its server has it now. Continue is the form's button."},
   "directMcpContentTooLarge": "This content is too large to insert.",
   "@directMcpContentTooLarge": {"description":"Error shown when fetched MCP content exceeds fixed insertion limits."},
   "directMcpContentComposerTooLarge": "The draft and this content exceed the 256 KiB message limit. Shorten the draft or content and try again.",
@@ -8586,6 +8696,13 @@
   "@personalToolSettingsInvalid": {"description": "Fallback error shown when the server rejects the personal tool setting values without giving a reason."},
   "noteReadOnlyNotice": "This note is read-only. You can read it, but not change it.",
   "@noteReadOnlyNotice": {"description": "Banner shown in the note editor when the server says the signed-in account cannot edit the note."},
+  "folderChangeRefused": "Your server didn't accept the change to the folder “{folder}”, so it isn't saved there.",
+  "@folderChangeRefused": {
+    "description": "Notice when the server refused a change of a folder: its system prompt, its models or its knowledge. The folder is as the server has it again. On the Mac its button opens Folder Settings with what was written, where the sentence stands too.",
+    "placeholders": {
+      "folder": {"type": "String"}
+    }
+  },
   "chatChangeRefused": "Your server didn't accept the change to “{title}”, so it isn't saved there.",
   "@chatChangeRefused": {
     "description": "Notice when the server refused a change of a chat. This device may keep it (a message, an edit, a setting) or have undone it (a pin, an archive, a move), so it says neither. {title} may be cut.",
@@ -8600,12 +8717,23 @@
       "title": {"type": "String"}
     }
   },
+  "chatDeleteRefused": "Your server didn't delete “{title}”. It's back in your chats.",
+  "@chatDeleteRefused": {
+    "description": "Notice when the server refused to delete a chat that was already taken off the list: it is in the list again. The refusal stays, so it doesn't say to try again. {title} may be cut.",
+    "placeholders": {
+      "title": {"type": "String"}
+    }
+  },
   "chatGoneFromServer": "“{title}” is no longer on your server, so the change wasn't saved there.",
   "@chatGoneFromServer": {
     "description": "Notice when a change could not be made because the chat was deleted on the server. It does not say what becomes of the chat here.",
     "placeholders": {
       "title": {"type": "String"}
     }
+  },
+  "folderChangesRefused": "Your server didn't accept changes to several folders.",
+  "@folderChangesRefused": {
+    "description": "One notice in place of many, when the server refused changes to more than three folders at once."
   },
   "chatChangesRefused": "Your server didn't accept changes to several chats.",
   "@chatChangesRefused": {
@@ -8777,6 +8905,10 @@
   "@chatForkForbidden": {
     "description": "Shown when the server refuses to fork a chat because the account may not import chats."
   },
+  "chatDuplicateForbidden": "Your account can't duplicate chats.",
+  "@chatDuplicateForbidden": {
+    "description": "Shown when the server refuses to copy a chat (Duplicate Chat, or Clone Chat on a shared chat) because the account may not import chats."
+  },
   "chatForkSourceMissing": "The server no longer has this chat.",
   "@chatForkSourceMissing": {
     "description": "Shown when the server no longer has the chat that was to be forked."
@@ -8795,17 +8927,30 @@
   "@codeInterpreterDescription": {"description": "Subtitle for the Code interpreter composer action explaining that code runs on the server."},
   "codeInterpreterBrowserEngine": "This server runs code in the web browser, which Conduit can't do yet.",
   "@codeInterpreterBrowserEngine": {"description": "Shown on the disabled Code interpreter composer action when the server leaves running code to the web browser, which the app cannot do yet. Plain words, with no engine's name."},
+  "codeInterpreterTerminalOn": "Turn off the terminal first",
+  "@codeInterpreterTerminalOn": {
+    "description": "Why the code interpreter can't be turned on in the composer's + menu: a terminal is on, which the model uses instead. Short, as it has one line. Use the words of chatCompareNeedsMessage."
+  },
+  "offWhileFeatureOn": "Off while {feature} is on",
+  "@offWhileFeatureOn": {
+    "description": "Line under an MCP server in the composer's + menu that was turned on, while a feature is on that can't go with it. It is on again once that is off. {feature} is the feature's own row: webSearch or imageGeneration. Short, as it has one line.",
+    "placeholders": {
+      "feature": {
+        "type": "String"
+      }
+    }
+  },
   "codeInterpreterUnavailable": "Not available for this server, account, or model.",
   "@codeInterpreterUnavailable": {
     "description": "Subtitle of the code interpreter option when the server, the account or the selected model cannot run it."
   },
-  "folderProjectSettings": "Project Settings",
+  "folderProjectSettings": "Folder Settings",
   "@folderProjectSettings": {
-    "description": "Menu item and title of the folder project settings sheet, where a folder's default knowledge, system prompt and models are edited."
+    "description": "Menu item and title of the folder settings sheet, where a folder's default knowledge, system prompt and models are edited."
   },
   "folderProjectSettingsDescription": "Defaults for new chats in this folder. The server applies its knowledge and system prompt to every chat in it.",
   "@folderProjectSettingsDescription": {
-    "description": "Subtitle of the folder project settings sheet. Explains that the server applies the folder's knowledge and system prompt to its chats."
+    "description": "Subtitle of the folder settings sheet. Explains that the server applies the folder's knowledge and system prompt to its chats."
   },
   "folderProjectModels": "Default Models",
   "@folderProjectModels": {
@@ -8817,23 +8962,23 @@
   },
   "folderProjectNoKnowledge": "No knowledge attached.",
   "@folderProjectNoKnowledge": {
-    "description": "Shown in the folder project settings when no knowledge is attached to the folder."
+    "description": "Shown in the folder settings when no knowledge is attached to the folder."
   },
   "folderProjectNoModels": "No default model. New chats use your default.",
   "@folderProjectNoModels": {
-    "description": "Shown in the folder project settings when the folder has no default models."
+    "description": "Shown in the folder settings when the folder has no default models."
   },
   "folderProjectAddKnowledge": "Add Knowledge",
   "@folderProjectAddKnowledge": {
-    "description": "Button in the folder project settings that opens a list of knowledge bases and files to attach to the folder."
+    "description": "Button in the folder settings that opens a list of knowledge bases and files to attach to the folder."
   },
   "folderProjectAddModel": "Add Model",
   "@folderProjectAddModel": {
-    "description": "Button in the folder project settings that opens a list of models to add as folder defaults."
+    "description": "Button in the folder settings that opens a list of models to add as folder defaults."
   },
   "folderProjectNothingToAdd": "Nothing left to add.",
   "@folderProjectNothingToAdd": {
-    "description": "Shown in the folder project settings list when every available item is already attached."
+    "description": "Shown in the folder settings list when every available item is already attached."
   },
   "folderProjectNotAvailable": "Not available — new chats skip it",
   "@folderProjectNotAvailable": {
@@ -8871,17 +9016,17 @@
   "@folderProjectKindNote": {
     "description": "Label for a note entry attached to a folder."
   },
-  "folderProjectOwnerChanged": "The signed-in account changed, so nothing was saved. Reopen project settings to continue.",
+  "folderProjectOwnerChanged": "The signed-in account changed, so nothing was saved. Reopen the folder's settings to continue.",
   "@folderProjectOwnerChanged": {
-    "description": "Message shown when the signed-in account changed while the folder project settings were open, so nothing was saved."
+    "description": "Message shown when the signed-in account changed while the folder settings were open, so nothing was saved."
   },
-  "folderProjectReadOnly": "This shared folder is read-only, so its project settings can't be changed.",
+  "folderProjectReadOnly": "This shared folder is read-only, so its settings can't be changed.",
   "@folderProjectReadOnly": {
-    "description": "Message shown when the folder is shared with read-only access and its project settings cannot be saved."
+    "description": "Message shown when the folder is shared with read-only access and its settings cannot be saved."
   },
   "folderProjectGone": "This folder is no longer available.",
   "@folderProjectGone": {
-    "description": "Message shown when the folder was removed while its project settings were open."
+    "description": "Message shown when the folder was removed while its settings were open."
   },
   "folderProjectModelFallbackNotice": "This folder's default model isn't available, so your default model is used.",
   "@folderProjectModelFallbackNotice": {
@@ -9158,6 +9303,13 @@
   "@calendarRsvpPending": {"description": "Shown when an invited person has not answered yet."},
   "calendarRsvpFailed": "Could not send your response.",
   "@calendarRsvpFailed": {"description": "Shown when answering an invitation fails."},
+  "calendarRsvpRefused": "Conduit couldn't send your answer to “{name}”. Try again.",
+  "@calendarRsvpRefused": {
+    "description": "Notice when the server did not take the answer to an invitation, once the event is no longer shown.",
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  },
   "calendarEventEdit": "Edit",
   "@calendarEventEdit": {"description": "Button that edits an event."},
   "calendarEventEditSeries": "Edit Series",
@@ -9769,7 +9921,7 @@
   "@chatMergeChooseDescription": {
     "description": "Explains the sheet that lists the finished responses of a model comparison to merge: at least two must be chosen and the originals are kept."
   },
-  "folderProjectComparisonFallbackNotice": "This project's saved models can't all be used, so the chat starts with fewer of them. A comparison uses exactly two.",
+  "folderProjectComparisonFallbackNotice": "This folder's saved models can't all be used, so the chat starts with fewer of them. A comparison uses exactly two.",
   "@folderProjectComparisonFallbackNotice": {
     "description": "Short notice on a folder page when the folder's saved default models cannot all be used, so a new chat starts with fewer of them. It also covers a folder that saves more or fewer than the two models a comparison uses."
   },
@@ -11188,6 +11340,22 @@
       }
     }
   },
+  "promptAnswerSending": "Sending your answer…",
+  "@promptAnswerSending": {
+    "description": "On the card of a question or an approval, below the answer just given, until the server has taken it."
+  },
+  "promptAnswerUnsure": "No confirmation came back. Your answer may or may not have arrived.",
+  "@promptAnswerUnsure": {
+    "description": "On the card of a question or an approval, below the answer given: the connection ended before the server said that it has it."
+  },
+  "promptAnswerCountsOnce": "You can send the same answer again. It counts only once.",
+  "@promptAnswerCountsOnce": {
+    "description": "After promptAnswerUnsure, above the button promptAnswerSendAgain."
+  },
+  "promptAnswerSendAgain": "Send Again",
+  "@promptAnswerSendAgain": {
+    "description": "Button under promptAnswerCountsOnce: sends the very same answer once more."
+  },
   "libreChatAnswerFailed": "Couldn't send your answer. Try again.",
   "@libreChatAnswerFailed": {
     "description": "Shown when answering a LibreChat approval or question didn't reach the server."
@@ -11257,6 +11425,10 @@
   "libreChatDuplicateChat": "Duplicate Chat",
   "@libreChatDuplicateChat": {
     "description": "Chat menu action that copies a LibreChat or Open WebUI chat into a new chat on the server."
+  },
+  "chatCopying": "Duplicating…",
+  "@chatCopying": {
+    "description": "Notice while the server makes a copy of a chat or a Hermes session: after Duplicate Chat, Branch in New Chat or Fork. It goes as the copy opens. Use the verb of libreChatDuplicateChat."
   },
   "libreChatCopyFailed": "Couldn't copy the chat. Check your connection and try again.",
   "@libreChatCopyFailed": {
@@ -11363,6 +11535,10 @@
   "@hermesUndoLastTurn": {
     "description": "Hermes reply menu action that removes the last message and its reply from the chat and from the Hermes server."
   },
+  "hermesUndoingLastTurn": "Undoing…",
+  "@hermesUndoingLastTurn": {
+    "description": "Notice while Hermes undoes the chat's last turn, after Undo Last Turn. hermesUndoLastTurnDone follows it. Use the verb of hermesUndoLastTurn."
+  },
   "hermesUndoLastTurnDone": "Last turn undone.",
   "@hermesUndoLastTurnDone": {
     "description": "Confirmation shown after the last turn of a Hermes chat is undone."
@@ -11440,6 +11616,14 @@
         "type": "int"
       }
     }
+  },
+  "hermesWantedToShow": "Hermes wanted to show",
+  "@hermesWantedToShow": {
+    "description": "Heads the addresses and files, one under the other, that a Hermes agent wanted to show beside the chat in its own desktop app. Conduit doesn't open them by itself."
+  },
+  "hermesShownOnItsComputer": "On Hermes's computer, so it can't be opened here",
+  "@hermesShownOnItsComputer": {
+    "description": "Under an address or a file that a Hermes agent wanted to show: it is on the computer Hermes runs on, not on this device. Beside it is a Copy button."
   },
   "hermesDiffUnnamedFile": "Changed file",
   "@hermesDiffUnnamedFile": {
@@ -12327,6 +12511,10 @@
   "@hermesMcpActionFailed": {
     "description": "Shown when an action on Hermes' MCP servers fails."
   },
+  "hermesMcpNotReloaded": "Saved. Open Hermes chats may not have the change yet.",
+  "@hermesMcpNotReloaded": {
+    "description": "Shown after an MCP server of Hermes was turned on or off. The change WAS made; only telling the chats that are open to read their servers again failed, so some of them may go on with the tools they had."
+  },
   "hermesMcpKeepsValues": "Hermes keeps each value for {name}.",
   "@hermesMcpKeepsValues": {
     "description": "Footer of the values a catalog MCP server {name} asks for.",
@@ -13189,6 +13377,14 @@
   "@pushExplainNotificationsOff": {
     "description": "Detail sheet explanation when push works but the account's notifications switch is off."
   },
+  "pushStatusOtherChatsOff": "On · Notifications are off on this device",
+  "@pushStatusOtherChatsOff": {
+    "description": "Push status of a Hermes connection when push works but notificationOtherChatsTitle is off, so pushes are not shown."
+  },
+  "pushExplainOtherChatsOff": "Push is set up, but notifications for Hermes are turned off on this device, so they aren't shown.",
+  "@pushExplainOtherChatsOff": {
+    "description": "Detail sheet explanation for a Hermes connection when push works but notificationOtherChatsTitle is off."
+  },
   "pushExplainNeedsAdminSetup": "Push needs the open-source Conduit Push function on this server, and only an admin can install it. Send your admin the setup link.",
   "@pushExplainNeedsAdminSetup": {
     "description": "Detail sheet explanation when a non-admin's Open WebUI server lacks the function."
@@ -13297,7 +13493,7 @@
   },
   "pushFailureServerUnreachable": "The server couldn't be reached.",
   "@pushFailureServerUnreachable": {
-    "description": "Push failure: the Open WebUI or Hermes server could not be reached."
+    "description": "Push failure: the Open WebUI or Hermes server could not be reached. Also the line under an MCP server in the chat's + menu that could not be reached."
   },
   "pushFailureServerRejected": "The server refused the request.",
   "@pushFailureServerRejected": {
@@ -13631,6 +13827,26 @@
   "@hermesShowScheduledRunsAction": {
     "description": "Button on the row that says scheduled runs are hidden from the Hermes chat list; turns Show Scheduled Runs back on."
   },
+  "hermesGroupByProject": "Group by Project",
+  "@hermesGroupByProject": {
+    "description": "Switch in the menu over the Hermes chat list, and in Hermes settings, that lists the chats under the Hermes project they belong to. A Hermes project is a named workspace of one or more folders."
+  },
+  "hermesGroupByProjectDescription": "Your Hermes chats stand under the project they belong to.",
+  "@hermesGroupByProjectDescription": {
+    "description": "Explains the Group by Project switch in Hermes settings."
+  },
+  "hermesGroupByProjectNeedsGateway": "Needs a Desktop Gateway connection.",
+  "@hermesGroupByProjectNeedsGateway": {
+    "description": "Shown in Hermes settings beside Group by Project, which can't be switched on, when the connection in use is not a Desktop Gateway. Keep 'Desktop Gateway' untranslated."
+  },
+  "hermesNoProject": "No Project",
+  "@hermesNoProject": {
+    "description": "Heading in the Hermes chat list, grouped by project, over the chats that belong to none."
+  },
+  "hermesProjectsTooOld": "Update Hermes to group chats by project.",
+  "@hermesProjectsTooOld": {
+    "description": "Quiet line in the Hermes chat list, which Group by Project was switched on for: the Hermes server is too old to say which project a chat belongs to."
+  },
   "voiceCallLibreChatUnavailable": "Voice calls aren't available in LibreChat chats.",
   "@voiceCallLibreChatUnavailable": {
     "description": "Shown when the voice call button is used in a LibreChat chat, which has no voice calls."
@@ -13653,7 +13869,7 @@
   },
   "voiceCallModelsUnread": "The list of models couldn't be loaded. Try again.",
   "@voiceCallModelsUnread": {
-    "description": "Why a voice call can't start: no model is chosen yet, because the Open WebUI server's list of models could not be loaded. Trying again may help."
+    "description": "Why a voice call can't start, or on the Mac a message can't be sent: no model is chosen yet, because the server's list of models could not be loaded. Trying again may help."
   },
   "voiceCallNotAllowed": "Your account can't make voice calls on this server.",
   "@voiceCallNotAllowed": {
@@ -14167,6 +14383,87 @@
   "@artifactLeft": {
     "description": "Shown under a page (an artifact a model made) after a script of it tried to go to another address. The page starts again."
   },
+  "sidebarLibraryTab": "Library",
+  "@sidebarLibraryTab": {
+    "description": "Tab title for the Notes tab where the account has artifacts (pages a model made), too. Open WebUI's own word for the two together."
+  },
+  "artifacts": "Artifacts",
+  "@artifacts": {
+    "description": "The sidebar's row below Notes, its page and the Go menu's item: the pages a model made with Open WebUI, which the server keeps. Open WebUI's own name for them."
+  },
+  "artifactsSearch": "Search artifacts",
+  "@artifactsSearch": {
+    "description": "Artifacts: the placeholder of the field that searches the titles."
+  },
+  "artifactsAll": "All",
+  "@artifactsAll": {
+    "description": "Artifacts: the first choice of what the list shows: one's own and those shared with one."
+  },
+  "artifactsMine": "Mine",
+  "@artifactsMine": {
+    "description": "Artifacts: the choice that shows one's own only."
+  },
+  "artifactsShared": "Shared with Me",
+  "@artifactsShared": {
+    "description": "Artifacts: the choice that shows other people's that are shared with one."
+  },
+  "artifactsEmpty": "No Artifacts Yet",
+  "@artifactsEmpty": {
+    "description": "Artifacts: in place of the list when there are none."
+  },
+  "artifactsEmptyHint": "When a model makes a page for you in a chat, such as a tracker or a game, your server keeps it, and it's listed here.",
+  "@artifactsEmptyHint": {
+    "description": "Artifacts: under desktopArtifactsEmpty, how one comes to be there."
+  },
+  "artifactsNoMatch": "No artifacts match.",
+  "@artifactsNoMatch": {
+    "description": "Artifacts: in place of the list when no title matches the search, or none is of the kind chosen."
+  },
+  "artifactsShowAll": "Show All Artifacts",
+  "@artifactsShowAll": {
+    "description": "Artifacts: the button under desktopArtifactsNoMatch that ends the search and shows all."
+  },
+  "artifactsLoadFailed": "Your artifacts couldn't be loaded.",
+  "@artifactsLoadFailed": {
+    "description": "Artifacts: the list couldn't be read, with Try Again."
+  },
+  "artifactsOffline": "Your artifacts are kept on your server, which can't be reached right now.",
+  "@artifactsOffline": {
+    "description": "Artifacts: the list couldn't be read as the server can't be reached, with Try Again."
+  },
+  "artifactsSignedOut": "Sign in again to see your artifacts.",
+  "@artifactsSignedOut": {
+    "description": "Artifacts: the list couldn't be read as the session ended."
+  },
+  "artifactsNotAllowed": "This account isn't allowed to use artifacts on this server.",
+  "@artifactsNotAllowed": {
+    "description": "Artifacts: the server has them switched off, or doesn't let the account use them."
+  },
+  "artifactDeleteTitle": "Delete “{title}”?",
+  "@artifactDeleteTitle": {
+    "description": "Artifacts: the question before one's own is deleted.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "artifactDeleteMessage": "It's deleted for everyone it's shared with, along with everything saved in it. This can't be undone.",
+  "@artifactDeleteMessage": {
+    "description": "Artifacts: under desktopArtifactDeleteTitle. What the page saved goes too."
+  },
+  "artifactNotDeleted": "The artifact wasn't deleted.",
+  "@artifactNotDeleted": {
+    "description": "Artifacts: a notice when the server refused to delete one."
+  },
+  "artifactDeleteOffline": "Your server can't be reached, so the artifact may not have been deleted.",
+  "@artifactDeleteOffline": {
+    "description": "Artifacts: a notice when the server couldn't be reached while one was being deleted: it may be gone all the same."
+  },
+  "artifactOpen": "Open",
+  "@artifactOpen": {
+    "description": "Artifacts: a row's menu item that opens its page here."
+  },
   "artifactUntitled": "Untitled page",
   "@artifactUntitled": {
     "description": "Name of a page a model made (an artifact), on its chip in the chat, when it has no title."
@@ -14485,6 +14782,10 @@
   "@nativeChatPageDiagram": {
     "description": "Label of a box on the native iPhone chat page that shows a diagram's source (Mermaid text the model wrote) because the page cannot draw diagrams yet; a button beside it opens the app's usual chat page, which draws it."
   },
+  "pluginDrawingNotShown": "A plugin made a drawing here. Conduit can't show it.",
+  "@pluginDrawingNotShown": {
+    "description": "Line in an answer, in place of a drawing that a plugin on the Open WebUI server (Inline Visualizer) draws in the web client only. A button named videoOpenInBrowser under it opens the chat in the browser, where there is one."
+  },
   "contextCompacted": "Context compacted",
   "@contextCompacted": {
     "description": "Line in the transcript of an Open WebUI chat, on the message where the chat was compacted (its older messages were replaced by a summary in later requests), and inside an answer once the server's compaction is done. Tapping it shows or hides that summary."
@@ -14512,7 +14813,7 @@
   },
   "nativeChatPageNotSent": "Not sent",
   "@nativeChatPageNotSent": {
-    "description": "Caption under a question sent from the native iPhone chat page that did not go out; the reason follows after a middle dot."
+    "description": "Under a message that did not go out: a question on the native iPhone chat page, where the reason follows after a middle dot, and a channel message, where a Retry button follows."
   },
   "nativeChatPageOpensStandardPage": "Opens the standard chat page.",
   "@nativeChatPageOpensStandardPage": {
@@ -14819,6 +15120,15 @@
   "@chatShareUnavailableUnsent": {
     "description": "Said in place of the share options when Share Chat is asked for a chat started offline that waits on the device until its Open WebUI server has made it. No link can exist before that."
   },
+  "composerSkillsLeftOut": "This model can't use skills from Open WebUI, so these are sent as plain text: {names}",
+  "@composerSkillsLeftOut": {
+    "description": "Notice at the message box when a skill was picked with $ and the model is then changed to one that can't use it (a Hermes, LibreChat, Direct or Apple model). The message can be sent, but the skill does nothing. {names} is the list of the skills' names, joined with commas. 'Open WebUI' is a product name; keep it.",
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
   "chatContextNotTaken": "This model can't use notes, knowledge or web pages. Remove them to send.",
   "@chatContextNotTaken": {
     "description": "Shown when a message is not sent because notes, knowledge or web pages are attached (with #, the + menu, Share or Shortcuts) and the model it goes to cannot use them: a LibreChat model, a Hermes agent, or a Direct or Apple model on the device. The draft and its attachments stay. Not tied to one screen: any send that is refused for this reason shows it."
@@ -14907,6 +15217,10 @@
   "@tailscaleAlwaysNoRoute": {
     "description": "Shown where a request to a server whose Tailscale routing is Always was not sent because inbuilt Tailscale is connected but the tailnet has no route to the server's address (a public address, or a name outside the tailnet)."
   },
+  "tailscaleNotAllowed": "Conduit isn't allowed to reach this server over your tailnet. Check the tailnet's access rules.",
+  "@tailscaleNotAllowed": {
+    "description": "Shown in place of \"Couldn't connect\" where the server's device turned Conduit away on the tailnet (Tailscale's private network): the tailnet's access rules don't let Conduit's own device in there, or that device blocks incoming connections. Conduit's inbuilt Tailscale is a device of its own there, so the phone's or computer's Tailscale app may well be let in. Keep 'tailnet' as Tailscale's own word."
+  },
   "savedServersUnread": "Conduit can't connect because it couldn't read your list of saved servers: restart Conduit, or set this server's Tailscale routing to Direct only.",
   "@savedServersUnread": {
     "description": "Shown where a request was not sent because a list of saved servers could not be read, so Conduit cannot tell whether the address belongs to a server set to Always use Tailscale. Names the way out; use the locale's own words for tailscaleServerRoutingLabel and tailscaleServerRoutingNever."
@@ -14938,6 +15252,15 @@
   "toolSignInMessageSentWithout": "{tool} needs you to sign in, so your message was sent without it.",
   "@toolSignInMessageSentWithout": {
     "description": "Status line in an answer: Open WebUI could not reach this tool because the user isn't signed in to it, and answered without it.",
+    "placeholders": {
+      "tool": {
+        "type": "String"
+      }
+    }
+  },
+  "toolMessageSentWithout": "Your message was sent without {tool}.",
+  "@toolMessageSentWithout": {
+    "description": "Status line in an answer, in place of toolSignInMessageSentWithout once the user has signed in to the tool: this answer went without it. tool is the tool's name.",
     "placeholders": {
       "tool": {
         "type": "String"
@@ -15191,5 +15514,15 @@
   "shortcutDictate": "Start or Stop Dictation",
   "@shortcutDictate": {
     "description": "A keyboard shortcut's name in the system's list of shortcuts: starts dictation, or stops it."
+  },
+  "libreChatToolSignIn": "Sign in to {server} in LibreChat on the web",
+  "@libreChatToolSignIn": {
+    "description": "Heads a tool's step in a LibreChat answer, in place of the tool's name, while that tool's server waits for the person to sign in to it on LibreChat's web page. {server} is the tool server's name.",
+    "placeholders": {
+      "server": {
+        "type": "String",
+        "example": "Harbour"
+      }
+    }
   }
 }

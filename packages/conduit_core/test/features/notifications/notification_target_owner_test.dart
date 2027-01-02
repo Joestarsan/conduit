@@ -6,6 +6,7 @@ import 'package:conduit_core/services/server_said.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
 import 'package:conduit_core/features/notifications/providers/notification_target_providers.dart';
 import 'package:conduit_core/models/backend_config.dart';
+import 'package:conduit_core/models/rights_unread.dart';
 import 'package:conduit_core/models/server_config.dart';
 import 'package:conduit_core/models/user.dart';
 import 'package:conduit_core/providers/app_providers.dart';
@@ -50,12 +51,16 @@ void main() {
   group('capability', () {
     // Each case is one way the account may not use webhook destinations. The
     // list load and every operation must refuse before any request.
-    final denied = <String, void Function(_Session session)>{
-      'server flag off': (s) => s.config = _config(enabled: false),
-      'server flag missing': (s) => s.config = _config(enabled: null),
+    // Not known is no refusal, and nothing the requests for destinations said.
+    final unread = <String, void Function(_Session session)>{
       'config from another server': (s) =>
           s.config = _config(serverId: 'other-server'),
       'config without a server': (s) => s.config = _config(serverId: null),
+    };
+    final denied = <String, void Function(_Session session)>{
+      'server flag off': (s) => s.config = _config(enabled: false),
+      'server flag missing': (s) => s.config = _config(enabled: null),
+      ...unread,
       'no permission document entry': (s) => s.permissions = const {},
       'permission off': (s) => s.permissions = const {
         'features': {'webhooks': false},
@@ -70,15 +75,18 @@ void main() {
           notificationTargetsProvider.notifier,
         );
         final owner = notifier.captureOwner()!;
+        final refusal = unread.containsKey(key)
+            ? isA<RightsUnread>()
+            : isA<NotificationTargetsUnavailableException>();
 
         await expectLater(
           session.container.read(notificationTargetsProvider.future),
-          throwsA(isA<NotificationTargetsUnavailableException>()),
+          throwsA(refusal),
         );
         for (final MapEntry(key: name, value: run) in _operations.entries) {
           await expectLater(
             run(notifier, owner),
-            throwsA(isA<NotificationTargetsUnavailableException>()),
+            throwsA(refusal),
             reason: name,
           );
         }
@@ -138,22 +146,30 @@ void main() {
       },
     );
 
-    test('an unreadable permission document is a denial', () async {
+    test('permissions that cannot be read leave the last word, and without one '
+        'are told as unread', () async {
       final session = await _Session.start();
       addTearDown(session.dispose);
       await session.container.read(notificationTargetsProvider.future);
       final notifier = session.container.read(
         notificationTargetsProvider.notifier,
       );
-      final owner = notifier.captureOwner()!;
       session.server.requests.clear();
 
-      session.permissionsError = StateError('offline');
+      final unread = session.permissionsError = StateError('offline');
       session.container.invalidate(userPermissionsProvider);
+      await notifier.sendTest('ops', owner: notifier.captureOwner()!);
+      check(session.server.requests).isNotEmpty();
 
+      session.switchAccount();
       await expectLater(
-        notifier.sendTest('ops', owner: owner),
-        throwsA(isA<NotificationTargetsUnavailableException>()),
+        session.container.read(notificationTargetsProvider.future),
+        throwsA(isA<RightsUnread>().having((e) => e.cause, 'cause', unread)),
+      );
+      session.server.requests.clear();
+      await expectLater(
+        notifier.sendTest('ops', owner: notifier.captureOwner()!),
+        throwsA(isA<RightsUnread>().having((e) => e.cause, 'cause', unread)),
       );
       check(session.server.requests).isEmpty();
     });
@@ -450,6 +466,38 @@ void main() {
       check(data.events).isEmpty();
     });
 
+    test('a deleted destination is gone at once, also of a list read meanwhile, '
+        'and back where that is refused', () async {
+      for (final refused in [true, false]) {
+        final session = await _Session.start();
+        addTearDown(session.dispose);
+        await session.container.read(notificationTargetsProvider.future);
+        final notifier = session.container.read(
+          notificationTargetsProvider.notifier,
+        );
+        final owner = notifier.captureOwner()!;
+        Iterable<String> listed() => session.container
+            .read(notificationTargetsProvider)
+            .requireValue
+            .targets
+            .map((target) => target.id);
+        final answer = session.server.holdDelete = Completer<void>();
+        final deleting = notifier.remove('ops', owner: owner)..ignore();
+        check(listed()).isEmpty();
+        await notifier.refresh(owner: owner);
+        check(listed()).isEmpty();
+        refused
+            ? answer.completeError(StateError('refused'))
+            : answer.complete();
+        if (refused) {
+          await check(deleting).throws<Object>();
+          check(listed()).deepEquals(['ops']);
+        } else {
+          await deleting;
+        }
+      }
+    });
+
     test('a write that lands but cannot be read back keeps the list and '
         'marks it stale', () async {
       final session = await _Session.start();
@@ -656,6 +704,7 @@ final class _Server implements HttpClientAdapter {
   /// Holds each write's answer while set; [writeAsked] completes as the
   /// first one waits.
   Completer<void>? holdWrite;
+  Completer<void>? holdDelete;
   final writeAsked = Completer<void>();
   int listStatus = 200;
   int eventsStatus = 200;
@@ -694,6 +743,7 @@ final class _Server implements HttpClientAdapter {
           ? _json(body)
           : _json({'detail': 'unavailable'}, listStatus);
     }
+    if (options.method == 'DELETE') await holdDelete?.future;
     if (path.endsWith('/test') || options.method == 'DELETE') {
       return _json({'ok': true});
     }

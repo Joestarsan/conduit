@@ -1,5 +1,7 @@
 import '../../librechat/widgets/librechat_composer_support.dart'
     show openLibreChatConnectionIfNeeded;
+import '../../terminal/widgets/terminal_section_components.dart'
+    show chatMachineNote;
 import '../../tools/tool_sign_in_page.dart' show openToolSignInIfNeeded;
 
 import 'package:conduit/l10n/app_localizations.dart';
@@ -11,10 +13,12 @@ import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
 import 'package:conduit_core/models/toggle_filter.dart';
 import 'package:conduit_core/models/tool.dart';
 import 'package:conduit_core/features/direct_connections/providers/direct_mcp_providers.dart';
+import 'package:conduit_core/features/direct_connections/providers/direct_mcp_rest.dart';
 import 'package:conduit_core/features/integrations/personal_connection_display.dart';
 import 'package:conduit_core/features/integrations/personal_connection_settings.dart';
 import 'package:conduit_core/features/integrations/providers/personal_connections_providers.dart';
 import 'package:conduit_core/features/terminal/models/terminal_models.dart';
+import 'package:conduit_core/features/terminal/providers/chat_terminals.dart';
 import 'package:conduit_core/features/terminal/providers/terminal_providers.dart';
 import 'package:conduit_core/features/terminal/services/terminal_service.dart';
 import 'package:conduit_core/features/tether/tether_offers.dart';
@@ -117,6 +121,7 @@ String codeInterpreterBlockReason(
   CodeInterpreterBlock block,
 ) => switch (block) {
   CodeInterpreterBlock.unsupportedEngine => l10n.codeInterpreterBrowserEngine,
+  CodeInterpreterBlock.terminalActive => l10n.codeInterpreterTerminalOn,
   _ => l10n.codeInterpreterUnavailable,
 };
 
@@ -186,6 +191,7 @@ List<ComposerOverflowItem> buildComposerOverflowItems({
   required bool imageGenerationEnabled,
   required List<Tool> availableTools,
   required List<String> selectedToolIds,
+  Map<String, String> restingTools = const {},
   required List<ToggleFilter> availableFilters,
   required List<String> selectedFilterIds,
   ComposerPersonalConnections connections = ComposerPersonalConnections.none,
@@ -221,6 +227,7 @@ List<ComposerOverflowItem> buildComposerOverflowItems({
       l10n: l10n,
       availableTools: availableTools,
       selectedToolIds: selectedToolIds,
+      restingTools: restingTools,
     ),
     ...buildComposerOverflowConnectionItems(
       l10n: l10n,
@@ -392,10 +399,30 @@ List<ComposerOverflowItem> buildComposerOverflowFeatureItems({
   return items;
 }
 
+/// The tools that were turned on and rest now ([directMcpRestProvider]), each with why.
+/// Turning one on again turns off what it rests for.
+Map<String, String> restingComposerTools(
+  AppLocalizations l10n,
+  ComposerRead read,
+) {
+  final feature = switch (read(directMcpRestProvider)) {
+    DirectMcpRest.webSearch => l10n.webSearch,
+    DirectMcpRest.imageGeneration => l10n.imageGeneration,
+    null => null,
+  };
+  if (feature == null) return const {};
+  final inUse = read(toolIdsInUseProvider);
+  return {
+    for (final id in read(selectedToolIdsProvider))
+      if (!inUse.contains(id)) id: l10n.offWhileFeatureOn(feature),
+  };
+}
+
 List<ComposerOverflowItem> buildComposerOverflowToolItems({
   required AppLocalizations l10n,
   required List<Tool> availableTools,
   required List<String> selectedToolIds,
+  Map<String, String> restingTools = const {},
 }) {
   final selectedToolIdSet = selectedToolIds.toSet();
 
@@ -410,7 +437,12 @@ List<ComposerOverflowItem> buildComposerOverflowToolItems({
         label: tool.name,
         subtitle: tool.needsSignIn
             ? l10n.signIn
-            : composerOverflowToolDescription(tool),
+            : restingTools[tool.id] ??
+                  (directMcpToolIsAway(tool)
+                      ? l10n.pushFailureServerUnreachable
+                      : directMcpToolIsUnlisted(tool)
+                      ? l10n.directMcpTestFailed
+                      : composerOverflowToolDescription(tool)),
         cupertinoIcon: composerOverflowToolCupertinoIcon(tool),
         materialIcon: composerOverflowToolMaterialIcon(tool),
         sfSymbol: composerOverflowToolSFSymbol(tool),
@@ -454,7 +486,7 @@ class ComposerPersonalConnections {
     this.toolServers = const <PersonalConnectionEntry>[],
     this.terminals = const <TerminalServerInfo>[],
     this.selectedTerminalId,
-    this.folderMachine,
+    this.machine,
   });
 
   static const none = ComposerPersonalConnections(
@@ -468,9 +500,9 @@ class ComposerPersonalConnections {
   final List<TerminalServerInfo> terminals;
   final String? selectedTerminalId;
 
-  /// The machine the chat's folder sets for it; one it fixes is the only
-  /// terminal the chat can use.
-  final FolderMachine? folderMachine;
+  /// The machine the chat's folder sets for it, or its coding agent's own; one
+  /// that is fixed is the only terminal the chat can use.
+  final ChatMachine? machine;
 }
 
 /// Reads the connections of the account that is signed in now.
@@ -494,11 +526,13 @@ ComposerPersonalConnections readComposerPersonalConnections(ComposerRead read) {
               if (entry.enabled) entry,
           ]
         : const <PersonalConnectionEntry>[],
-    terminals:
-        read(terminalAvailableServersProvider).asData?.value ??
-        const <TerminalServerInfo>[],
+    terminals: terminalsForChat(
+      read,
+      read(terminalAvailableServersProvider).asData?.value ??
+          const <TerminalServerInfo>[],
+    ).toList(growable: false),
     selectedTerminalId: read(selectedTerminalIdProvider),
-    folderMachine: read(chatFolderMachineProvider),
+    machine: read(chatMachineProvider),
   );
 }
 
@@ -526,10 +560,10 @@ List<ComposerOverflowItem> buildComposerOverflowConnectionItems({
     connections.toolServers,
     selectedToolIds,
   );
-  final folder = connections.folderMachine;
+  final machine = connections.machine;
   String? terminalSubtitle(TerminalServerInfo server) =>
-      folder != null && folder.explainsLockOn(server)
-      ? l10n.folderMachineOnly(folder.name)
+      machine != null && machine.explainsLockOn(server)
+      ? chatMachineNote(l10n, machine)
       : server.subtitle;
 
   return <ComposerOverflowItem>[
@@ -560,7 +594,7 @@ List<ComposerOverflowItem> buildComposerOverflowConnectionItems({
         cupertinoIcon: CupertinoIcons.chevron_left_slash_chevron_right,
         materialIcon: Icons.terminal_rounded,
         sfSymbol: 'terminal',
-        enabled: folder?.fixed != true,
+        enabled: machine == null,
         selected: connections.selectedTerminalId == server.selectionId,
         dismissesKeyboard: false,
       ),
@@ -603,7 +637,7 @@ Future<void> toggleComposerConnectionSelection(
   final token = ComposerOverflowActionIds.terminalTokenFrom(actionId);
   if (token == null) return;
   final server = terminalForAction(connections.terminals, token);
-  if (server == null || connections.folderMachine?.fixed == true) return;
+  if (server == null || connections.machine != null) return;
   await ref.read(terminalSelectionControllerProvider).toggle(server);
 }
 
@@ -750,13 +784,9 @@ void setComposerOverflowSelection(
   switch (actionId) {
     case ComposerOverflowActionIds.webSearch:
       ref.read(webSearchEnabledProvider.notifier).set(selected);
-      if (selected && !_webSearchCoexistsWithLocalTools(ref)) {
-        _clearLocalMcpTools(ref);
-      }
       return;
     case ComposerOverflowActionIds.imageGeneration:
       ref.read(imageGenerationEnabledProvider.notifier).set(selected);
-      if (selected) _clearLocalMcpTools(ref);
       return;
     case ComposerOverflowActionIds.codeInterpreter:
       // The notifier refuses a choice the server, account or model cannot
@@ -819,15 +849,6 @@ bool _webSearchCoexistsWithLocalTools(WidgetRef ref) =>
     ref.read(selectedDirectWebSearchModeProvider) ==
     DirectWebSearchMode.onDevice;
 
-void _clearLocalMcpTools(WidgetRef ref) {
-  final tools = ref.read(selectedToolIdsProvider);
-  ref
-      .read(selectedToolIdsProvider.notifier)
-      .set(
-        tools.where((id) => !id.startsWith(kDirectMcpToolIdPrefix)).toList(),
-      );
-}
-
 void toggleComposerOverflowSelection(WidgetRef ref, String actionId) {
   final currentSelection = composerOverflowSelectionState(ref, actionId);
   if (currentSelection == null) {
@@ -863,7 +884,7 @@ bool? composerOverflowSelectionState(WidgetRef ref, String actionId) {
 
   return toolIsOn(
     toolId,
-    ref.read(selectedToolIdsProvider),
+    ref.read(toolIdsInUseProvider),
     ref.read(toolsListProvider).value ?? const <Tool>[],
   );
 }

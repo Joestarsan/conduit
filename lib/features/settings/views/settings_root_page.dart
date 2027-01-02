@@ -237,10 +237,17 @@ class _SettingsRootPageState extends ConsumerState<SettingsRootPage> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final authUser = ref.watch(currentUserProvider2);
-    final user = ref
-        .watch(currentUserProvider)
-        .maybeWhen(data: (value) => value ?? authUser, orElse: () => authUser);
+    // The demo is nobody's, also beside an account that was there before.
+    final user = ref.watch(reviewerModeProvider)
+        ? null
+        : ref
+              .watch(currentUserProvider)
+              .maybeWhen(
+                data: (value) => value ?? authUser,
+                orElse: () => authUser,
+              );
     final api = ref.watch(apiServiceProvider);
+    final photo = ref.watch(accountPhotoProvider);
     // A pushed page can be opened before this frame registers it, so the
     // pages are registered as the account changes, after the frame.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -277,10 +284,9 @@ class _SettingsRootPageState extends ConsumerState<SettingsRootPage> {
               kind: card.kind,
               title: card.title,
               avatarUrl:
-                  user == null ||
-                      isDefaultProfileImageUrl(deriveUserProfileImage(user))
+                  user == null || isDefaultProfileImageUrl(photo)
                   ? null
-                  : resolveUserAvatarUrlForUser(api, user),
+                  : resolveUserProfileImageUrl(api, photo),
             )
           : null,
     );
@@ -328,7 +334,9 @@ class _AccountCardPicture extends StatelessWidget {
     // An iPhone row is this wide for its picture, whatever that asks for.
     final size = context.usesCupertinoChrome ? IconSize.avatar : IconSize.xxl;
     return switch (kind) {
-      AccountCardKind.openWebUi || AccountCardKind.libreChat => UserAvatar(
+      AccountCardKind.openWebUi ||
+      AccountCardKind.libreChat ||
+      AccountCardKind.demo => UserAvatar(
         size: size,
         imageUrl: kind == AccountCardKind.openWebUi ? avatarUrl : null,
         fallbackText: title,

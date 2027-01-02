@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show PlatformDispatcher, Offset, Rect;
 
 import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit/shared/utils/server_said_text.dart';
@@ -31,7 +30,9 @@ import '../../workspace/widgets/workspace_access_grants.dart'
 import '../settings_page_module.dart';
 import '../settings_pages.dart';
 import 'workspace_access_settings_pages.dart';
+import 'workspace_item_delete.dart';
 import 'workspace_page_ids.dart';
+import 'workspace_share_origin.dart';
 import 'workspace_settings_pages.dart'
     show workspaceExportControllerProvider, workspaceSectionCapabilities;
 
@@ -182,12 +183,10 @@ NativeSheetDetailConfig buildWorkspaceKnowledgePage(
       title: title,
       items: [
         if (editor.loadFailed)
-          NativeSheetItemConfig(
-            id: _knowledgeRow('retry', key),
-            title: l10n.workspaceLoadFailed,
-            subtitle: l10n.workspaceRetry,
-            sfSymbol: 'exclamationmark.triangle',
-            showsDisclosure: false,
+          workspaceRetryRow(
+            l10n,
+            _knowledgeRow('retry', key),
+            l10n.workspaceLoadFailed,
           )
         else
           buildNativeLoadingItem(l10n, id: '$pageId-loading'),
@@ -365,30 +364,30 @@ NativeSheetDetailConfig buildWorkspaceKnowledgeFolderPage(
   required WorkspaceKnowledgeEditor editor,
   required String directoryId,
   WorkspaceKnowledgeBrowserState? browser,
+  bool known = false,
 }) {
   final key = editor.key;
   final pageId = workspaceKnowledgeFolderPageId(key, directoryId);
+  final retry = workspaceRetryRow(
+    l10n,
+    _knowledgeRow('files-retry', key, directoryId),
+    l10n.workspaceKnowledgeFilesLoadFailed,
+  );
   final title = directoryId.isEmpty
       ? l10n.workspaceKnowledgeFilesTitle
       : editor.folderNames[directoryId] ?? l10n.workspaceKnowledgeFilesTitle;
   final showing = browser != null && browser.directoryId == directoryId;
   // A folder that could not be read keeps the last one's entries in the
-  // browser: it offers Retry, not those.
+  // browser: it offers Retry, not those. Its own, when [known], stay.
   if (!showing ||
-      editor.filesFailed ||
+      (editor.filesFailed && !known) ||
       (browser.isLoading && !browser.isLoadingMore)) {
     return NativeSheetDetailConfig(
       id: pageId,
       title: title,
       items: [
         if (editor.filesFailed && !(browser?.isLoading ?? false))
-          NativeSheetItemConfig(
-            id: _knowledgeRow('files-retry', key, directoryId),
-            title: l10n.workspaceKnowledgeFilesLoadFailed,
-            subtitle: l10n.workspaceRetry,
-            sfSymbol: 'exclamationmark.triangle',
-            showsDisclosure: false,
-          )
+          retry
         else
           buildNativeLoadingItem(l10n, id: '$pageId-loading'),
       ],
@@ -521,6 +520,8 @@ NativeSheetDetailConfig buildWorkspaceKnowledgeFolderPage(
               pending: browser.isLoadingMore ? true : null,
               disabled: browser.isLoadingMore,
             ),
+          // Until any read of it succeeds.
+          if (editor.filesFailed && browser.error != null) retry,
         ],
       ),
       if (!readOnly)
@@ -718,12 +719,10 @@ NativeSheetDetailConfig buildWorkspaceKnowledgeFormPage(
           NativeSheetSectionConfig(
             items: [
               if (files == null && filesFailed)
-                NativeSheetItemConfig(
-                  id: _knowledgeRow('attach-retry', key, extra),
-                  title: l10n.workspaceLoadFailed,
-                  subtitle: l10n.workspaceRetry,
-                  sfSymbol: 'exclamationmark.triangle',
-                  showsDisclosure: false,
+                workspaceRetryRow(
+                  l10n,
+                  _knowledgeRow('attach-retry', key, extra),
+                  l10n.workspaceKnowledgeFilesLoadFailed,
                 )
               else if (files == null)
                 buildNativeLoadingItem(l10n, id: '$pageId-loading')
@@ -1067,6 +1066,8 @@ class WorkspaceKnowledgeSettingsPages extends SettingsPageModule {
         editor: editor,
         directoryId: directoryId,
         browser: browser,
+        known:
+            showing && _ref.read(_filesOf(editor)!.notifier).knows(directoryId),
       ),
       detailSheets: [
         for (final page in <NativeSheetDetailConfig>[
@@ -1386,7 +1387,6 @@ class WorkspaceKnowledgeSettingsPages extends SettingsPageModule {
     switch (field) {
       case 'name' || 'description' || 'max-count' || 'max-size'
           when value is String && !editor.fieldsReadOnly && !editor.busy:
-        final wasDirty = editor.dirty;
         switch (field) {
           case 'name':
             editor.name = value;
@@ -1397,8 +1397,10 @@ class WorkspaceKnowledgeSettingsPages extends SettingsPageModule {
           default:
             editor.maxFileSize = value;
         }
+        // Each text is drawn: several handed over at once wait their turn, and the
+        // page drawn for one still says of the others what it said before.
         editor.dirty = true;
-        if (!wasDirty) await _applyEditor(l10n, editor, withPages: false);
+        await _applyEditor(l10n, editor, withPages: false);
       case 'save':
         await _save(l10n, editor);
       case 'export':
@@ -1450,15 +1452,12 @@ class WorkspaceKnowledgeSettingsPages extends SettingsPageModule {
         );
         final draft = editor.forms[pageId];
         if (draft == null || draft.busy) return true;
-        final wasEdited = draft.edited;
         if (field == 'form-name') {
           draft.name = value;
         } else {
           draft.content = value;
         }
-        if (wasEdited != draft.edited) {
-          await _applyForm(l10n, editor, form.kind, form.target);
-        }
+        await _applyForm(l10n, editor, form.kind, form.target);
       case 'form-done':
         final form = parseWorkspaceFormExtra(row.extra);
         if (form != null) {
@@ -1641,19 +1640,6 @@ class WorkspaceKnowledgeSettingsPages extends SettingsPageModule {
     return true;
   }
 
-  /// Where the share sheet opens from: the middle of the screen, as iPad
-  /// asks for an origin.
-  Rect? _shareOrigin() {
-    final view = PlatformDispatcher.instance.views.firstOrNull;
-    if (view == null) return null;
-    final size = view.physicalSize / view.devicePixelRatio;
-    return Rect.fromCenter(
-      center: size.center(Offset.zero),
-      width: 1,
-      height: 1,
-    );
-  }
-
   Future<void> _export(
     AppLocalizations l10n,
     WorkspaceKnowledgeEditor editor,
@@ -1681,7 +1667,7 @@ class WorkspaceKnowledgeSettingsPages extends SettingsPageModule {
                 '${summary.name.isEmpty ? 'knowledge' : summary.name}.zip',
             bytes: exported,
             mimeType: 'application/zip',
-            sharePositionOrigin: _shareOrigin(),
+            sharePositionOrigin: workspaceShareOrigin(),
           );
     } catch (error, stackTrace) {
       DebugLogger.error(
@@ -1721,17 +1707,21 @@ class WorkspaceKnowledgeSettingsPages extends SettingsPageModule {
   ) async {
     final summary = editor.summary;
     if (summary == null || !editor.writeAccess || editor.external) return;
-    final ok = await _operate(
-      l10n,
-      editor,
-      () => _notifier.delete(summary.id),
-      failure: l10n.workspaceKnowledgeSaveFailed,
-    );
-    if (!ok) return;
+    if (editor.busy || !_current(editor)) return;
+    final session = editor.session!;
+    final deletion = _notifier.delete(summary.id);
     _editors.remove(editor.key);
     _access.forget(editor.key);
     _stopFollowing(editor.key);
-    await _surface.closeDetail('$workspaceKnowledgePagePrefix${editor.key}');
+    await closeDeletedItem(
+      _surface,
+      l10n,
+      pageId: '$workspaceKnowledgePagePrefix${editor.key}',
+      name: summary.name,
+      id: summary.id,
+      deletion: deletion,
+      stillIn: () => session.isCurrent(_ref),
+    );
   }
 
   // -- Files -------------------------------------------------------------------
@@ -1872,12 +1862,10 @@ class WorkspaceKnowledgeSettingsPages extends SettingsPageModule {
     );
     final draft = editor.forms[pageId];
     if (draft == null || draft.busy) return;
-    await _runForm(
+    await _changeFromForm(
       l10n,
       editor,
-      WorkspaceKnowledgeForms.move,
-      fileId,
-      draft,
+      pageId,
       (files) => files.move(fileId, directoryId.isEmpty ? null : directoryId),
       failure: l10n.workspaceKnowledgeFileMoveFailed,
     );
@@ -1934,14 +1922,35 @@ class WorkspaceKnowledgeSettingsPages extends SettingsPageModule {
       ),
       WorkspaceKnowledgeForms.renameFolder => (
         (WorkspaceKnowledgeFiles files) => files.updateDirectory(target, name),
-        l10n.workspaceKnowledgeFolderCreateFailed,
+        l10n.workspaceKnowledgeFolderRenameFailed,
       ),
       _ => (
         (WorkspaceKnowledgeFiles files) => files.rename(target, name),
         l10n.workspaceKnowledgeFileRenameFailed,
       ),
     };
+    if (kind == WorkspaceKnowledgeForms.renameFile ||
+        kind == WorkspaceKnowledgeForms.renameFolder) {
+      await _changeFromForm(l10n, editor, pageId, action, failure: failure);
+      return;
+    }
     await _runForm(l10n, editor, kind, target, draft, action, failure: failure);
+  }
+
+  /// Closes form [pageId] with the press, as the folder under it shows [action] at
+  /// once, and says there why it was refused.
+  Future<void> _changeFromForm(
+    AppLocalizations l10n,
+    WorkspaceKnowledgeEditor editor,
+    String pageId,
+    Future<void> Function(WorkspaceKnowledgeFiles files) action, {
+    required String failure,
+  }) async {
+    if (!_current(editor) || editor.filesReadOnly) return;
+    final done = _fileAction(l10n, editor, action, failure: failure);
+    editor.forms.remove(pageId);
+    await _surface.closeDetail(pageId);
+    await done;
   }
 
   /// Runs a form's [action], closing the form once it went through and

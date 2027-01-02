@@ -13,6 +13,7 @@ import '../../../shared/theme/theme_extensions.dart';
 import '../../../shared/widgets/adaptive_toolbar_components.dart';
 import '../../../shared/widgets/native_chrome_visibility.dart';
 import '../providers/text_to_speech_provider.dart';
+import '../../../shared/utils/setting_saved.dart';
 
 /// Room the compact island keeps for its progress, or for its error label.
 const double _compactTrackWidth = 88;
@@ -192,9 +193,13 @@ class _SpeechPlaybackBarState extends ConsumerState<SpeechPlaybackBar> {
               checked: preset == nearestTtsSpeed(speed),
             ),
         ],
-        onSelected: (_, entry) => ref
-            .read(appSettingsProvider.notifier)
-            .setTtsSpeed(entry.value ?? speed),
+        onSelected: (_, entry) => settingSaved(
+          context,
+          ref
+              .read(appSettingsProvider.notifier)
+              .setTtsSpeed(entry.value ?? speed),
+          name: (l10n) => l10n.ttsPlaybackSpeed,
+        ),
         tint: tint,
         height: height,
         shrinkWrap: true,

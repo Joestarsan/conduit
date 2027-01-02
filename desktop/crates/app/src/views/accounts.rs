@@ -11,13 +11,13 @@ use conduit_components::assets::IconName;
 use conduit_components::views::kit::{Button, ClickHandler, grouped, setting_row};
 use conduit_components::views::model::{Account, Backend};
 use conduit_components::views::settings::{AccountActions, accounts_list_with};
-use conduit_protocol::methods::AccountsKeptOnlyHere;
+use conduit_protocol::methods::{AccountsKeptOnlyHere, AuthSetReviewerMode};
 use conduit_protocol::{
-    AccountChangeOutcome, AccountLeaving, AccountSummary, KeptOnlyHereDto, KeptOnlyHereQuery,
-    LibreChatAccountSummary, LibreChatUnreadAccountSummary,
+    AccountChangeOutcome, AccountLeaving, AccountList, AccountSummary, KeptOnlyHereDto,
+    KeptOnlyHereQuery, LibreChatAccountSummary, LibreChatUnreadAccountSummary, ReviewerMode,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, AsyncApp, Div, Role, SharedString, Window, div, px};
+use gpui_kit::{AnyElement, App, AsyncApp, Div, Entity, Role, SharedString, Window, div, px};
 
 use crate::l10n::{ActiveL10n as _, L10n};
 use crate::shell::sheet::{SheetSpec, present_sheet};
@@ -26,7 +26,9 @@ use crate::stores::accounts::{
     AccountChange, AccountsStore, display_name, libre_chat_display_name,
 };
 use crate::stores::rpc::Rpc;
+use crate::stores::unsaved;
 use crate::views::privacy;
+use crate::views::workspace::{discards, has_edits, kept};
 
 /// What the question over `blockedByActiveReply` is about: the reply that stops,
 /// or only messages that are lost. None is the app's own chat's reply.
@@ -101,26 +103,79 @@ pub fn leaving_all_sheet(
 /// Runs `change`; when the daemon refuses it because a reply is being
 /// written or a queued message would be lost, asks with a sheet and repeats it
 /// with `force`.
+///
+/// Leaving the workspace's unsaved edits behind is asked about first.
 pub fn change_account(stores: &Stores, change: AccountChange, window: &mut Window, cx: &mut App) {
+    change_account_then(stores, change, |_| {}, window, cx);
+}
+
+/// [`change_account`], and `then` as the change goes out: not where the question about
+/// those edits is cancelled.
+pub(crate) fn change_account_then(
+    stores: &Stores,
+    change: AccountChange,
+    then: impl FnOnce(&mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(loses) = kept::lost_by(stores, &change, cx) else {
+        change_now(stores, change, None, window, cx);
+        return then(cx);
+    };
+    let (stores, handle) = (stores.clone(), window.window_handle());
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        if discards(handle, Some(loses.clone()), cx).await {
+            let _ = handle.update(cx, |_, window, cx| {
+                change_now(&stores, change, Some(loses), window, cx)
+            });
+            cx.update(then);
+        }
+    })
+    .detach();
+}
+
+/// The workspace's edits of account `loses` go with `change`, if that goes through.
+fn change_now(
+    stores: &Stores,
+    change: AccountChange,
+    loses: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let accounts = stores.accounts.clone();
-    let task = accounts.update(cx, |a, cx| a.change(change.clone(), false, cx));
+    let mut task = accounts.update(cx, |a, cx| a.change(change.clone(), false, cx));
     let handle = window.window_handle();
     let l10n = cx.l10n().clone();
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let Ok(result) = task.await else { return };
-        if result.outcome != AccountChangeOutcome::BlockedByActiveReply {
-            return;
-        }
-        let spec = leaving_sheet(change.signs_out(), result.leaving.as_ref(), &l10n);
-        let Ok(ask) = handle.update(cx, |_, window, cx| present_sheet(window, spec, cx)) else {
-            return;
-        };
-        if ask.await {
-            if let Some(task) = accounts.update(cx, |a, cx| a.confirm_blocked(cx)) {
-                task.detach();
+        // Refused after a yes, too: another reply began while the daemon was away.
+        while let Ok(result) = task.await {
+            if result.outcome != AccountChangeOutcome::BlockedByActiveReply {
+                use AccountChangeOutcome::{AlreadyActive, Done, NeedsSignIn};
+                // Already there: somebody switched while it was asked.
+                if matches!(result.outcome, Done | NeedsSignIn | AlreadyActive)
+                    && let Some(account) = &loses
+                {
+                    cx.update(|cx| {
+                        kept::forget(|id| id == account, cx);
+                        // After a switch the rest waits for its account.
+                        if change.signs_out() {
+                            unsaved::forget(Some(account), cx);
+                        }
+                    });
+                }
+                return;
             }
-        } else {
-            accounts.update(cx, |a, cx| a.dismiss_blocked(cx));
+            let spec = leaving_sheet(change.signs_out(), result.leaving.as_ref(), &l10n);
+            let Ok(ask) = handle.update(cx, |_, window, cx| present_sheet(window, spec, cx)) else {
+                return;
+            };
+            if !ask.await {
+                return accounts.update(cx, |a, cx| a.dismiss_blocked(cx));
+            }
+            let Some(again) = accounts.update(cx, |a, cx| a.confirm_blocked(cx)) else {
+                return;
+            };
+            task = again;
         }
     })
     .detach();
@@ -167,15 +222,27 @@ pub fn kept_only_here(
     }
 }
 
-/// `message`, after what the sign-out deletes for good.
-pub fn sign_out_message(found: &KeptOnlyHereDto, message: String, l10n: &L10n) -> String {
+/// `message`, after what signing out of `account`, or of all, loses for good: the
+/// workspace's unsaved edits are asked about with it.
+pub fn sign_out_message(
+    found: &KeptOnlyHereDto,
+    account: Option<&str>,
+    message: String,
+    cx: &App,
+) -> String {
+    sign_out_loses(found, has_edits(account, cx), message, cx.l10n())
+}
+
+fn sign_out_loses(found: &KeptOnlyHereDto, edits: bool, message: String, l10n: &L10n) -> String {
     let deletes = match (found.chats, found.notes) {
-        (true, true) => l10n.sign_out_deletes_chats_and_notes_from_here(),
-        (true, false) => l10n.sign_out_deletes_chats_from_here(),
-        (false, true) => l10n.sign_out_deletes_notes_from_here(),
-        (false, false) => return message,
+        (true, true) => Some(l10n.sign_out_deletes_chats_and_notes_from_here()),
+        (true, false) => Some(l10n.sign_out_deletes_chats_from_here()),
+        (false, true) => Some(l10n.sign_out_deletes_notes_from_here()),
+        (false, false) => None,
     };
-    format!("{deletes}\n\n{message}")
+    let edits = edits.then(|| l10n.desktop_discard_changes_message());
+    let all: Vec<_> = edits.into_iter().chain(deletes).chain([message]).collect();
+    all.join("\n\n")
 }
 
 /// Sign out of `account_id` and remove it with its local data, asking first.
@@ -193,27 +260,41 @@ pub fn remove_account(stores: &Stores, account_id: &str, window: &mut Window, cx
         let found = found.await;
         let ask = handle.update(cx, |_, window, cx| {
             let (name, _) = stores.accounts.read(cx).named(&account_id)?;
-            let spec = sign_out_sheet(&privacy::name(&name, cx), &found, cx.l10n());
+            let spec = sign_out_sheet(&privacy::name(&name, cx), &found, &account_id, cx);
             Some(present_sheet(window, spec, cx))
         });
         let Ok(Some(ask)) = ask else { return };
         let yes = ask.await;
         drop(leave);
         if yes {
+            let loses = Some(account_id.clone());
             let change = AccountChange::Remove { account_id };
             let _ = handle.update(cx, |_, window, cx| {
-                change_account(&stores, change, window, cx)
+                change_now(&stores, change, loses, window, cx)
             });
         }
     })
     .detach();
 }
 
-/// The sheet for signing out of (and removing) `name`.
-fn sign_out_sheet(name: &str, found: &KeptOnlyHereDto, l10n: &L10n) -> SheetSpec {
+/// Every account was signed out of but those `left`, whose edits stay as they do.
+pub fn signed_out_of_all(accounts: &Entity<AccountsStore>, left: AccountList, cx: &mut App) {
+    let there = left.accounts.iter().map(|a| a.id.clone());
+    let there: Vec<_> = there
+        .chain(left.libre_chat_accounts.iter().map(|a| a.id.clone()))
+        .collect();
+    kept::forget(|id| !there.iter().any(|there| there == id), cx);
+    unsaved::forget_all_but(&there, accounts, cx);
+    accounts.update(cx, |a, cx| a.signed_out_of_all(left, cx));
+}
+
+/// The sheet for signing out of (and removing) account `id`, `name`'s.
+fn sign_out_sheet(name: &str, found: &KeptOnlyHereDto, id: &str, cx: &App) -> SheetSpec {
+    let l10n = cx.l10n();
+    let message = l10n.accounts_sign_out_confirm_message_here();
     SheetSpec::new(
         l10n.accounts_sign_out_confirm_title(name),
-        sign_out_message(found, l10n.accounts_sign_out_confirm_message_here(), l10n),
+        sign_out_message(found, Some(id), message, cx),
         l10n.desktop_sign_out(),
         l10n.cancel(),
     )
@@ -228,6 +309,18 @@ pub fn sign_outs(accounts: &AccountsStore) -> (bool, Option<(String, String)>) {
         Some((id, name))
     });
     (accounts.count() > 1, in_charge)
+}
+
+/// Sign out of the demo: nothing of it is kept, so nothing is asked.
+pub fn leave_demo(stores: &Stores, cx: &mut App) {
+    let rpc = stores.connection.read(cx).rpc();
+    let call = rpc.call::<AuthSetReviewerMode>(&ReviewerMode { enabled: false });
+    let session = stores.session.clone();
+    cx.spawn(async move |cx: &mut AsyncApp| match call.await {
+        Ok(snapshot) => cx.update(|cx| session.update(cx, |s, cx| s.adopt_auth(snapshot, cx))),
+        Err(e) => log::warn!("auth.setReviewerMode: {e}"),
+    })
+    .detach();
 }
 
 /// Sign out of the account in charge; the next one takes over.
@@ -370,8 +463,10 @@ pub fn switch_to(stores: &Stores, id: &str, window: &mut Window, cx: &mut App) {
 /// Switch to account `id`, whose session is gone; its sign-in follows in
 /// the setup window (an account row's Sign In).
 pub fn sign_in_to(stores: &Stores, id: &str, window: &mut Window, cx: &mut App) {
-    switch_to(stores, id, window, cx);
-    crate::open_main_window(cx);
+    let change = AccountChange::Switch {
+        account_id: id.to_string(),
+    };
+    change_account_then(stores, change, crate::open_main_window, window, cx);
 }
 
 /// The Accounts tab's sections. `on_add` opens Add Account's sheet;
@@ -533,7 +628,53 @@ mod tests {
     use crate::shell::sheet::HeldAnswers;
     use crate::stores::accounts::tests::{account, list};
     use crate::stores::rpc::fake::FakeDaemon;
-    use crate::views::sheet::bench::{bench, switch_account};
+    use crate::views::sheet::bench::{bench, comes_back, switch_account};
+
+    /// Switch Anyway is about the reply that ran then. The daemon ended under that
+    /// switch, and another reply began: it is asked about, and a No keeps it.
+    #[gpui_kit::test]
+    fn a_reply_begun_while_the_daemon_was_away_is_asked_about(cx: &mut TestAppContext) {
+        use crate::shell::sheet::AutoAnswer;
+        for stops_it in [false, true] {
+            let (daemon, stores, vcx) = bench(cx);
+            let both = list(vec![
+                account("a", "Avery", true, true),
+                account("b", "Blake", false, true),
+            ]);
+            daemon.returns::<methods::AccountsList>(both.clone());
+            let forced = std::sync::atomic::AtomicUsize::new(0);
+            daemon.on::<methods::AccountsSwitch>(move |asked| {
+                use std::sync::atomic::Ordering;
+                if asked["force"] != json!(true) {
+                    return Ok(json!({"outcome": "blockedByActiveReply", "accounts": both}));
+                }
+                if forced.fetch_add(1, Ordering::Relaxed) == 0 {
+                    use conduit_daemon::protocol::{codes, error};
+                    return Err(error(codes::DISCONNECTED, "gone"));
+                }
+                Ok(json!({"outcome": "done", "accounts": both}))
+            });
+            comes_back(&stores, vcx);
+            vcx.update(|window, cx| {
+                cx.set_global(AutoAnswer(Some(true)));
+                switch_to(&stores, "b", window, cx);
+            });
+            vcx.run_until_parked();
+            vcx.update(|_, cx| cx.set_global(AutoAnswer(Some(stops_it))));
+            comes_back(&stores, vcx);
+            let sent: Vec<_> = (daemon.calls::<methods::AccountsSwitch>().iter())
+                .map(|asked| (asked["force"] == json!(true), asked["askedOver"].clone()))
+                .collect();
+            let mut want = vec![
+                (false, json!(null)),
+                (true, json!("a")),
+                (false, json!(null)),
+            ];
+            want.extend(stops_it.then(|| (true, json!("a"))));
+            assert_eq!(sent, want);
+            assert!(vcx.update(|_, cx| stores.accounts.read(cx).blocked.is_none()));
+        }
+    }
 
     #[test]
     fn a_sign_out_says_first_what_no_server_has() {
@@ -551,7 +692,7 @@ mod tests {
         });
         let says = |id: Option<&str>| {
             let found = block_on(kept_only_here(&daemon.rpc(), id.map(Into::into)));
-            sign_out_message(&found, "The rest.".into(), &l10n)
+            sign_out_loses(&found, id == Some("bo"), "The rest.".into(), &l10n)
         };
         let chats = format!("{}\n\nThe rest.", l10n.sign_out_deletes_chats_from_here());
         let both = format!(
@@ -560,7 +701,9 @@ mod tests {
         );
         assert_eq!(says(Some("nothing")), "The rest.");
         assert_eq!(says(Some("ada")), chats);
-        let notes = format!("{}\n\nThe rest.", l10n.sign_out_deletes_notes_from_here());
+        let notes = l10n.sign_out_deletes_notes_from_here();
+        let edits = l10n.desktop_discard_changes_message();
+        let notes = format!("{edits}\n\n{notes}\n\nThe rest.");
         assert_eq!(says(Some("bo")), notes);
         assert_eq!(says(None), both);
         assert_eq!(says(Some("unknown")), both, "not known is said, too");
@@ -721,5 +864,70 @@ mod tests {
         }
         // The app's own chat is in the way.
         assert_eq!(leaving_sheet(false, None, &l10n).title, running.clone());
+    }
+
+    /// Signed out of, the demo leaves the first page, with nothing of it listed;
+    /// and a connection saved in it, which no account tells, a list of its own.
+    #[gpui_kit::test]
+    fn the_demo_is_left_with_nothing_of_it_listed(cx: &mut TestAppContext) {
+        use crate::stores::session::{Backend as Shown, Route};
+        use conduit_protocol::ChatList;
+        use std::sync::atomic::Ordering::Relaxed;
+        let (daemon, stores, vcx) = bench(cx);
+        let auth = |demo: bool| {
+            json!({
+                "phase": "unauthenticated", "isAuthenticated": false, "hasToken": false,
+                "isLoading": false, "isReviewerMode": demo,
+            })
+        };
+        daemon.returns::<methods::AccountsList>(list(vec![]));
+        let on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let now = on.clone();
+        daemon.on::<methods::AuthStatus>(move |_| Ok(auth(now.load(Relaxed))));
+        let now = on.clone();
+        daemon.on::<methods::AuthSetReviewerMode>(move |p| {
+            now.store(p["enabled"].as_bool().unwrap(), Relaxed);
+            Ok(auth(now.load(Relaxed)))
+        });
+        vcx.update(|_, cx| crate::stores::chat_list::wire(&stores, cx));
+        for with_connection in [false, true] {
+            on.store(true, Relaxed);
+            stores
+                .accounts
+                .update(vcx, |a, cx| a.adopt(list(vec![]), cx));
+            stores.session.update(vcx, |s, cx| {
+                s.needs_onboarding = Some(!with_connection);
+                s.auth = Some(serde_json::from_value(auth(true)).unwrap());
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            stores
+                .session
+                .read_with(vcx, |s, cx| assert_eq!(s.backend(cx), Some(Shown::Demo)));
+            let demo: ChatList = serde_json::from_value(json!({
+                "chats": [{"id": "demo-conv-1", "title": "Welcome", "updatedAtMs": 1}],
+                "folders": [], "hasMore": false,
+            }))
+            .unwrap();
+            stores.chat_list.update(vcx, |c, _| c.list = Some(demo));
+            if with_connection {
+                on.store(false, Relaxed);
+                stores.session.update(vcx, |s, cx| s.refresh(cx));
+            } else {
+                vcx.update(|_, cx| leave_demo(&stores, cx));
+            }
+            vcx.run_until_parked();
+            stores.session.read_with(vcx, |s, cx| {
+                assert_ne!(s.backend(cx), Some(Shown::Demo));
+                assert_eq!(s.route(cx) == Route::Onboarding, !with_connection);
+            });
+            let left = stores.chat_list.read_with(vcx, |c, _| c.list.is_some());
+            assert!(
+                !left,
+                "the demo's chats stay, with a connection: {with_connection}"
+            );
+        }
+        let calls = daemon.calls::<methods::AuthSetReviewerMode>();
+        assert_eq!(calls, [json!({"enabled": false})]);
     }
 }

@@ -29,6 +29,8 @@ import 'package:hive_ce/hive.dart';
 import 'package:riverpod/riverpod.dart';
 import 'package:test/test.dart';
 
+import '../support/at_once.dart';
+
 const _lab = 'http://ai.internal.lan:3000';
 
 final class _LibreChat extends LibreChatRegistryController {
@@ -500,7 +502,8 @@ void main() {
 
     asked.clear();
     onHealth = () => savedElsewhere(container, ServerTailscaleRouting.always);
-    final found = await checked();
+    // The list stays unread, and is not waited for any longer.
+    final found = await withoutWaiting(kTailscaleNodeWait, checked);
     check(asked).deepEquals(['/health']);
     dials.dialed.clear();
     refused(found);

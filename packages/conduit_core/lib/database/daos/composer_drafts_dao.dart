@@ -2,13 +2,14 @@ import 'package:drift/drift.dart';
 
 import '../app_database.dart';
 import '../tables/composer_drafts.dart';
+import 'outbox_kept_deletes.dart';
 import 'sent_words.dart';
 
 part 'composer_drafts_dao.g.dart';
 
 @DriftAccessor(tables: [ComposerDrafts])
 class ComposerDraftsDao extends DatabaseAccessor<AppDatabase>
-    with _$ComposerDraftsDaoMixin {
+    with _$ComposerDraftsDaoMixin, LastingWatches {
   ComposerDraftsDao(super.db);
 
   /// The scope of words the sync gave back to a chat's draft (the question
@@ -16,6 +17,52 @@ class ComposerDraftsDao extends DatabaseAccessor<AppDatabase>
   /// apart from the `chat` row a composer reads and writes. Nothing shows
   /// them yet: they wait in storage, following their chat.
   static const String recoveredChatScope = 'chatRecovered';
+
+  /// Where the open edits of messages are, for the box whose draft is
+  /// [scope]/[chatId]: apart from that draft, and gone with it. Null where none
+  /// are kept.
+  static ({String scope, String chatId})? _editsOf(
+    String scope,
+    String chatId,
+  ) => switch (scope.split(':').first) {
+    'chat' || 'hermes' => (scope: '$scope:edits', chatId: chatId),
+    'channel' => (scope: scope, chatId: 'edits'),
+    _ => null,
+  };
+
+  /// The open edits of the chat or channel whose draft is [scope]/[chatId], as
+  /// [saveEdits] was given them.
+  Future<String?> readEdits(String scope, String chatId) =>
+      attachedDatabase.transaction(() async {
+        final resolved = await resolveChatId(scope, chatId);
+        final place = _editsOf(scope, resolved);
+        if (place == null) return null;
+        return (await _readExact(place.scope, place.chatId))?.content;
+      });
+
+  /// Nothing of a chat that is gone.
+  Future<void> saveEdits({
+    required String scope,
+    required String chatId,
+    required String content,
+    required int updatedAt,
+  }) => attachedDatabase.transaction(() async {
+    final resolved = await resolveChatId(scope, chatId);
+    final place = _editsOf(scope, resolved);
+    if (place == null) return;
+    if (content.isEmpty || await chatGone(scope, resolved)) {
+      await _deleteExact(place.scope, place.chatId);
+      return;
+    }
+    await into(composerDrafts).insertOnConflictUpdate(
+      ComposerDraftsCompanion.insert(
+        scope: place.scope,
+        chatId: place.chatId,
+        content: content,
+        updatedAt: updatedAt,
+      ),
+    );
+  });
 
   /// Keeps [words] for chat [chatId]'s draft, below any kept before; a chat
   /// gone or deleted takes none ([StateError]).
@@ -65,6 +112,15 @@ class ComposerDraftsDao extends DatabaseAccessor<AppDatabase>
       updatedAt: updatedAt,
     );
     await _deleteExact(scope, chatId);
+  }
+
+  Future<void> _moveExact(String scope, String from, String to) async {
+    final row = await _readExact(scope, from);
+    if (row == null || from == to) return;
+    await into(
+      composerDrafts,
+    ).insertOnConflictUpdate(row.toCompanion(true).copyWith(chatId: Value(to)));
+    await _deleteExact(scope, from);
   }
 
   Future<void> _deleteExact(String scope, String chatId) => (delete(
@@ -159,7 +215,10 @@ class ComposerDraftsDao extends DatabaseAccessor<AppDatabase>
       return _goneHermesChats.contains((scope, chatId)) || _isGone(scope);
     }
     final chat = await attachedDatabase.chatsDao.getChat(chatId);
-    return chat == null || chat.deleted;
+    // Its server may still refuse to delete it.
+    return chat == null ||
+        chat.deleted &&
+            !await attachedDatabase.outboxDao.waitsForDelete(chatId);
   }
 
   /// The Hermes chats deleted since the app started. They have no row here to
@@ -269,6 +328,16 @@ class ComposerDraftsDao extends DatabaseAccessor<AppDatabase>
     });
   }
 
+  /// Deletes every draft in [scope], with what it holds beside its words.
+  Future<void> deleteDraftsIn(String scope) =>
+      attachedDatabase.transaction(() async {
+        for (final (table, column) in _unsent) {
+          await (attachedDatabase.delete(
+            table,
+          )..where((_) => column.equals(scope))).go();
+        }
+      });
+
   Future<void> deleteDraft(String scope, String chatId) => attachedDatabase.transaction(() async {
     final resolved = await resolveChatId(scope, chatId);
     await attachedDatabase.composerRecordingsDao.discardChat(scope, resolved);
@@ -278,6 +347,10 @@ class ComposerDraftsDao extends DatabaseAccessor<AppDatabase>
     )).go();
     await attachedDatabase.discardSentWords(scope, resolved);
     if (scope == 'chat') await _deleteExact(recoveredChatScope, resolved);
+    if (_editsOf(scope, resolved) case final edits?
+        when edits.scope != scope) {
+      await _deleteExact(edits.scope, edits.chatId);
+    }
   });
 
   /// Runs inside the owning remap's transaction. Keep the newest input if
@@ -304,6 +377,9 @@ class ComposerDraftsDao extends DatabaseAccessor<AppDatabase>
         );
         await _deleteExact(recoveredChatScope, localId);
       }
+    }
+    if (_editsOf(scope, localId) case final edits? when edits.scope != scope) {
+      await _moveExact(edits.scope, localId, serverId);
     }
     final source = await _readExact(scope, localId);
     if (source == null) return;

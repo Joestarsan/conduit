@@ -5,6 +5,7 @@ import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/utils/model_logos.dart'
@@ -16,8 +17,6 @@ import 'package:conduit_core/models/model.dart';
 import 'package:conduit_core/providers/app_providers.dart';
 import 'package:conduit_core/services/api_service.dart';
 
-import 'package:conduit_core/services/settings_service.dart';
-
 import '../../../core/utils/model_icon_utils.dart';
 import '../../../shared/theme/theme_extensions.dart';
 import '../../../shared/utils/conversation_context_menu.dart';
@@ -25,7 +24,9 @@ import '../../../shared/widgets/conduit_components.dart';
 import '../../../shared/widgets/adaptive_selection_sheet.dart';
 import '../../../shared/widgets/modal_safe_area.dart';
 import '../../../shared/utils/model_picker_subtitles.dart';
+import '../../../shared/utils/ui_utils.dart';
 import '../../../shared/widgets/model_list_tile.dart';
+import '../../../shared/widgets/sheet_column.dart';
 import '../../../shared/widgets/sheet_handle.dart';
 import '../../../shared/widgets/themed_dialogs.dart';
 import '../../../shared/widgets/themed_sheets.dart';
@@ -52,7 +53,8 @@ import 'package:conduit_core/features/chat/providers/chat_providers.dart'
         captureOpenWebUiReasoningPickTarget,
         modelControlChoicesProvider,
         selectReasoningEffortForModel,
-        selectedModelControlStatesProvider;
+        selectedModelControlStatesProvider,
+        terminalAgentModelsProvider;
 import 'package:conduit_core/features/chat/providers/reasoning_effort_provider.dart';
 import 'package:conduit_core/utils/model_display_name.dart';
 import 'package:conduit_core/utils/read_settled.dart' show forgetFailure;
@@ -64,6 +66,7 @@ class ModelSelectorSheet extends ConsumerStatefulWidget {
     this.onPick,
     this.title,
     this.selectedModelId,
+    this.joinedByAgents = false,
   });
 
   final List<Model> models;
@@ -81,6 +84,10 @@ class ModelSelectorSheet extends ConsumerStatefulWidget {
   /// caller's slot, so the chat's own model is not marked; null marks none.
   /// The ordinary picker ignores this and marks the chat's model.
   final String? selectedModelId;
+
+  /// Whether the coding agents of the selected machine join [models] once they
+  /// are known: a slow machine doesn't hold up the list.
+  final bool joinedByAgents;
 
   @override
   ConsumerState<ModelSelectorSheet> createState() => ModelSelectorSheetState();
@@ -114,9 +121,21 @@ class ModelSelectorSheetState extends ConsumerState<ModelSelectorSheet> {
     super.dispose();
   }
 
-  Future<void> _togglePinnedModel(String modelId) => ref
-      .read(personalizationSettingsProvider.notifier)
-      .togglePinnedModel(modelId);
+  /// Refused, the pins are as they were by now.
+  Future<void> _togglePinnedModel(String modelId) async {
+    try {
+      await ref
+          .read(personalizationSettingsProvider.notifier)
+          .togglePinnedModel(modelId);
+    } catch (_) {
+      if (!mounted) return;
+      UiUtils.showMessage(
+        context,
+        AppLocalizations.of(context)!.failedToUpdatePin,
+        isError: true,
+      );
+    }
+  }
 
   /// Offers [state]'s options and saves the pick to the account's settings,
   /// where the web client reads it too.
@@ -150,7 +169,7 @@ class ModelSelectorSheetState extends ConsumerState<ModelSelectorSheet> {
       if (!mounted) return;
       AdaptiveSnackBar.show(
         context,
-        message: l10n.errorMessage,
+        message: l10n.namedActionFailed(modelControlTitle(l10n, control)),
         type: AdaptiveSnackBarType.error,
       );
     }
@@ -226,7 +245,7 @@ class ModelSelectorSheetState extends ConsumerState<ModelSelectorSheet> {
       if (!mounted) return;
       AdaptiveSnackBar.show(
         context,
-        message: l10n.errorMessage,
+        message: l10n.namedActionFailed(l10n.reasoningEffort),
         type: AdaptiveSnackBarType.error,
       );
     }
@@ -235,17 +254,16 @@ class ModelSelectorSheetState extends ConsumerState<ModelSelectorSheet> {
   @override
   Widget build(BuildContext context) {
     ref.watch(modelLogoCatalogRevisionProvider);
+    final agents = widget.joinedByAgents
+        ? ref.watch(terminalAgentModelsProvider)
+        : null;
+    final models = [
+      ...widget.models,
+      if (agents != null && !agents.isLoading)
+        for (final agent in agents.value ?? const <Model>[])
+          if (!widget.models.any((model) => model.id == agent.id)) agent,
+    ];
     final pinnedModelIds = ref.watch(effectivePinnedModelIdsProvider);
-    final hasOpenWebUiAccount = ref.watch(openWebUiAccountAvailableProvider);
-    final localDefaultModelId = ref.watch(appSettingsProvider).defaultModel;
-    final defaultModelId = hasOpenWebUiAccount
-        ? ref
-                  .watch(personalizationSettingsProvider)
-                  .asData
-                  ?.value
-                  .defaultModelId ??
-              localDefaultModelId
-        : localDefaultModelId;
     final chatModelId = ref.watch(selectedModelProvider)?.id;
     final markedModelId = widget.onPick != null
         ? widget.selectedModelId
@@ -259,9 +277,9 @@ class ModelSelectorSheetState extends ConsumerState<ModelSelectorSheet> {
             ? (label: codingAgents, order: 1 << 20)
             : null);
     final layout = buildModelSelectorLayout(
-      models: widget.models,
+      models: models,
       pinnedModelIds: pinnedModelIds,
-      defaultModelId: defaultModelId,
+      defaultModelId: newChatsDefault(ref.watch, models)?.id,
       selectedModelId: markedModelId,
       sectionOf: sectionOf,
       // An agent leads the list only when pinned or selected, so a short
@@ -271,7 +289,7 @@ class ModelSelectorSheetState extends ConsumerState<ModelSelectorSheet> {
     final normalizedQuery = _searchQuery.trim();
     final searched = modelSelectorSearchLayout(
       layout: layout,
-      models: widget.models,
+      models: models,
       query: _searchQuery,
       sectionOf: sectionOf,
     );
@@ -294,7 +312,7 @@ class ModelSelectorSheetState extends ConsumerState<ModelSelectorSheet> {
 
     return DraggableScrollableSheet(
       expand: false,
-      initialChildSize: 0.72,
+      initialChildSize: sheetOpenSize(context, 0.72, full: 0.94),
       maxChildSize: 0.94,
       minChildSize: 0.46,
       builder: (context, scrollController) => Container(
@@ -312,8 +330,9 @@ class ModelSelectorSheetState extends ConsumerState<ModelSelectorSheet> {
             Spacing.modalPadding,
             Spacing.modalPadding,
           ),
-          child: Column(
-            children: [
+          child: SheetColumn.draggable(
+            controller: scrollController,
+            header: [
               const SheetHandle(),
               _SelectorHeader(
                 title: _showMore
@@ -346,140 +365,134 @@ class ModelSelectorSheetState extends ConsumerState<ModelSelectorSheet> {
                 ),
                 const SizedBox(height: Spacing.md),
               ],
-              Expanded(
-                child: _showMore && searched.sections.isNotEmpty
-                    ? ListView(
-                        controller: scrollController,
-                        children: [
-                          if (moreModels.isNotEmpty || moreSections.isEmpty)
-                            _ModelGroup(
-                              models: moreModels,
-                              onTogglePinnedModel: _togglePinnedModel,
-                              selectedModelId: markedModelId,
-                              onPick: widget.onPick,
-                              pickTarget: _pickTarget,
-                            ),
-                          for (final section in moreSections) ...[
-                            const SizedBox(height: Spacing.md),
-                            _SectionToggle(
-                              label: section.label,
-                              // A search shows every section it matched.
-                              collapsed:
-                                  normalizedQuery.isEmpty &&
-                                  _collapsedSections.contains(section.label),
-                              onTap: normalizedQuery.isEmpty
-                                  ? () => setState(() {
-                                      if (!_collapsedSections.remove(
-                                        section.label,
-                                      )) {
-                                        _collapsedSections.add(section.label);
-                                      }
-                                    })
-                                  : null,
-                            ),
-                            if (normalizedQuery.isNotEmpty ||
-                                !_collapsedSections.contains(section.label))
-                              _ModelGroup(
-                                models: section.models,
-                                onTogglePinnedModel: _togglePinnedModel,
-                                selectedModelId: markedModelId,
-                                onPick: widget.onPick,
-                                pickTarget: _pickTarget,
-                              ),
-                          ],
-                        ],
-                      )
-                    : _showMore
-                    ? _ModelGroup(
-                        models: moreModels,
-                        onTogglePinnedModel: _togglePinnedModel,
-                        scrollController: scrollController,
-                        selectedModelId: markedModelId,
-                        onPick: widget.onPick,
-                        pickTarget: _pickTarget,
-                      )
-                    : ListView(
-                        controller: scrollController,
-                        children: [
+            ],
+            body: (controller) => _showMore && searched.sections.isNotEmpty
+                ? ListView(
+                    shrinkWrap: true,
+                    controller: controller,
+                    children: [
+                      if (moreModels.isNotEmpty || moreSections.isEmpty)
+                        _ModelGroup(
+                          models: moreModels,
+                          onTogglePinnedModel: _togglePinnedModel,
+                          selectedModelId: markedModelId,
+                          onPick: widget.onPick,
+                          pickTarget: _pickTarget,
+                        ),
+                      for (final section in moreSections) ...[
+                        const SizedBox(height: Spacing.md),
+                        _SectionToggle(
+                          label: section.label,
+                          // A search shows every section it matched.
+                          collapsed:
+                              normalizedQuery.isEmpty &&
+                              _collapsedSections.contains(section.label),
+                          onTap: normalizedQuery.isEmpty
+                              ? () => setState(() {
+                                  if (!_collapsedSections.remove(
+                                    section.label,
+                                  )) {
+                                    _collapsedSections.add(section.label);
+                                  }
+                                })
+                              : null,
+                        ),
+                        if (normalizedQuery.isNotEmpty ||
+                            !_collapsedSections.contains(section.label))
                           _ModelGroup(
-                            models: layout.featured,
+                            models: section.models,
                             onTogglePinnedModel: _togglePinnedModel,
                             selectedModelId: markedModelId,
                             onPick: widget.onPick,
                             pickTarget: _pickTarget,
                           ),
-                          const SizedBox(height: Spacing.md),
-                          if (widget.onPick == null &&
-                              effortPolicy.visible) ...[
-                            _ActionCard(
-                              icon: Platform.isIOS
-                                  ? CupertinoIcons.timer
-                                  : Icons.schedule_rounded,
-                              title: l10n.reasoningEffort,
-                              subtitle: _effortLabel(
-                                l10n,
-                                ref.watch(reasoningEffortProvider),
-                              ),
-                              onTap: _showEffortSelector,
-                            ),
-                          ],
-                          if (widget.onPick == null && supportsHermesFast) ...[
-                            const SizedBox(height: Spacing.md),
-                            _ActionCard(
-                              icon: Platform.isIOS
-                                  ? CupertinoIcons.bolt
-                                  : Icons.bolt_rounded,
-                              title: l10n.hermesFastTier,
-                              subtitle:
-                                  ref.watch(hermesFastTierSelectionProvider)
-                                  ? l10n.hermesFastTierOn
-                                  : l10n.hermesFastTierOff,
-                              toggled: ref.watch(
-                                hermesFastTierSelectionProvider,
-                              ),
-                              onTap: () {
-                                final enabled = ref.read(
-                                  hermesFastTierSelectionProvider,
-                                );
-                                ref
-                                    .read(
-                                      hermesFastTierSelectionProvider.notifier,
-                                    )
-                                    .set(!enabled);
-                              },
-                            ),
-                          ],
-                          if (widget.onPick == null)
-                            for (final control in modelControls) ...[
-                              const SizedBox(height: Spacing.md),
-                              _ActionCard(
-                                icon: Platform.isIOS
-                                    ? CupertinoIcons.slider_horizontal_3
-                                    : Icons.tune_rounded,
-                                title: modelControlTitle(l10n, control.control),
-                                subtitle: modelControlOptionLabel(
-                                  l10n,
-                                  control.control,
-                                  control.value,
-                                ),
-                                onTap: () => _showModelControlSelector(control),
-                              ),
-                            ],
-                          if (layout.more.isNotEmpty ||
-                              layout.sections.isNotEmpty) ...[
-                            const SizedBox(height: Spacing.md),
-                            _ActionCard(
-                              icon: Platform.isIOS
-                                  ? CupertinoIcons.ellipsis
-                                  : Icons.more_horiz_rounded,
-                              title: l10n.moreModels,
-                              onTap: () => setState(() => _showMore = true),
-                            ),
-                          ],
-                        ],
+                      ],
+                    ],
+                  )
+                : _showMore
+                ? _ModelGroup(
+                    models: moreModels,
+                    onTogglePinnedModel: _togglePinnedModel,
+                    scrollController: controller,
+                    selectedModelId: markedModelId,
+                    onPick: widget.onPick,
+                    pickTarget: _pickTarget,
+                  )
+                : ListView(
+                    shrinkWrap: true,
+                    controller: controller,
+                    children: [
+                      _ModelGroup(
+                        models: layout.featured,
+                        onTogglePinnedModel: _togglePinnedModel,
+                        selectedModelId: markedModelId,
+                        onPick: widget.onPick,
+                        pickTarget: _pickTarget,
                       ),
-              ),
-            ],
+                      const SizedBox(height: Spacing.md),
+                      if (widget.onPick == null && effortPolicy.visible) ...[
+                        _ActionCard(
+                          icon: Platform.isIOS
+                              ? CupertinoIcons.timer
+                              : Icons.schedule_rounded,
+                          title: l10n.reasoningEffort,
+                          subtitle: _effortLabel(
+                            l10n,
+                            ref.watch(reasoningEffortProvider),
+                          ),
+                          onTap: _showEffortSelector,
+                        ),
+                      ],
+                      if (widget.onPick == null && supportsHermesFast) ...[
+                        const SizedBox(height: Spacing.md),
+                        _ActionCard(
+                          icon: Platform.isIOS
+                              ? CupertinoIcons.bolt
+                              : Icons.bolt_rounded,
+                          title: l10n.hermesFastTier,
+                          subtitle: ref.watch(hermesFastTierSelectionProvider)
+                              ? l10n.hermesFastTierOn
+                              : l10n.hermesFastTierOff,
+                          toggled: ref.watch(hermesFastTierSelectionProvider),
+                          onTap: () {
+                            final enabled = ref.read(
+                              hermesFastTierSelectionProvider,
+                            );
+                            ref
+                                .read(hermesFastTierSelectionProvider.notifier)
+                                .set(!enabled);
+                          },
+                        ),
+                      ],
+                      if (widget.onPick == null)
+                        for (final control in modelControls) ...[
+                          const SizedBox(height: Spacing.md),
+                          _ActionCard(
+                            icon: Platform.isIOS
+                                ? CupertinoIcons.slider_horizontal_3
+                                : Icons.tune_rounded,
+                            title: modelControlTitle(l10n, control.control),
+                            subtitle: modelControlOptionLabel(
+                              l10n,
+                              control.control,
+                              control.value,
+                            ),
+                            onTap: () => _showModelControlSelector(control),
+                          ),
+                        ],
+                      if (layout.more.isNotEmpty ||
+                          layout.sections.isNotEmpty) ...[
+                        const SizedBox(height: Spacing.md),
+                        _ActionCard(
+                          icon: Platform.isIOS
+                              ? CupertinoIcons.ellipsis
+                              : Icons.more_horiz_rounded,
+                          title: l10n.moreModels,
+                          onTap: () => setState(() => _showMore = true),
+                        ),
+                      ],
+                    ],
+                  ),
           ),
         ),
       ),
@@ -644,18 +657,25 @@ class _SelectorHeader extends StatelessWidget {
   final VoidCallback onPressed;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    height: 44,
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: const BoxConstraints(minHeight: TouchTarget.minimum),
     child: Stack(
       alignment: Alignment.center,
       children: [
-        Text(
-          title,
-          style: AppTypography.titleLargeStyle.copyWith(
-            fontSize: 18,
-            height: 1.22,
-            fontWeight: FontWeight.w600,
-            color: context.conduitTheme.textPrimary,
+        Padding(
+          // Beside the button, and in the middle all the same.
+          padding: const EdgeInsets.symmetric(
+            horizontal: TouchTarget.minimum + Spacing.xs,
+          ),
+          child: SheetTitle(
+            title,
+            textAlign: TextAlign.center,
+            style: AppTypography.titleLargeStyle.copyWith(
+              fontSize: 18,
+              height: 1.22,
+              fontWeight: FontWeight.w600,
+              color: context.conduitTheme.textPrimary,
+            ),
           ),
         ),
         Align(
@@ -702,10 +722,14 @@ class _ModelGroup extends ConsumerWidget {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: Spacing.xxl),
         child: Center(
-          child: Text(
-            AppLocalizations.of(context)!.noResults,
-            style: context.conduitTheme.bodyMedium?.copyWith(
-              color: context.conduitTheme.textSecondary,
+          child: Semantics(
+            liveRegion: true,
+            child: Text(
+              AppLocalizations.of(context)!.noResults,
+              textAlign: TextAlign.center,
+              style: context.conduitTheme.bodyMedium?.copyWith(
+                color: context.conduitTheme.textSecondary,
+              ),
             ),
           ),
         ),
@@ -746,6 +770,7 @@ class _ModelGroup extends ConsumerWidget {
             )
           : ListView.builder(
               controller: scrollController,
+              shrinkWrap: true,
               itemCount: models.length,
               itemBuilder: (context, index) => buildRow(index),
             ),
@@ -783,6 +808,7 @@ class _ModelGroup extends ConsumerWidget {
         lifecycle?.isLoading == true ||
         (lifecycle?.value?.isBusy(remoteModelId) ?? false);
     final isPinned = pinnedModelIds.contains(model.id);
+    final pinLabel = isPinned ? l10n.unpin : l10n.pin;
 
     return Column(
       children: [
@@ -797,39 +823,48 @@ class _ModelGroup extends ConsumerWidget {
                     materialIcon: isPinned
                         ? Icons.push_pin_outlined
                         : Icons.push_pin_rounded,
-                    label: isPinned ? l10n.unpin : l10n.pin,
+                    label: pinLabel,
                     onSelected: () => onTogglePinnedModel(model.id),
                   ),
                 ]
               : const [],
-          child: ModelListTile(
-            model: model,
-            isSelected: selectedModelId == model.id,
-            isPinned: isPinned,
-            isLoaded: isLoaded,
-            iconUrl: resolveModelIconUrlForModel(api, model),
-            trailing: lifecycleEnabled && profile != null
-                ? OllamaModelActionsButton(
-                    profileId: binding!.profileId,
-                    remoteModelId: remoteModelId,
-                    modelName: model.name,
-                    isLoaded: isLoaded,
-                    isStatusKnown: lifecycle?.hasValue ?? false,
-                    isBusy: isBusy,
-                    currentKeepAlive: profile.ollamaKeepAliveFor(remoteModelId),
-                    supportsLifecycle: lifecycleEnabled,
-                    isCloud: false,
-                    currentThinking: profile.ollamaThinkingFor(remoteModelId),
-                  )
+          child: Semantics(
+            // The menu takes a long press, which not every screen reader offers.
+            customSemanticsActions: canToggle
+                ? {
+                    CustomSemanticsAction(label: pinLabel): () =>
+                        unawaited(onTogglePinnedModel(model.id)),
+                  }
                 : null,
-            onTap: () {
-              if (onPick != null) {
-                onPick(model);
-              } else {
-                applyChatModelPick(ref, model, target: pickTarget);
-              }
-              Navigator.of(context).pop();
-            },
+            child: ModelListTile(
+              model: model,
+              isSelected: selectedModelId == model.id,
+              isPinned: isPinned,
+              isLoaded: isLoaded,
+              iconUrl: resolveModelIconUrlForModel(api, model),
+              trailing: lifecycleEnabled && profile != null
+                  ? OllamaModelActionsButton(
+                      profileId: binding!.profileId,
+                      remoteModelId: remoteModelId,
+                      modelName: model.name,
+                      isLoaded: isLoaded,
+                      isStatusKnown: lifecycle?.hasValue ?? false,
+                      isBusy: isBusy,
+                      currentKeepAlive: profile.ollamaKeepAliveFor(remoteModelId),
+                      supportsLifecycle: lifecycleEnabled,
+                      isCloud: false,
+                      currentThinking: profile.ollamaThinkingFor(remoteModelId),
+                    )
+                  : null,
+              onTap: () {
+                if (onPick != null) {
+                  onPick(model);
+                } else {
+                  applyChatModelPick(ref, model, target: pickTarget);
+                }
+                Navigator.of(context).pop();
+              },
+            ),
           ),
         ),
         if (!isLast)
@@ -862,56 +897,59 @@ class _ActionCard extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => ConduitCard(
-    onTap: onTap,
-    padding: const EdgeInsets.all(Spacing.md),
-    child: Row(
-      children: [
-        Container(
-          width: 44,
-          height: 44,
-          decoration: BoxDecoration(
-            color: context.conduitTheme.surfaceContainerHighest,
-            shape: BoxShape.circle,
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    child: ConduitCard(
+      onTap: onTap,
+      padding: const EdgeInsets.all(Spacing.md),
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: context.conduitTheme.surfaceContainerHighest,
+              shape: BoxShape.circle,
+            ),
+            alignment: Alignment.center,
+            child: Icon(icon, color: context.conduitTheme.textPrimary),
           ),
-          alignment: Alignment.center,
-          child: Icon(icon, color: context.conduitTheme.textPrimary),
-        ),
-        const SizedBox(width: Spacing.md),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: AppTypography.bodyLargeStyle.copyWith(
-                  fontSize: 16,
-                  height: 1.35,
-                  fontWeight: FontWeight.w500,
-                  color: context.conduitTheme.textPrimary,
-                ),
-              ),
-              if (subtitle != null)
-                Semantics(
-                  toggled: toggled,
-                  excludeSemantics: toggled != null,
-                  child: Text(
-                    subtitle!,
-                    style: AppTypography.bodyMediumStyle.copyWith(
-                      fontSize: 14,
-                      height: 1.35,
-                      color: context.conduitTheme.accentText,
-                    ),
+          const SizedBox(width: Spacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: AppTypography.bodyLargeStyle.copyWith(
+                    fontSize: 16,
+                    height: 1.35,
+                    fontWeight: FontWeight.w500,
+                    color: context.conduitTheme.textPrimary,
                   ),
                 ),
-            ],
+                if (subtitle != null)
+                  Semantics(
+                    toggled: toggled,
+                    excludeSemantics: toggled != null,
+                    child: Text(
+                      subtitle!,
+                      style: AppTypography.bodyMediumStyle.copyWith(
+                        fontSize: 14,
+                        height: 1.35,
+                        color: context.conduitTheme.accentText,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
-        ),
-        Icon(
-          Platform.isIOS ? CupertinoIcons.chevron_right : Icons.chevron_right,
-          color: context.conduitTheme.iconSecondary,
-        ),
-      ],
+          Icon(
+            Platform.isIOS ? CupertinoIcons.chevron_right : Icons.chevron_right,
+            color: context.conduitTheme.iconSecondary,
+          ),
+        ],
+      ),
     ),
   );
 }

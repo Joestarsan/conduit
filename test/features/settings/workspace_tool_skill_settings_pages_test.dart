@@ -33,6 +33,10 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:share_plus/share_plus.dart';
 
+import 'drawn_switch.dart';
+
+part 'workspace_tool_skill_settings_pages_fakes.dart';
+
 final AppLocalizations _l10n = lookupAppLocalizations(const Locale('en'));
 
 const _server = ServerConfig(
@@ -117,246 +121,22 @@ WorkspaceSkillSummary _skill({bool writeAccess = true, bool isActive = true}) =>
       isActive: isActive,
     );
 
-final class _Tools extends WorkspaceTools {
-  _Tools([this.items = const []]);
-
-  final List<WorkspaceToolSummary> items;
-  final created = <WorkspaceToolForm>[];
-  final updated = <WorkspaceToolForm>[];
-  final toggled = <String>[];
-  final deleted = <String>[];
-  final fetched = <String>[];
-  final valveSaves = <(bool, Map<String, dynamic>)>[];
-  Completer<void>? urlGate;
-  Object? createError;
-  Object? valvesError;
-
-  /// Runs as a switch or a valve save is sent, before it answers.
-  void Function()? onSend;
-
-  /// What a switch or a valve save fails with, once sent.
-  Object? sendError;
-
-  @override
-  Future<WorkspaceCollectionState<WorkspaceToolSummary>> build() async =>
-      WorkspaceCollectionState(items: items, total: items.length);
-
-  @override
-  Future<WorkspaceToolDetail> create(WorkspaceToolForm form) async {
-    final error = createError;
-    if (error != null) throw error;
-    created.add(form);
-    return WorkspaceToolSummary(id: form.id, name: form.name, userId: 'owner');
-  }
-
-  @override
-  Future<WorkspaceToolDetail> updateItem(
-    String id,
-    WorkspaceToolForm form,
-  ) async {
-    updated.add(form);
-    return _tool();
-  }
-
-  final accessSaves = <List<WorkspaceAccessGrantInput>>[];
-
-  /// What the server keeps of an access list sent: by default all of it.
-  List<WorkspaceAccessGrantInput> Function(
-    List<WorkspaceAccessGrantInput> grants,
-  )
-  keepAccess = (grants) => grants;
-
-  @override
-  Future<WorkspaceToolDetail> updateAccess(
-    String id,
-    List<WorkspaceAccessGrantInput> grants,
-  ) async {
-    accessSaves.add(grants);
-    return WorkspaceToolSummary(
-      id: id,
-      name: 'Star Chart',
-      userId: 'owner',
-      writeAccess: true,
-      accessGrants: [
-        for (final grant in keepAccess(grants))
-          WorkspaceAccessGrant(
-            principalType: grant.principalType,
-            principalId: grant.principalId,
-            permission: grant.permission,
-          ),
-      ],
-    );
-  }
-
-  @override
-  Future<WorkspaceToolDetail> toggle(String id) async {
-    onSend?.call();
-    if (sendError case final error?) throw error;
-    toggled.add(id);
-    // As Open WebUI answers a toggle: no source, no write access.
-    return const WorkspaceToolSummary(
-      id: 'tool-1',
-      name: 'Star Chart',
-      userId: 'owner',
-      isActive: false,
-    );
-  }
-
-  @override
-  Future<void> delete(String id) async => deleted.add(id);
-
-  /// Runs as an export is read, before it answers.
-  void Function()? onExport;
-
-  @override
-  Future<Map<String, dynamic>> exportOne(String id) async {
-    onExport?.call();
-    return {'id': id, 'content': 'class Tools:\n    pass\n'};
-  }
-
-  /// Holds the next read of the valves, when set.
-  Completer<void>? valvesGate;
-
-  /// What the server's valves read as: units, in turn, per read.
-  final unitsRead = <String?>[];
-
-  @override
-  Future<Map<String, dynamic>> loadFromUrl(String url) async {
-    fetched.add(url);
-    await urlGate?.future;
-    return {
-      'name': 'moon_phase',
-      'content': '"""\ntitle: Moon Phase\n"""\nclass Tools:\n    pass\n',
-      'meta': {'description': 'Says the phase of the moon'},
-    };
-  }
-
-  @override
-  Future<WorkspaceValveSpec?> toolValvesSpec(String id) async =>
-      const WorkspaceValveSpec(
-        schema: {
-          'properties': {
-            'units': {
-              'title': 'Units',
-              'type': 'string',
-              'enum': ['metric', 'imperial'],
-            },
-            'limit': {'title': 'Limit', 'type': 'integer', 'default': 5},
-          },
-        },
-      );
-
-  @override
-  Future<Map<String, dynamic>> toolValves(String id) async {
-    final gate = valvesGate;
-    valvesGate = null;
-    final units = unitsRead.isEmpty ? null : unitsRead.removeAt(0);
-    await gate?.future;
-    final error = valvesError;
-    if (error != null) throw error;
-    return {'units': units, 'limit': null};
-  }
-
-  @override
-  Future<WorkspaceValveSpec?> userToolValvesSpec(String id) async => null;
-
-  @override
-  Future<Map<String, dynamic>> userToolValves(String id) async => {};
-
-  @override
-  Future<void> updateToolValves(String id, Map<String, dynamic> valves) async {
-    onSend?.call();
-    if (sendError case final error?) throw error;
-    valveSaves.add((false, valves));
-  }
-
-  @override
-  Future<void> refresh() async {}
-}
-
-final class _Skills extends WorkspaceSkills {
-  _Skills();
-
-  final List<WorkspaceSkillSummary> items = const [];
-  final created = <WorkspaceSkillForm>[];
-  final updated = <WorkspaceSkillForm>[];
-  final toggled = <String>[];
-  final deleted = <String>[];
-  final cloned = <(String, String)>[];
-  Object? cloneError;
-
-  /// Runs as a clone is asked for, before it answers.
-  void Function()? onClone;
-
-  @override
-  Future<WorkspaceCollectionState<WorkspaceSkillSummary>> build() async =>
-      WorkspaceCollectionState(items: items, total: items.length);
-
-  @override
-  Future<WorkspaceSkillDetail> clone(
-    String id, {
-    required String newId,
-    required String name,
-  }) async {
-    onClone?.call();
-    final error = cloneError;
-    if (error != null) throw error;
-    cloned.add((id, newId));
-    return WorkspaceSkillSummary(id: newId, name: name, userId: 'owner');
-  }
-
-  Object? createError;
-
-  @override
-  Future<WorkspaceSkillDetail> create(WorkspaceSkillForm form) async {
-    final error = createError;
-    if (error != null) throw error;
-    created.add(form);
-    return WorkspaceSkillSummary(id: form.id, name: form.name, userId: 'owner');
-  }
-
-  /// Runs as a save is sent, before it answers.
-  void Function()? onSave;
-
-  /// What a save fails with, once sent.
-  Object? saveError;
-
-  @override
-  Future<WorkspaceSkillDetail> updateItem(
-    String id,
-    WorkspaceSkillForm form,
-  ) async {
-    updated.add(form);
-    onSave?.call();
-    if (saveError case final error?) throw error;
-    return _skill();
-  }
-
-  @override
-  Future<WorkspaceSkillDetail> toggle(String id) async {
-    toggled.add(id);
-    // As Open WebUI answers a toggle: no write access.
-    return const WorkspaceSkillSummary(
-      id: 'skill-1',
-      name: 'Trail Planner',
-      userId: 'owner',
-      isActive: false,
-    );
-  }
-
-  @override
-  Future<void> delete(String id) async => deleted.add(id);
-
-  @override
-  Future<void> refresh() async {}
-}
-
 /// Settings as the pages see it: each question is answered with [answer].
 final class _Surface extends SettingsSurface {
   _Surface(super.ref);
 
   String? answer;
   final asked = <String>[];
+  final said = <String>[];
+
+  @override
+  Future<void> say(
+    AppLocalizations l10n,
+    String message, {
+    bool isError = false,
+    bool foreignWords = false,
+    bool Function()? whileMeant,
+  }) async => said.add(message);
 
   /// Runs once, as the next page is drawn, then is cleared.
   void Function()? onNextApply;
@@ -561,6 +341,65 @@ void main() {
     return rig;
   }
 
+  for (final (name, page, row) in [
+    ('tool', _tool1, _toolRow('active', _toolKey)),
+    ('skill', _skill1, _skillRow('active', _skillKey)),
+  ]) {
+    testWidgets("a $name's switch pressed again on the last account's page asks "
+        'the next one for nothing', (tester) async {
+      final asked = AskedSides();
+      final rig = await pump(
+        tester,
+        tools: _Tools()..switching = asked,
+        tool: _tool(isActive: true),
+        skills: _Skills()..switching = asked,
+      );
+      await rig.open(page);
+      await pressedForNobody(
+        asked,
+        press: () => rig.change(row),
+        leaves: () => rig.container.read(_signedInProvider.notifier).use(_grace),
+      );
+      await rig.settle(Future<void>.value());
+    });
+  }
+
+  testWidgets("a skill's page has the side that went through, where the press "
+      'after it was refused', (tester) async {
+    final server = _OffOnly();
+    api.dio.httpClientAdapter = server;
+    await _refusedAfterConfirmed(await pump(tester, serverSkills: true), server);
+  });
+
+  testWidgets('a tool switches with each tap on its page, also while the server '
+      'is asked', (tester) async {
+    final asked = AskedSides();
+    final tools = _Tools()..switching = asked;
+    final rig = await pump(tester, tools: tools, tool: _tool(isActive: true));
+    await rig.open(_tool1);
+    await pressesWhileAsked(
+      tester,
+      rig.container,
+      pageId: _tool1,
+      switchRow: _toolRow('active', _toolKey),
+      asked: asked,
+    );
+  });
+
+  testWidgets('a skill switches with each tap on its page, also while the '
+      'server is asked', (tester) async {
+    final asked = AskedSides();
+    final rig = await pump(tester, skills: _Skills()..switching = asked);
+    await rig.open(_skill1);
+    await pressesWhileAsked(
+      tester,
+      rig.container,
+      pageId: _skill1,
+      switchRow: _skillRow('active', _skillKey),
+      asked: asked,
+    );
+  });
+
   group('the Tools and Skills lists', () {
     testWidgets('a tool on names its functions; one off says so, and only a '
         'server with the switch offers it', (tester) async {
@@ -636,6 +475,24 @@ void main() {
       check(form.id).equals('moon_phase');
       check(form.content).equals(workspaceToolBoilerplate);
       check(rig.closed).deepEquals([_newTool]);
+    });
+
+    testWidgets('a typed id is drawn over the one made from the name', (
+      tester,
+    ) async {
+      final rig = await pump(tester);
+      for (final (page, row) in [(_newTool, _toolRow), (_newSkill, _skillRow)]) {
+        await rig.open(page);
+        await rig.change(row('name'), 'Moon Phase');
+        await rig.change(row('id'), 'phase');
+        check(rig.row(page, row('id'))!.value).equals('phase');
+        // Done with the id, the page was drawn while these waited their turn.
+        await rig.change(row('description'), 'Tells the phase');
+        check(rig.row(page, row('description'))!.value)
+            .equals('Tells the phase');
+        await rig.change(row('name'), 'Moon');
+        check(rig.row(page, row('name'))!.value).equals('Moon');
+      }
     });
 
     testWidgets('saves nothing with no source', (tester) async {
@@ -1537,9 +1394,7 @@ void main() {
     });
 
     testWidgets('a delete the server did not confirm, as another account '
-        'signed in, says it was not saved', (tester) async {
-      // Through the app's own provider: a session change it raises means a
-      // change taken, and an unconfirmed one must not read as one.
+        'signed in, is not told to that one', (tester) async {
       final server = _Server(false);
       api.dio.httpClientAdapter = server;
       final rig = await pump(tester, serverSkills: true);
@@ -1551,9 +1406,9 @@ void main() {
 
       check(server.writes)
           .deepEquals(['DELETE /api/v1/skills/id/skill-1/delete']);
-      await rig.open(_skill1);
-      check(rig.page(_skill1).announcement)
-          .equals(_l10n.workspaceEditorAccountChanged);
+      check(rig.closed).deepEquals([_skill1]);
+      final surface = rig.container.read(settingsSurfaceProvider) as _Surface;
+      check(surface.said).isEmpty();
     });
 
     testWidgets('a duplicate refused after another account signed in makes '

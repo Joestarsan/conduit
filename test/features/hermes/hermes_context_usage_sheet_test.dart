@@ -29,6 +29,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../../support/asks_before_closing.dart';
+
 final _l10n = AppLocalizationsEn();
 
 /// What a legacy gateway reports for a synthetic chat.
@@ -119,13 +121,14 @@ void main() {
   setUp(() => PreferencesStore.debugOverride(InMemoryKeyValueStore()));
 
   testWidgets('closes for a tapped notification, but not with words for the '
-      'compaction in it', (tester) async {
+      'compaction in it, nor while it is asked for', (tester) async {
     _tall(tester);
+    final gateway = _Gateway();
     await tester.pumpWidget(
       ProviderScope(
         overrides: _withReport(
           () async => _desktopReport,
-          service: _service(_Gateway()),
+          service: _service(gateway),
         ),
         child: MaterialApp(
           navigatorKey: NavigationService.navigatorKey,
@@ -149,8 +152,22 @@ void main() {
     expect(NavigationService.closeOverChat(), isFalse);
     await tester.pumpAndSettle();
     expect(focus, findsOneWidget);
+    await expectSheetAsks(tester, find.byType(HermesContextUsageSheet));
+    showHermesContextUsageSheet(
+      NavigationService.context!,
+      sessionId: 'stored-1',
+    ).ignore();
+    await tester.pumpAndSettle();
 
     await tester.enterText(focus, '');
+    await tester.tap(find.text(_l10n.hermesContextCompactNow));
+    expect(NavigationService.closeOverChat(), isFalse);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    await tester.pumpAndSettle();
+    expect(gateway.calls('session.compress'), hasLength(1));
+    expect(find.text(_l10n.hermesContextCompacted), findsOneWidget);
     expect(NavigationService.closeOverChat(), isTrue);
     await tester.pumpAndSettle();
     expect(focus, findsNothing);
@@ -304,9 +321,51 @@ void main() {
     expect(loads, 2);
   });
 
-  testWidgets('a compaction still running refreshes the report when done', (
-    tester,
-  ) async {
+  for (final (what, answer) in <(String, Map<String, Object?>)>[
+    ('is held up by another', {'lock_held': true}),
+    (
+      'removes nothing',
+      {
+        'summary': {'noop': true, 'aborted': false},
+      },
+    ),
+    (
+      'fails',
+      {
+        'summary': {'noop': false, 'aborted': true},
+      },
+    ),
+  ]) {
+    testWidgets('a compaction that $what leaves the words', (tester) async {
+      _tall(tester);
+      final gateway = _Gateway()..answers['session.compress'] = answer;
+      await tester.pumpWidget(
+        _sheet(
+          _withReport(() async => _desktopReport, service: _service(gateway)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final words = find.descendant(
+        of: find.byKey(const ValueKey('hermes-context-focus')),
+        matching: find.byType(EditableText),
+      );
+      await tester.ensureVisible(words);
+      await tester.enterText(words, 'the dessert');
+      await tester.tap(find.text(_l10n.hermesContextCompactNow));
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await tester.pumpAndSettle();
+      expect(gateway.calls('session.compress'), hasLength(1));
+      expect(
+        tester.widget<EditableText>(words).controller.text,
+        'the dessert',
+      );
+    });
+  }
+
+  testWidgets('a compaction still running has taken the words, and refreshes '
+      'the report when done', (tester) async {
     _tall(tester);
     final gateway = _Gateway()
       ..answers['session.compress'] = {
@@ -325,6 +384,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    final words = find.descendant(
+      of: find.byKey(const ValueKey('hermes-context-focus')),
+      matching: find.byType(EditableText),
+    );
+    await tester.enterText(words, 'the dessert');
     await tester.ensureVisible(find.text(_l10n.hermesContextCompactNow));
     await tester.tap(find.text(_l10n.hermesContextCompactNow));
     for (var i = 0; i < 20; i++) {
@@ -333,6 +397,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text(_l10n.hermesContextCompactPending), findsOneWidget);
+    expect(tester.widget<EditableText>(words).controller.text, isEmpty);
     expect(loads, 1);
     // Another compaction would replace this one's result before it ends.
     expect(

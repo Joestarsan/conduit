@@ -89,6 +89,8 @@ void main() {
       final messages = (await chats.get(sent.chatId))!.messages;
       final answer = messages.last;
       check(answer.content).equals(read);
+      check(answer.answer?.question)
+          .equals(const AnswerQuestionDto(options: ['High', 'Low']));
       check([
         for (final block in answer.blocks) block.markdown,
       ]).deepEquals([read]);
@@ -107,6 +109,25 @@ void main() {
       );
       await ended.future;
       check('${server.runRequests.last}').contains('Echo: $line');
+      await turns.settled(sent.chatId);
+      check([
+        for (final message in (await chats.get(sent.chatId))!.messages)
+          ?message.answer?.question,
+      ]).isEmpty();
+
+      ended = Completer<TurnCompleted>();
+      await turns.send(
+        SendTurn(
+          text: '::multiselect{title="Which tides?" options="High|Low"}',
+          model: model,
+          chatId: sent.chatId,
+        ),
+      );
+      await ended.future;
+      await turns.settled(sent.chatId);
+      check((await chats.get(sent.chatId))!.messages.last.answer?.question).equals(
+        const AnswerQuestionDto(options: ['High', 'Low'], several: true),
+      );
 
       // The agent says it back, thinking and all.
       ended = Completer<TurnCompleted>();

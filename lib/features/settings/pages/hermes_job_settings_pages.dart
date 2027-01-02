@@ -24,13 +24,12 @@ import '../../../core/utils/native_sheet_utils.dart';
 import '../../../shared/services/navigation_service.dart';
 import '../../automations/scheduled_task_format.dart';
 import '../../hermes/services/hermes_schedule_text.dart';
-import '../../hermes/widgets/hermes_job_delivery_field.dart'
-    show describeHermesJobDelivery, hermesDeliveryOptionLabel;
-import '../../hermes/widgets/hermes_job_editor.dart' show hermesJobCatchUpLabel;
+import '../../hermes/widgets/hermes_job_labels.dart';
 import '../../hermes/widgets/hermes_session_tile.dart'
     show openHermesSessionReading;
 import '../settings_page_module.dart';
 import '../settings_pages.dart';
+import 'hermes_job_field_refusal.dart';
 import 'hermes_page_ids.dart';
 
 /// Prefix of a scheduled agent's page; its URI-encoded id follows.
@@ -420,6 +419,21 @@ NativeSheetDetailConfig buildHermesJobPage(
             ),
           ],
         ),
+      if (state.writable)
+        NativeSheetSectionConfig(
+          items: [
+            NativeSheetItemConfig(
+              id: hermesJobRowId('delete', key),
+              title: l10n.hermesJobDelete,
+              sfSymbol: 'trash',
+              destructive: true,
+              showsDisclosure: false,
+              disabled: !actions.edit,
+              confirmMessage: l10n.hermesJobDeleteMessage,
+            ),
+          ],
+        ),
+      // Its runs come late: last, where they move nothing.
       if (state.desktop)
         NativeSheetSectionConfig(
           title: l10n.hermesJobRunHistory,
@@ -446,20 +460,6 @@ NativeSheetDetailConfig buildHermesJobPage(
                   sfSymbol: 'bubble.left',
                   showsDisclosure: false,
                 ),
-          ],
-        ),
-      if (state.writable)
-        NativeSheetSectionConfig(
-          items: [
-            NativeSheetItemConfig(
-              id: hermesJobRowId('delete', key),
-              title: l10n.hermesJobDelete,
-              sfSymbol: 'trash',
-              destructive: true,
-              showsDisclosure: false,
-              disabled: !actions.edit,
-              confirmMessage: l10n.hermesJobDeleteMessage,
-            ),
           ],
         ),
     ],
@@ -518,7 +518,6 @@ final class HermesJobDraft extends HermesJobEditorDraft {
 
   final String? notifyHint;
 
-  bool shownEdited = false;
   bool showErrors = false;
   bool saving = false;
   String? notice;
@@ -540,13 +539,13 @@ NativeSheetDetailConfig buildHermesJobEditorPage(
     prompt: draft.prompt,
     schedule: draft.schedule,
   );
-  String? errorText(HermesJobFieldError? error, int maximum) =>
-      switch (draft.showErrors ? error : null) {
-        null => null,
-        HermesJobFieldError.required => l10n.requiredFieldHelper,
-        HermesJobFieldError.tooLong => l10n.hermesJobTooLong(maximum),
-        HermesJobFieldError.invalidSchedule => l10n.hermesJobScheduleInvalid,
-      };
+  NativeSheetItemConfig? refusal(
+    String field,
+    HermesJobFieldError? error,
+    int max,
+  ) => draft.showErrors
+      ? hermesJobFieldRefusal(l10n, hermesJobRowId(field, key), error, max)
+      : null;
   return NativeSheetDetailConfig(
     id: pageId,
     title: draft.jobId == null
@@ -576,33 +575,30 @@ NativeSheetDetailConfig buildHermesJobEditorPage(
           NativeSheetItemConfig(
             id: hermesJobRowId('name', key),
             title: l10n.name,
-            subtitle: errorText(errors.name, kMaxHermesJobNameCharacters),
             sfSymbol: 'textformat',
             kind: NativeSheetItemKind.textField,
             value: draft.name,
             placeholder: l10n.hermesJobNameHint,
           ),
+          ?refusal('name', errors.name, kMaxHermesJobNameCharacters),
           NativeSheetItemConfig(
             id: hermesJobRowId('prompt', key),
             title: l10n.hermesJobPromptLabel,
-            subtitle: errorText(errors.prompt, kMaxHermesJobPromptCharacters),
             sfSymbol: 'text.bubble',
             kind: NativeSheetItemKind.multilineTextField,
             value: draft.prompt,
             placeholder: l10n.hermesJobPromptHint,
           ),
+          ?refusal('prompt', errors.prompt, kMaxHermesJobPromptCharacters),
           NativeSheetItemConfig(
             id: hermesJobRowId('schedule', key),
             title: l10n.hermesJobScheduleLabel,
-            subtitle: errorText(
-              errors.schedule,
-              kMaxHermesJobScheduleCharacters,
-            ),
             sfSymbol: 'clock',
             kind: NativeSheetItemKind.textField,
             value: draft.schedule,
             placeholder: l10n.hermesJobScheduleHint,
           ),
+          ?refusal('schedule', errors.schedule, kMaxHermesJobScheduleCharacters),
         ],
       ),
       if (scheduling)
@@ -1251,7 +1247,6 @@ class HermesJobSettingsPages extends SettingsPageModule {
     bool withPages = true,
   }) async {
     if (!identical(_drafts[key], draft)) return;
-    draft.shownEdited = draft.edited;
     final scheduling = _desktop;
     await _surface.applyDetail(
       buildHermesJobEditorPage(
@@ -1442,13 +1437,12 @@ class HermesJobSettingsPages extends SettingsPageModule {
     }
   }
 
-  /// Runs [action] for job [jobId], saying how it went; the job's rows
+  /// Runs [action] for job [jobId], saying where it failed; the job's rows
   /// wait meanwhile. Returns whether it went through.
   Future<bool> _mutate(
     String jobId,
     Future<void> Function() action, {
     required String failureMessage,
-    String? successMessage,
   }) async {
     if (_busy.contains(jobId)) return false;
     final api = _ref.read(hermesApiServiceProvider);
@@ -1475,13 +1469,55 @@ class HermesJobSettingsPages extends SettingsPageModule {
     // say nothing of this request, and its rows are not this one's to free.
     if (visit != _connectionVisit) return false;
     _busy.remove(jobId);
-    if (!succeeded) {
-      _notice = failureMessage;
-    } else if (successMessage != null) {
-      _notice = successMessage;
-    }
+    if (!succeeded) _notice = failureMessage;
     await _applyShown();
     return succeeded;
+  }
+
+  /// The rows show it at once, and wait for nothing.
+  Future<void> _setEnabled(
+    AppLocalizations l10n,
+    String jobId,
+    bool enabled,
+  ) async {
+    final visit = _connectionVisit;
+    _notice = null;
+    String? said;
+    try {
+      final last = await _ref
+          .read(hermesJobsProvider.notifier)
+          .setEnabled(jobId, enabled);
+      if (last) {
+        said = enabled ? l10n.hermesJobResumed : l10n.hermesJobPausedSuccess;
+      }
+    } catch (_) {
+      said = enabled ? l10n.hermesJobResumeFailed : l10n.hermesJobPauseFailed;
+    }
+    if (said == null || visit != _connectionVisit) return;
+    _notice = said;
+    await _applyShown();
+  }
+
+  HermesJob? _job(String id) => _ref
+      .read(hermesJobsProvider)
+      .value
+      ?.where((job) => job.id == id)
+      .firstOrNull;
+
+  Future<void> _delete(AppLocalizations l10n, String jobId) async {
+    final visit = _connectionVisit;
+    final refused = l10n.deleteRefused(_job(jobId)?.displayName ?? jobId);
+    final sent = _ref.read(hermesJobsProvider.notifier).delete(jobId)..ignore();
+    _notice = null;
+    await _surface.closeDetail(hermesJobPageId(jobId));
+    try {
+      await sent;
+    } catch (_) {
+      if (visit != _connectionVisit) return;
+      if (!_listShown) return _surface.say(l10n, refused, isError: true);
+      _notice = refused;
+      await _applyShown();
+    }
   }
 
   Future<void> _runNow(AppLocalizations l10n, String jobId) async {
@@ -1531,12 +1567,7 @@ class HermesJobSettingsPages extends SettingsPageModule {
     // client replaced on the same connection (a token refresh) still does.
     bool switched() => visit != _connectionVisit;
     // The run its page shows as Stop is pressed.
-    final run = _ref
-        .read(hermesJobsProvider)
-        .value
-        ?.where((job) => job.id == jobId)
-        .firstOrNull
-        ?.liveRunId;
+    final run = _job(jobId)?.liveRunId;
     _stopping[jobId] = null;
     _notice = null;
     _syncPolling();
@@ -1634,25 +1665,10 @@ class HermesJobSettingsPages extends SettingsPageModule {
         } else {
           return true;
         }
-        await _mutate(
-          jobId,
-          () =>
-              _ref.read(hermesJobsProvider.notifier).setEnabled(jobId, enabled),
-          failureMessage: enabled
-              ? l10n.hermesJobResumeFailed
-              : l10n.hermesJobPauseFailed,
-          successMessage: enabled
-              ? l10n.hermesJobResumed
-              : l10n.hermesJobPausedSuccess,
-        );
+        // Not awaited: Settings hands over the next press once this is done.
+        unawaited(_setEnabled(l10n, jobId, enabled));
       case 'delete':
-        final deleted = await _mutate(
-          jobId,
-          () => _ref.read(hermesJobsProvider.notifier).delete(jobId),
-          failureMessage: l10n.hermesJobDeleteFailed,
-          successMessage: l10n.hermesJobDeleted,
-        );
-        if (deleted) await _surface.closeDetail(hermesJobPageId(jobId));
+        unawaited(_delete(l10n, jobId));
       case 'open-run' when extra != null:
         await _openRun(jobId, extra);
       case 'name' || 'prompt' || 'schedule' when value is String:
@@ -1669,11 +1685,9 @@ class HermesJobSettingsPages extends SettingsPageModule {
             if (draft.schedule == value) return true;
             draft.schedule = value;
         }
-        // Errors already shown follow the text as it is fixed; the editor
-        // says whether it holds an edit as that changes.
-        if (draft.showErrors || draft.edited != draft.shownEdited) {
-          await _applyEditor(l10n, key, draft, withPages: false);
-        }
+        // Each text is drawn: several handed over at once wait their turn, and the
+        // page drawn for one still says of the others what it said before.
+        await _applyEditor(l10n, key, draft, withPages: false);
       case 'notify' when value is bool:
         final draft = _drafts[key];
         if (draft == null || draft.notifyHint != null) return true;
@@ -1684,9 +1698,7 @@ class HermesJobSettingsPages extends SettingsPageModule {
         final choice = HermesJobCatchUp.values.asNameMap()[value];
         if (draft == null || choice == null) return true;
         draft.catchUp = choice;
-        if (draft.edited != draft.shownEdited) {
-          await _applyEditor(l10n, key, draft, withPages: false);
-        }
+        await _applyEditor(l10n, key, draft, withPages: false);
       case 'deliver' when extra != null && value is bool:
         final draft = _drafts[key];
         if (draft == null) return true;

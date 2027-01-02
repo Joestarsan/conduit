@@ -44,10 +44,13 @@ pub mod diagram_fixture;
 pub mod e2e;
 #[cfg(all(target_os = "macos", feature = "harness"))]
 pub mod fixture;
+pub mod hold;
 pub mod intents;
 pub mod keymap;
 pub mod l10n;
 pub mod menus;
+#[cfg(all(target_os = "macos", feature = "harness"))]
+pub mod plain_http_fixture;
 pub mod prefs;
 #[cfg(all(target_os = "macos", feature = "harness"))]
 pub mod rooms_fixture;
@@ -621,23 +624,20 @@ pub fn run() {
     // A scripted launch (a pass, the capture, a fixture) never asks for a
     // permission: see `scripted`.
     scripted::set(scripted::requested(&args));
-    // The web views' media policy in real web views (tests/web_media.rs).
+    // Real web views, each for the test of its name (tests/web_media.rs, ...).
     #[cfg(all(target_os = "macos", feature = "harness"))]
-    if web_media_fixture::requested(&args) {
-        web_media_fixture::run();
-        return;
-    }
-    // A page a model made, in a real web view (tests/artifact_page.rs).
-    #[cfg(all(target_os = "macos", feature = "harness"))]
-    if artifact_page_fixture::requested(&args) {
-        artifact_page_fixture::run();
-        return;
-    }
-    // A chart's page in a real web view (tests/chart_page.rs).
-    #[cfg(all(target_os = "macos", feature = "harness"))]
-    if chart_page_fixture::requested(&args) {
-        chart_page_fixture::run();
-        return;
+    for (requested, run) in [
+        (
+            web_media_fixture::requested as fn(&[String]) -> bool,
+            web_media_fixture::run as fn(),
+        ),
+        (plain_http_fixture::requested, plain_http_fixture::run),
+        (artifact_page_fixture::requested, artifact_page_fixture::run),
+        (chart_page_fixture::requested, chart_page_fixture::run),
+    ] {
+        if requested(&args) {
+            return run();
+        }
     }
     // The sidebar and palette over canned data (tests/a11y.rs, perf).
     #[cfg(all(target_os = "macos", feature = "harness"))]
@@ -772,6 +772,13 @@ pub fn run() {
     );
 
     let app = gpui_kit::application().with_assets(crate::views::model_logo::AppAssets);
+    #[cfg(target_os = "macos")]
+    let app = desktop::starts_without_dock_icon(
+        app,
+        prefs::load::<prefs::Preferences>(&app_paths.prefs_file())
+            .desktop
+            .close_to_menu_bar,
+    );
     // `conduit://` links and "Open with" files, cold launch included: they
     // can come before the app state exists, so they wait in a channel.
     let (urls_tx, urls_rx) = desktop::url_channel();
@@ -809,6 +816,7 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         let services = shell::services::install();
         gpui_kit::init(cx);
+        hold::install(cx);
         menus::KitBindings::capture(cx);
         #[cfg(target_os = "linux")]
         cx.set_global(conduit_components::window::WindowAppId(
@@ -911,6 +919,7 @@ pub fn run() {
         views::release_notes::install(&stores, cx);
         views::notes::refused_delete::install(&stores, cx);
         views::refused_chats::install(&stores, cx);
+        views::folder_settings::refused::install(&stores, cx);
         stores.toast_account_notices(
             |notice, cx| {
                 views::words::account_notice(&views::privacy::notice(notice, cx), cx.l10n())
@@ -1208,7 +1217,7 @@ pub(crate) fn close_window(w: AnyWindowHandle, cx: &mut App) {
         .and_then(|s| s.admin_window.as_ref())
         .is_some_and(|(h, _)| *h == w)
     {
-        close_admin(|_| {}, cx);
+        close_admin(false, |_| {}, cx);
         return;
     }
     // These run their should-close cleanup too (remove_window runs none).
@@ -1231,26 +1240,6 @@ fn stop_on_quit(cx: &mut App) -> Option<Option<conduit_daemon::supervisor::StopO
     Some(connection.update(cx, |c, _| c.shutdown()))
 }
 
-/// Quit: Settings' sheets and the pre-quit saves first, then the Admin
-/// Panel by its rule. Once the panel has closed, Quit starts over, so what
-/// changed while its question waited (a sheet opened, a note typed) is
-/// asked about and saved too; it can't come back to the panel, which is
-/// gone. A No to any later question keeps the app, without the panel.
-pub(crate) fn quit_app(cx: &mut App) {
-    if admin_asking(cx) {
-        crate::shell::sheet::beep(cx);
-        return;
-    }
-    crate::views::sheet::quit_with(
-        cx,
-        std::rc::Rc::new(|cx: &mut App| {
-            if !close_admin(|cx| cx.defer(quit_app), cx) {
-                cx.quit();
-            }
-        }),
-    );
-}
-
 /// The Admin Panel has a question up: Quit and Close Window ask nothing
 /// more and close nothing meanwhile.
 fn admin_asking(cx: &mut App) -> bool {
@@ -1261,13 +1250,14 @@ fn admin_asking(cx: &mut App) -> bool {
 
 /// Closes the Admin Panel, however asked, by its rule
 /// ([`views::admin::AdminWindow::close`]): its rows and details go with it,
-/// and `then` runs once it has gone. False with no Admin Panel open.
+/// and `then` runs once it has gone. `told` to discard what isn't saved, it asks
+/// nothing about that. False with no Admin Panel open.
 ///
 /// The attempt waits for the update under way to finish: a key (⌘Q in the
 /// panel) runs inside the panel's own update, where it can't be updated
 /// again. Once that has finished, a window that can't be updated is gone:
 /// it is forgotten and `then` runs. While the panel asks, nothing closes.
-fn close_admin(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> bool {
+fn close_admin(told: bool, then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> bool {
     let Some((handle, view)) = cx
         .try_global::<AppState>()
         .and_then(|s| s.admin_window.clone())
@@ -1285,7 +1275,7 @@ fn close_admin(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> bool {
         }) as Box<dyn FnOnce(&mut App)>);
         let _ = handle.update(cx, |_, window, cx| {
             if let Some(closed) = closed.take() {
-                view.update(cx, |v, cx| v.close(closed, window, cx));
+                view.update(cx, |v, cx| v.close(told, closed, window, cx));
             }
         });
         if let Some(closed) = closed {
@@ -1311,7 +1301,7 @@ fn register_actions(cx: &mut App) {
     views::chat::remote_image::register(cx);
     views::panes::workspace::register(cx);
     // Once the key's own update has finished (see `close_admin`).
-    cx.on_action(|_: &Quit, cx| cx.defer(quit_app));
+    cx.on_action(|_: &Quit, cx| cx.defer(views::quitting::quit));
     cx.on_action(|_: &About, cx| open_settings(Some(Tab::About), cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -1393,6 +1383,8 @@ fn register_actions(cx: &mut App) {
         };
         // Only where the account has notes.
         if stores.session.read(cx).capabilities().notes {
+            // It opens there: from another window, the main one comes forward.
+            open_main_window(cx);
             views::notes::new_note(&stores, cx);
         }
     });
@@ -1429,14 +1421,6 @@ fn register_actions(cx: &mut App) {
             })
         });
     });
-    cx.on_action(|_: &ToggleSidebar, cx| {
-        if let Some(layout) = cx.try_global::<AppState>().map(|s| s.layout.clone()) {
-            layout.update(cx, |l, cx| l.toggle_sidebar(cx));
-        }
-    });
-    // View › Show or Hide Side Pane (⌥⌘0), and the chat toolbar's button.
-    #[cfg(target_os = "macos")]
-    cx.on_action(|_: &ToggleSidePane, cx| menus::toggle_side_pane(cx));
     // ⌥⌘↩ / ⌥⌘⌫ when the main window does not have focus (Settings, the
     // SSO window): the main window's card answers.
     cx.on_action(|_: &AllowRequest, cx| {
@@ -1709,7 +1693,7 @@ pub fn open_admin(cx: &mut App) {
                 // it itself when it may.
                 window.on_window_should_close(cx, |_, cx| {
                     cx.defer(|cx| {
-                        close_admin(|_| {}, cx);
+                        close_admin(false, |_| {}, cx);
                     });
                     false
                 });

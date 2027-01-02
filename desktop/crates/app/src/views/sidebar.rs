@@ -98,8 +98,9 @@ use super::sidebar_model::{
     AreaHint, AreaLists, AreaRow, ChatParts, ChatsShown, DateBucket, HermesGroup, Hint, History,
     ListGroup, Section, SidebarItem, TerminalRow, TopRow, area_rows, beside_new_folder,
     build_sidebar, collapse, compose, flatten, folder_path_to, folder_rows, hermes_dated,
-    histories, history_areas, list_areas, list_now, model_rows, parse_snippet, section_of,
-    shown_history, terminal_row, top_rows, unread_label, with_new_folder, workspace_target,
+    histories, history_areas, is_being_made, list_areas, list_now, model_rows, parse_snippet,
+    section_of, shown_history, terminal_row, top_rows, unread_label, with_new_folder,
+    workspace_target,
 };
 use crate::actions::{DeleteChat, FocusComposer, NewChat};
 
@@ -111,6 +112,8 @@ pub enum HermesFilter {
     /// Scheduled agents' runs among the conversations (the app's setting,
     /// as Settings › Hermes Agent and the phone have it).
     ScheduledRuns,
+    /// The conversations by project, not by date (the app's setting too).
+    Projects,
 }
 
 /// A choice of the Chats heading's menu: which chats the account's Chats section shows.
@@ -172,9 +175,11 @@ use crate::shell::sheet::{SheetSpec, present_sheet};
 use crate::stores::Stores;
 use crate::stores::areas::{visible_areas, workspace_sections};
 use crate::stores::chat_list::{ChatAction, ChatListEvent, ChatListStore, SideSearch};
+use crate::stores::hermes_admin::follow::tell;
 use crate::stores::hermes_rooms::HermesRoomsStore;
 use crate::stores::navigation::{Area, AreaItem, NavigationEvent, Selection, WorkspaceSection};
 use crate::stores::session;
+use crate::stores::toasts::Whose;
 use crate::views::accounts::account_row;
 use crate::views::forms::host_of;
 use crate::views::privacy;
@@ -189,7 +194,10 @@ mod empty_list;
 mod folder_empty;
 mod folder_menu;
 mod hermes_commands;
+mod hermes_filters;
 mod hermes_footer;
+mod hermes_projects;
+mod name_refused;
 mod schedules;
 use area_hint::{area_hint_button, area_hint_text};
 pub use hermes_footer::hermes_caption;
@@ -687,6 +695,12 @@ pub fn badge_for(setup: crate::views::account_menu::MenuSetup, account: &Account
     }
 }
 
+/// The account the account button stands for while a switch opens it.
+fn opening_account(stores: &Stores, cx: &App) -> Option<Account> {
+    let id = stores.accounts.read(cx).opening()?;
+    (crate::views::accounts::device_accounts(stores, cx).into_iter()).find(|a| a.id.as_ref() == id)
+}
+
 /// The account the sidebar's account button stands for.
 pub fn footer_account(stores: &Stores, cx: &App) -> Account {
     let l10n = cx.l10n().clone();
@@ -719,7 +733,7 @@ pub fn footer_account(stores: &Stores, cx: &App) -> Account {
         // Hermes alone: the row is the connection switcher, named for the
         // connection in use (before the saved connections are read, as
         // before: Hermes Agent over the host).
-        Some(session::Backend::Hermes) => match stores.hermes_admin.read(cx).active() {
+        Some(session::Backend::Hermes) => match stores.hermes_admin.read(cx).marked() {
             Some(active) => (
                 active.name.clone(),
                 Backend::Hermes,
@@ -797,6 +811,8 @@ pub struct SidebarView {
     /// It is a Hermes session opened before the list held it: its section
     /// opens once, when it arrives.
     pending_reveal_section: bool,
+    /// The open Hermes session and the project (`None`: No Project) opened for it.
+    hermes_opened_for: Option<(String, Option<String>)>,
     /// A note opened before the notes were listed (a link), and the account
     /// it was opened in: revealed once the list says it is pinned.
     pending_note_reveal: Option<PendingNote>,
@@ -882,7 +898,14 @@ impl SidebarView {
         let placeholder = cx.l10n().desktop_search();
         // Esc is handled here (`escape_search`): it clears the field, then
         // leaves it, as NSSearchField's.
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        // A search outlives its window, and the sign-in page over it: the field that says
+        // so comes back with its words.
+        let query = stores.chat_list.read(cx).query().to_string();
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .default_value(query)
+        });
         let list_focus = cx.focus_handle().tab_stop(true);
         let searched_list = stores.chat_list.read(cx).account();
         let subscriptions = vec![
@@ -907,6 +930,7 @@ impl SidebarView {
             cx.observe(&stores.areas, |this, _, cx| {
                 this.resume_note_reveal(cx);
                 this.follow_hermes_reads(cx);
+                this.follow_hermes_place(cx);
                 cx.notify()
             }),
             cx.observe(&stores.hermes_rooms, |_, _, cx| cx.notify()),
@@ -915,6 +939,7 @@ impl SidebarView {
             cx.observe(&stores.hermes_admin, |this, _, cx| {
                 this.ask_hermes_status(cx);
                 this.follow_hermes_reads(cx);
+                this.follow_hermes_place(cx);
                 cx.notify()
             }),
             cx.observe(&stores.sections, |_, _, cx| cx.notify()),
@@ -1066,6 +1091,7 @@ impl SidebarView {
             areas_shown: false,
             pending_reveal_item: None,
             pending_reveal_section: false,
+            hermes_opened_for: None,
             pending_note_reveal: None,
             renaming: None,
             selecting: None,
@@ -1123,6 +1149,10 @@ impl SidebarView {
         &self.scroll
     }
 
+    pub(crate) fn in_demo(&self, cx: &App) -> bool {
+        self.stores.session.read(cx).backend(cx) == Some(session::Backend::Demo)
+    }
+
     fn bulk_supported(&self, cx: &App) -> bool {
         self.stores.session.read(cx).capabilities().bulk_selection
     }
@@ -1149,6 +1179,12 @@ impl SidebarView {
                 error,
                 ..
             } => words::failed_or_not_reached(error, l.desktop_share_failed(), &l),
+            // The field that is back says it (`name_refused`).
+            ChatListEvent::Failed {
+                action: ChatAction::NewFolder | ChatAction::RenameFolder,
+                error,
+                ..
+            } if name_refused::taken(error) => return,
             // A fixed sentence; the reason goes to the log.
             ChatListEvent::Failed { action, error, .. } => {
                 log::warn!("chat change {action:?} failed: {error}");
@@ -1169,7 +1205,7 @@ impl SidebarView {
     /// allow, once the main frame is up.
     pub fn areas(&self, cx: &App) -> Vec<Area> {
         let session = self.stores.session.read(cx);
-        if session.route(cx) != session::Route::Main {
+        if session.shown_route(cx) != session::Route::Main {
             return vec![Area::Chats];
         }
         visible_areas(&session.capabilities())
@@ -1513,12 +1549,13 @@ impl SidebarView {
             failed.retain(|&area| area != Area::Hermes || !lists.hermes_asked());
             let hermes_rooms = self.stores.hermes_rooms.read(cx);
             let admin = self.stores.hermes_admin.read(cx);
-            let connection = admin.active().map(|c| c.name.clone());
+            let connection = admin.marked().map(|c| c.name.clone());
             let connections = admin
                 .connections
                 .as_ref()
                 .map(|l| l.connections.len())
                 .unwrap_or(0);
+            let connection_id = self.hermes_connection_id(cx);
             let area_lists = AreaLists {
                 notes: lists.notes.as_deref(),
                 channels: lists.channels.as_deref(),
@@ -1534,6 +1571,9 @@ impl SidebarView {
                 rooms_failed: hermes_rooms.rooms_missing(),
                 collapsed: sections.collapsed_keys(),
                 hermes_archived: self.hermes_archived(cx),
+                closed_projects: connection_id
+                    .as_deref()
+                    .and_then(|id| sections.closed_projects(id)),
                 hermes_links: self.areas(cx).contains(&Area::Chats),
             };
             let parts = ChatParts {
@@ -2310,6 +2350,11 @@ impl SidebarView {
                     )
                     .into_any_element()
             }
+            SidebarItem::HermesProject(p) => self.hermes_project(p, t, window, cx),
+            SidebarItem::AreaHint {
+                hint: AreaHint::ProjectsTooOld,
+                ..
+            } => hermes_projects::too_old_row(&l, t),
             SidebarItem::AreaHint { area, hint } => {
                 let text = area_hint_text(*area, *hint, &l);
                 let retry = !matches!(hint, AreaHint::Loading | AreaHint::Empty);
@@ -2893,27 +2938,9 @@ impl SidebarView {
         let item = AreaItem::HermesSession(session.id.clone());
         let id = area_item_id(&item);
         let title = hermes_title(session, &l);
-        let (time, spoken) = session
-            .updated_at_ms
-            .map(|ms| dates::stamp(ms, now, &l))
-            .unwrap_or_default();
         let key = KeyRow::Item(item.clone());
-        let row = ChatRow {
-            id: id.clone().into(),
-            title: title.clone().into(),
-            time: time.into(),
-            time_spoken: spoken.into(),
-            pinned: session.pinned,
-            streaming: session.running,
-            working: session.running,
-            reduce_motion: cx.reduce_motion(),
-            status: Some(l.desktop_chat_running().into()),
-            unread: self.hermes_shows_unread(session, cx),
-            unread_spoken: Some(l.desktop_unread().into()),
-            pinned_spoken: Some(l.pinned().into()),
-            ..Default::default()
-        };
-        let hovered = self.hovered.as_deref() == Some(id.as_str());
+        let (row, state) = self.hermes_row_model(session, now, cx);
+        let hovered = state.hovered;
         let field = self.name_field_for(&NameTarget::HermesSession(session.id.clone()), t, cx);
         let actions = if hovered && field.is_none() {
             let quoted = format!("\u{201c}{title}\u{201d}");
@@ -2939,13 +2966,6 @@ impl SidebarView {
         } else {
             vec![]
         };
-        let state = RowState {
-            selected: self.is_selection(&key),
-            hovered,
-            context: self.context_target.as_deref() == Some(id.as_str()),
-            keyboard: self.list_focused,
-            ..Default::default()
-        };
         let menu_id = session.id.clone();
         chat_row(&row, state, None, actions, field, t)
             .when(self.is_cursor(&key), |d| d.aria_active_descendant())
@@ -2962,6 +2982,45 @@ impl SidebarView {
                 }),
             )
             .into_any_element()
+    }
+
+    /// A Hermes session as its row shows it, and how the row stands.
+    fn hermes_row_model(
+        &self,
+        session: &HermesSessionDto,
+        now: &DateTime<Local>,
+        cx: &App,
+    ) -> (ChatRow, RowState) {
+        let l = cx.l10n();
+        let item = AreaItem::HermesSession(session.id.clone());
+        let id = area_item_id(&item);
+        let (time, spoken) = (session.updated_at_ms)
+            .map(|ms| dates::stamp(ms, now, l))
+            .unwrap_or_default();
+        let row = ChatRow {
+            id: id.clone().into(),
+            title: hermes_title(session, l).into(),
+            time: time.into(),
+            time_spoken: spoken.into(),
+            pinned: session.pinned,
+            streaming: session.running,
+            working: session.running,
+            reduce_motion: cx.reduce_motion(),
+            status: Some(l.desktop_chat_running().into()),
+            unread: self.hermes_shows_unread(session, cx),
+            unread_selected: true,
+            unread_spoken: Some(l.desktop_unread().into()),
+            pinned_spoken: Some(l.pinned().into()),
+            ..Default::default()
+        };
+        let state = RowState {
+            selected: self.is_selection(&KeyRow::Item(item)),
+            hovered: self.hovered.as_deref() == Some(id.as_str()),
+            context: self.context_target.as_deref() == Some(id.as_str()),
+            keyboard: self.list_focused,
+            ..Default::default()
+        };
+        (row, state)
     }
 
     /// Opens a Hermes session's item; one marked unread here shows as read
@@ -3369,7 +3428,7 @@ impl SidebarView {
         for c in &list.connections {
             menu = menu.menu_with_check(
                 c.name.clone(),
-                c.active,
+                admin.is_marked(&c.id),
                 Box::new(crate::actions::HermesSwitchConnection {
                     connection_id: c.id.clone(),
                 }),
@@ -3451,42 +3510,6 @@ impl SidebarView {
             .is_some_and(|id| self.stores.sections.read(cx).shows_hermes_archived(&id))
     }
 
-    /// What Hermes's filter menu offers and ticks, in its order. Show
-    /// Archived is kept per connection: offered once the one in use is
-    /// known.
-    pub fn hermes_filters(&self, cx: &App) -> Vec<(HermesFilter, bool)> {
-        let archived = self
-            .hermes_connection_id(cx)
-            .is_some()
-            .then(|| (HermesFilter::Archived, self.hermes_archived(cx)));
-        let runs = (
-            HermesFilter::ScheduledRuns,
-            self.stores
-                .app_settings
-                .read(cx)
-                .settings()
-                .hermes_show_scheduled_sessions,
-        );
-        archived.into_iter().chain([runs]).collect()
-    }
-
-    /// A filter menu item: Show Archived for this connection's list; Show
-    /// Scheduled Runs as Settings › Hermes Agent sets it.
-    pub fn set_hermes_filter(&mut self, filter: HermesFilter, on: bool, cx: &mut Context<Self>) {
-        match filter {
-            HermesFilter::Archived => {
-                if let Some(id) = self.hermes_connection_id(cx) {
-                    self.stores
-                        .sections
-                        .update(cx, |s, cx| s.set_hermes_archived(&id, on, cx));
-                }
-            }
-            HermesFilter::ScheduledRuns => {
-                crate::views::settings::hermes::set_show_scheduled_runs(&self.stores, on, cx)
-            }
-        }
-    }
-
     /// Hermes's filter menu, under its button.
     /// The menu of Hermes's Conversations heading: its filters, then Mark
     /// All as Read where the Hermes server keeps read state.
@@ -3515,6 +3538,7 @@ impl SidebarView {
                     let label = match filter {
                         HermesFilter::Archived => l.desktop_hermes_show_archived(),
                         HermesFilter::ScheduledRuns => l.hermes_show_scheduled_runs(),
+                        HermesFilter::Projects => l.hermes_group_by_project(),
                     };
                     menu.menu_with_check(label, on, Box::new(HermesListFilter { filter, on: !on }))
                 }
@@ -3576,7 +3600,8 @@ impl SidebarView {
         };
         let rooms = self.stores.hermes_rooms.clone();
         let hold = rooms.update(cx, |r, cx| r.hold_read(cx));
-        let toasts = self.stores.toasts.clone();
+        let stores = self.stores.clone();
+        let opened = stores.hermes_admin.read(cx).opened();
         cx.spawn(async move |_, cx| {
             let result = task.await;
             cx.update(|cx| {
@@ -3589,14 +3614,14 @@ impl SidebarView {
                     Ok(_) => return,
                     Err(e) => words::failed_or_not_reached(&e, l.desktop_chat_change_failed(), &l),
                 };
-                toasts.update(cx, |t, cx| t.show(NoticeLevel::Error, text, cx));
+                tell(&stores, &opened, NoticeLevel::Error, text, cx);
             });
         })
         .detach();
     }
 
     /// Opens what holds Hermes session `session`'s row: Pinned, or its
-    /// date under Conversations; Archived, ticked, for an archived one.
+    /// date or project under Conversations; Archived, ticked, for an archived one.
     /// `false` when it cannot yet: Show Archived is kept per connection,
     /// so an archived session waits for the connection in use to be known.
     fn open_hermes_section_of(
@@ -3612,6 +3637,8 @@ impl SidebarView {
             vec![HermesGroup::Archived.key().into()]
         } else if session.pinned {
             vec![Section::HermesPinned.key()]
+        } else if self.open_hermes_project_of(&session.id, cx) {
+            vec![HermesGroup::Conversations.key().into()]
         } else {
             let now = list_now();
             let date = self.stores.areas.read(cx).hermes.as_ref().and_then(|h| {
@@ -3782,6 +3809,21 @@ impl SidebarView {
         t: &ConduitTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if is_being_made(folder) {
+            let line = FolderLine {
+                id: folder.id.clone().into(),
+                name: folder.name.clone().into(),
+                count: None,
+                count_label: SharedString::default(),
+                expanded: false,
+                badge: None,
+                emoji: None,
+            };
+            return folder_row(&line, place, RowState::default(), None, t)
+                .aria_level(depth + 1)
+                .cursor_default()
+                .into_any_element();
+        }
         let l = cx.l10n().clone();
         let id = folder.id.clone();
         let row = KeyRow::Folder(folder.id.clone());
@@ -3989,6 +4031,7 @@ impl SidebarView {
             // nothing else (the server refuses every change to it).
             note: chat.read_only.then(|| l.read_only().into()),
             unread: self.shows_unread(chat, cx),
+            unread_selected: false,
             unread_spoken: Some(l.desktop_unread().into()),
             waiting: self.chat_waits(chat, cx),
             waiting_spoken: Some(l.hermes_room_needs_you().into()),
@@ -4040,7 +4083,8 @@ impl SidebarView {
         // Hovering shows "…" alone, in place of the date: the commands are
         // in its menu (the row's context menu), as Mail's and Notes' rows
         // keep them, so the title keeps its room.
-        let actions = if hovered && field.is_none() && !read_only {
+        let commands = hovered && !self.menu_items(chat, cx).is_empty();
+        let actions = if commands && field.is_none() && !read_only {
             let quoted = format!("\u{201c}{title}\u{201d}");
             let this = cx.entity().downgrade();
             let menu_id = id.clone();
@@ -4387,7 +4431,7 @@ impl SidebarView {
         if still && !self.stores.chat_list.read(cx).is_expanded(id) {
             self.stores
                 .chat_list
-                .update(cx, |c, cx| c.toggle_folder(id, cx));
+                .update(cx, |c, cx| c.reveal_folders(&[id.to_string()], cx));
         }
     }
 
@@ -4409,6 +4453,11 @@ impl SidebarView {
         self.list_focus.focus(window, cx);
         self.ensure_cursor(cx);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn searched_words(&self, cx: &App) -> String {
+        self.search.read(cx).value().to_string()
     }
 
     /// Whether the search field shows: opened (the search button, Edit ›
@@ -4595,6 +4644,7 @@ impl SidebarView {
             ListMove::ToggleArea(area) => self.toggle_area(area, cx),
             ListMove::ToggleGroup(group) => self.toggle_group(group, cx),
             ListMove::ToggleHermesGroup(group) => self.toggle_hermes_group(group, cx),
+            ListMove::ToggleHermesProject(id) => self.toggle_hermes_project(id.as_deref(), cx),
             ListMove::ToggleSection(section) => {
                 let key = section.key();
                 self.stores
@@ -4665,6 +4715,7 @@ impl SidebarView {
             Some(KeyRow::Area(area)) => self.toggle_area(area, cx),
             Some(KeyRow::Group(group)) => self.toggle_group(group, cx),
             Some(KeyRow::HermesGroup(group)) => self.toggle_hermes_group(group, cx),
+            Some(KeyRow::HermesProject(id)) => self.toggle_hermes_project(id.as_deref(), cx),
             Some(KeyRow::Section(section)) => {
                 let key = section.key();
                 self.stores
@@ -4973,8 +5024,9 @@ impl SidebarView {
             .map(|kind| (kind.label(l), ChatCommand::Export(kind)))
             .collect();
         // Another user's chat is only read: pin, rename, move, archive and
-        // delete all fail on it, and the core's rule still offers Export.
-        if chat.read_only {
+        // delete all fail on it, and the core's rule still offers Export. So they
+        // do in the demo, whose chats nothing stores.
+        if chat.read_only || self.in_demo(cx) {
             return export;
         }
         let mut items = vec![
@@ -5484,66 +5536,43 @@ impl SidebarView {
             }
             NameTarget::Folder(id) => {
                 let parent = list.read(cx).folder(&id).and_then(|f| f.parent_id.clone());
-                if self.folder_name_taken(&name, parent.as_deref(), Some(&id), cx) {
+                if list
+                    .read(cx)
+                    .folder_name_taken(&name, parent.as_deref(), Some(&id))
+                {
                     self.name_taken(NameTarget::Folder(id), name, window, cx);
                     return;
                 }
-                list.update(cx, |c, cx| c.rename_folder(&id, &name, cx))
-                    .detach();
+                let task = list.update(cx, |c, cx| c.rename_folder(&id, &name, cx));
+                let field = (NameTarget::Folder(id), name);
+                self.field_again_if_taken(task, field, |_, _, _| {}, window, cx);
             }
             NameTarget::NewFolder { parent } => {
-                if self.folder_name_taken(&name, parent.as_deref(), None, cx) {
+                if list
+                    .read(cx)
+                    .folder_name_taken(&name, parent.as_deref(), None)
+                {
                     self.name_taken(NameTarget::NewFolder { parent }, name, window, cx);
                     return;
                 }
                 let task = list.update(cx, |c, cx| c.create_folder(&name, parent.as_deref(), cx));
-                cx.spawn(async move |this: WeakEntity<Self>, cx| {
-                    let Ok(folder) = task.await else {
-                        return;
-                    };
-                    // The new folder is selected, as Finder selects it.
-                    this.update(cx, |s, cx| {
-                        s.cursor = Some(KeyRow::Folder(folder.id.clone()));
-                        // Scrolled to now if the rows already hold it, else
-                        // once they do.
-                        let id = folder.id;
-                        match s.rows.iter().position(
-                            |r| matches!(r, SidebarItem::Folder { folder, .. } if folder.id == id),
-                        ) {
-                            Some(ix) => s.scroll.scroll_to_item(ix, ScrollStrategy::Nearest),
-                            None => s.pending_reveal_folder = Some(id),
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-                })
-                .detach();
+                // The new folder is selected, as Finder selects it.
+                let select = |s: &mut Self, folder: FolderSummary, _: &mut Context<Self>| {
+                    s.cursor = Some(KeyRow::Folder(folder.id.clone()));
+                    // Scrolled to now if the rows already hold it, else
+                    // once they do.
+                    let id = folder.id;
+                    match s.rows.iter().position(
+                        |r| matches!(r, SidebarItem::Folder { folder, .. } if folder.id == id),
+                    ) {
+                        Some(ix) => s.scroll.scroll_to_item(ix, ScrollStrategy::Nearest),
+                        None => s.pending_reveal_folder = Some(id),
+                    }
+                };
+                let field = (NameTarget::NewFolder { parent }, name);
+                self.field_again_if_taken(task, field, select, window, cx);
             }
         }
-    }
-
-    /// Whether a folder of the account beside `parent` is already called
-    /// `name` (in any case, as Open WebUI compares), other than `except`.
-    fn folder_name_taken(
-        &self,
-        name: &str,
-        parent: Option<&str>,
-        except: Option<&str>,
-        cx: &App,
-    ) -> bool {
-        let lower = name.to_lowercase();
-        self.stores
-            .chat_list
-            .read(cx)
-            .list
-            .iter()
-            .flat_map(|l| l.folders.iter())
-            .any(|f| {
-                Some(f.id.as_str()) != except
-                    && !f.shared
-                    && f.parent_id.as_deref() == parent
-                    && f.name.to_lowercase() == lower
-            })
     }
 
     /// Finder's answer to a taken name: an alert, then the field again with
@@ -5557,18 +5586,21 @@ impl SidebarView {
     ) {
         let l = cx.l10n().clone();
         let spec = SheetSpec::notice(
-            l.desktop_folder_name_taken(&name),
+            l.folder_name_taken(&name),
             l.desktop_folder_name_taken_message(),
             l.ok(),
         );
+        let began = crate::stores::accounts::InSession::now(&self.stores.accounts, cx);
         let ask = present_sheet(window, spec, cx);
         let window_handle = window.window_handle();
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             ask.await;
             window_handle
                 .update(cx, |_, window, cx| {
-                    this.update(cx, |s, cx| s.edit_name(target, name, window, cx))
-                        .ok();
+                    if began.lasts(cx) {
+                        this.update(cx, |s, cx| s.edit_name(target, name, window, cx))
+                            .ok();
+                    }
                 })
                 .ok();
         })
@@ -5654,7 +5686,7 @@ impl SidebarView {
             l.cancel(),
         )
         .destructive();
-        let ask = present_sheet(window, spec, cx);
+        let ask = crate::views::sheet::ask_for_account(&self.stores, window, spec, cx);
         let id = folder.id;
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             if !ask.await {
@@ -5693,7 +5725,7 @@ impl SidebarView {
             )
         }
         .destructive();
-        let ask = present_sheet(window, spec, cx);
+        let ask = crate::views::sheet::ask_for_account(&self.stores, window, spec, cx);
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             if !ask.await {
                 return;
@@ -5733,15 +5765,28 @@ impl SidebarView {
     /// Generate Title: the server's model titles the chat; says so when it
     /// wrote none, or could not.
     fn generate_title(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        let toasts = self.stores.toasts.clone();
+        let (about, text) = (
+            format!("title:{chat_id}"),
+            cx.l10n().desktop_note_generating_title(),
+        );
+        let writing = toasts.update(cx, |t, cx| t.start(&about, Whose::Account, text, cx));
+        let Some(writing) = writing else {
+            return;
+        };
+        let accounts = self.stores.accounts.clone();
+        let scope = accounts.read(cx).scope_key();
         let task = self
             .stores
             .chat_list
             .update(cx, |c, cx| c.generate_title(chat_id, cx));
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             let result = task.await;
+            toasts.update(cx, |t, cx| t.done(writing, cx));
             this.update(cx, |s, cx| {
                 let l = cx.l10n().clone();
                 match result {
+                    _ if accounts.read(cx).is_another(&scope) => {}
                     Ok(t) if t.outcome == conduit_protocol::GenerateTitleOutcome::None => {
                         s.toast(NoticeLevel::Info, l.generate_title_none(), cx)
                     }
@@ -5758,20 +5803,25 @@ impl SidebarView {
     /// Open WebUI's Clone, LibreChat's duplicate); the copy opens, as on the
     /// phone.
     fn duplicate(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        let toasts = self.stores.toasts.clone();
+        let Some(copying) = toasts.update(cx, |t, cx| t.start_copy(chat_id, cx)) else {
+            return;
+        };
         let rpc = self.stores.connection.read(cx).rpc();
         let call = rpc.call::<conduit_protocol::methods::ChatsClone>(&conduit_protocol::ChatRef {
             id: chat_id.to_string(),
         });
         let navigation = self.stores.navigation.clone();
         let list = self.stores.chat_list.clone();
-        // The copy is the account's the command was given under: once
-        // another one is in charge, it is not opened in its window.
+        // The copy is the account's the command was given under: once another one
+        // is in charge, it is not opened in its window, nor a failure told there.
         let accounts = self.stores.accounts.clone();
         let scope = accounts.read(cx).scope_key();
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             let result = call.await;
+            toasts.update(cx, |t, cx| t.done(copying, cx));
             let _ = this.update(cx, |s, cx| match result {
-                Ok(_) if accounts.read(cx).is_another(&scope) => {}
+                _ if accounts.read(cx).is_another(&scope) => {}
                 Ok(copy) => {
                     list.update(cx, |l, cx| l.refresh(cx));
                     navigation.update(cx, |n, cx| n.open(copy.chat_id, cx));
@@ -5782,8 +5832,10 @@ impl SidebarView {
                     let text = match e.args.get("reason").map(String::as_str) {
                         Some("responseRunning") => l.chat_branch_wait_for_response(),
                         Some("responseWaiting") => l.chat_branch_wait_for_send(),
-                        Some("forkForbidden") => l.chat_fork_forbidden(),
-                        _ => words::failed_or_not_reached(&e, l.libre_chat_copy_failed(), &l),
+                        Some("forkForbidden") => l.chat_duplicate_forbidden(),
+                        _ => {
+                            words::failed_or_not_reached(&e, l.hermes_continue_in_copy_failed(), &l)
+                        }
                     };
                     s.toast(NoticeLevel::Error, text, cx);
                 }
@@ -6306,6 +6358,7 @@ fn header_gap(item: &SidebarItem, previous: Option<&SidebarItem>) -> f32 {
         item,
         SidebarItem::Header(..)
             | SidebarItem::HermesGroup { .. }
+            | SidebarItem::HermesProject(_)
             | SidebarItem::AreaHeader { .. }
             | SidebarItem::GroupHeader { .. }
     );
@@ -6366,7 +6419,8 @@ fn row_height(item: &SidebarItem, previous: Option<&SidebarItem>, t: &ConduitThe
         SidebarItem::Header(..)
         | SidebarItem::AreaHeader { .. }
         | SidebarItem::GroupHeader { .. }
-        | SidebarItem::HermesGroup { .. } => {
+        | SidebarItem::HermesGroup { .. }
+        | SidebarItem::HermesProject(_) => {
             t.metrics.section_height + 1. + header_gap(item, previous)
         }
         SidebarItem::Folder { .. } | SidebarItem::NewFolder { .. } => {
@@ -6377,7 +6431,7 @@ fn row_height(item: &SidebarItem, previous: Option<&SidebarItem>, t: &ConduitThe
         SidebarItem::Top { row: top, .. } if *top == TopRow::HermesJobs => row + DETAIL_LINE,
         SidebarItem::Hint(_) => 52.,
         SidebarItem::AreaHint {
-            hint: AreaHint::SignedOut,
+            hint: AreaHint::SignedOut | AreaHint::ProjectsTooOld,
             ..
         } => row * 2.,
         _ => row,
@@ -6666,10 +6720,19 @@ impl Render for SidebarView {
         let search_focused =
             gpui_kit::Focusable::focus_handle(self.search.read(cx), cx).is_focused(window);
         let this = cx.entity().downgrade();
-        let frame = SidebarFrame::new(body, sync, account)
+        let opening = opening_account(&self.stores, cx);
+        let badge = match opening {
+            Some(_) => AccountBadge::Working,
+            None => account_badge(&self.stores, cx),
+        };
+        let role = match opening {
+            Some(_) => Some(l.desktop_signing_in()),
+            None => footer_role(&self.stores, cx),
+        };
+        let frame = SidebarFrame::new(body, sync, opening.unwrap_or(account))
             .width(crate::views::main_window::SidebarWidth::of(cx))
-            .account_role(footer_role(&self.stores, cx).map(SharedString::from))
-            .badge(account_badge(&self.stores, cx))
+            .account_role(role.map(SharedString::from))
+            .badge(badge)
             .head_focus(self.head_focus.clone())
             .switcher(switcher)
             .search(search, self.search_shown(cx), search_focused)
@@ -6740,9 +6803,12 @@ impl Render for SidebarView {
 #[cfg(test)]
 mod selection_tests {
     mod chat_marks;
+    mod delete_asked;
     mod delete_kept;
     mod footer_ring;
+    mod generate_title;
     mod hermes_footer;
+    mod hermes_projects;
     mod more_menu_cases;
     mod name_field;
     mod not_reached;
@@ -9830,9 +9896,29 @@ mod selection_tests {
             chat_id: "copy-1".into(),
         });
         let held = daemon.hold::<methods::ChatsClone>();
+        let watched = daemon.clone();
         let (stores, view, vcx) = bench_on(daemon, cx);
-        view.update(vcx, |s, cx| s.duplicate("chat-a", cx));
+        // Said while the server copies, and pressed twice it is asked once.
+        view.update(vcx, |s, cx| {
+            s.duplicate("chat-a", cx);
+            s.duplicate("chat-a", cx);
+        });
         vcx.run_until_parked();
+        let said = |vcx: &mut VisualTestContext| {
+            let copying = crate::l10n::L10n::new("en").chat_copying();
+            let toasts = stores.toasts.read_with(vcx, |t, _| t.toasts.clone());
+            toasts.iter().filter(|t| t.message == copying).count()
+        };
+        let wait = |ms: u64, vcx: &mut VisualTestContext| {
+            vcx.executor()
+                .advance_clock(std::time::Duration::from_millis(ms));
+            vcx.run_until_parked();
+        };
+        wait(200, vcx);
+        assert_eq!(said(vcx), 0, "it can be there any moment");
+        wait(1800, vcx);
+        assert_eq!(said(vcx), 1);
+        assert_eq!(watched.calls::<methods::ChatsClone>().len(), 1);
         stores.accounts.update(vcx, |a, cx| {
             a.adopt(
                 list(vec![
@@ -9843,6 +9929,7 @@ mod selection_tests {
             )
         });
         vcx.run_until_parked();
+        assert_eq!(said(vcx), 0, "said to the next account");
         held.release();
         vcx.run_until_parked();
         stores.navigation.read_with(vcx, |n, _| {
@@ -9852,6 +9939,19 @@ mod selection_tests {
                 "the last account's copy opened in the new account"
             );
         });
+        // Answered, it can be copied again: after 200 ms with nothing said, after 450
+        // ms with the sign for as long as it takes to come and go.
+        for (calls, taken, shows) in [(2, 200, 0), (3, 450, 1)] {
+            let held = watched.hold::<methods::ChatsClone>();
+            view.update(vcx, |s, cx| s.duplicate("chat-a", cx));
+            wait(taken, vcx);
+            held.release();
+            wait(200, vcx);
+            assert_eq!(watched.calls::<methods::ChatsClone>().len(), calls);
+            assert_eq!(said(vcx), shows, "{taken} ms");
+            wait(150, vcx);
+            assert_eq!(said(vcx), 0, "{taken} ms");
+        }
     }
 
     #[gpui_kit::test]
@@ -10198,6 +10298,7 @@ mod selection_tests {
             kind: "system".into(),
             requires_saved_chat,
             device: false,
+            page_only: false,
         };
         let click = |vcx: &mut VisualTestContext| {
             stores.navigation.update(vcx, |n, cx| n.new_chat(false, cx));

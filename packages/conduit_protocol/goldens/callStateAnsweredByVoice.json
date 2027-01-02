@@ -10,8 +10,11 @@
   "answeredByVoice": true,
   "modelMissedWords": false,
   "canStopWork": false,
+  "waitsInChat": false,
   "level": 0.0,
   "muted": false,
+  "holdToTalk": false,
+  "held": false,
   "canPause": true,
   "canResume": false,
   "noticeCount": 0

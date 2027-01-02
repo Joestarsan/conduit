@@ -5,12 +5,133 @@ import 'dart:io';
 import 'package:conduit_core/models/answer_failure.dart';
 import 'package:conduit_core/features/direct_connections/models/direct_completion.dart';
 import 'package:conduit_core/features/direct_connections/models/direct_mcp_server.dart';
+import 'package:conduit_core/features/direct_connections/providers/direct_mcp_providers.dart';
 import 'package:conduit_core/features/direct_connections/services/direct_mcp_client.dart';
 import 'package:conduit_core/features/direct_connections/services/ollama_cloud_tools.dart';
+import 'package:conduit_core/models/tool.dart';
+import 'package:conduit_core/providers/app_providers.dart';
+import 'package:conduit_core/ports/secure_key_value_store.dart';
+import 'package:riverpod/riverpod.dart';
 import 'package:test/test.dart';
 import 'package:mcp_dart/mcp_dart.dart' as mcp;
 
 void main() {
+  test('the + menu lists each server by itself, one that is slow or out of '
+      'reach too', () async {
+    final fixture = await _McpFixture.start();
+    addTearDown(fixture.close);
+    var away = true;
+    final asked = <String>[];
+    Completer<void>? answers;
+    final container = ProviderContainer(
+      retry: (_, _) => null,
+      overrides: [
+        secureStorageProvider.overrideWithValue(InMemorySecureKeyValueStore()),
+        directMcpSessionBuilderProvider.overrideWithValue((servers) async {
+          for (final server in servers) {
+            asked.add(server.id);
+            if (server.id == 'slow') await Completer<void>().future;
+            if (server.id == 'gone') await answers?.future;
+            if (server.id == 'gone' && away) throw const SocketException('gone');
+          }
+          return DirectMcpToolSession.open([
+            for (final server in servers)
+              server.copyWith(endpoint: '${fixture.endpoint}'),
+          ]);
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    for (final id in ['here', 'gone', 'slow']) {
+      await container
+          .read(directMcpServersProvider.notifier)
+          .upsert(
+            DirectMcpServer(
+              id: id,
+              name: 'The $id one',
+              endpoint: 'https://$id.example/mcp',
+            ),
+          );
+    }
+
+    // No Direct chat has asked for the list yet.
+    askDirectMcpServersAgain(container);
+    await pumpEventQueue();
+    expect(asked, isEmpty);
+
+    Future<List<Tool>> listed(bool Function(Map<String, Tool> tools) test) {
+      final found = Completer<List<Tool>>();
+      container.listen(directMcpToolsProvider, (_, next) {
+        final tools = next.value;
+        if (tools == null || found.isCompleted) return;
+        if (test({for (final tool in tools) tool.id: tool})) found.complete(tools);
+      }, fireImmediately: true);
+      return found.future;
+    }
+
+    final tools = await listed(
+      (tools) =>
+          tools['local_mcp:here']!.specs.isNotEmpty &&
+          directMcpToolIsAway(tools['local_mcp:gone']!),
+    );
+    expect(
+      [for (final tool in tools) (tool.name, directMcpToolIsAway(tool))],
+      [('The here one', false), ('The gone one', true), ('The slow one', false)],
+    );
+
+    away = false;
+    asked.clear();
+    answers = Completer<void>();
+    askDirectMcpServersAgain(container);
+    await pumpEventQueue();
+    // The menu is opened again before it has answered.
+    askDirectMcpServersAgain(container);
+    await pumpEventQueue();
+    answers.complete();
+    await listed((tools) => tools['local_mcp:gone']!.specs.isNotEmpty);
+    expect(asked, ['gone']);
+  });
+
+  for (final (what, away, answer) in <(String, bool, void Function(HttpRequest)?)>[
+    ('nobody listens', true, null),
+    ('it asks for a sign-in', false, (request) {
+      request.response.statusCode = 401;
+      unawaited(request.response.close());
+    }),
+    ('it has a fault', false, (request) {
+      request.response.statusCode = 500;
+      unawaited(request.response.close());
+    }),
+  ]) {
+    test('a server is called out of reach only where it is: $what', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final endpoint = 'http://127.0.0.1:${server.port}/mcp';
+      answer == null ? await server.close(force: true) : server.listen(answer);
+      final container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [
+          secureStorageProvider.overrideWithValue(InMemorySecureKeyValueStore()),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container
+          .read(directMcpServersProvider.notifier)
+          .upsert(DirectMcpServer(id: 'one', name: 'One', endpoint: endpoint));
+      final told = Completer<Tool>();
+      container.listen(directMcpToolsProvider, (_, next) {
+        final tool = next.value?.firstOrNull;
+        if (tool != null &&
+            !told.isCompleted &&
+            (directMcpToolIsAway(tool) || directMcpToolIsUnlisted(tool))) {
+          told.complete(tool);
+        }
+      }, fireImmediately: true);
+      expect(directMcpToolIsAway(await told.future), away);
+    });
+  }
+
   test('lists tools from a Streamable HTTP server', () async {
     final fixture = await _McpFixture.start();
     addTearDown(fixture.close);

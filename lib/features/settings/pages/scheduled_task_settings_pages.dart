@@ -25,7 +25,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/services/native_sheet_bridge.dart';
 import '../../../core/utils/native_sheet_utils.dart';
 import '../../../shared/services/navigation_service.dart';
-import '../../../shared/utils/ui_utils.dart';
 import '../../automations/scheduled_task_format.dart';
 import '../../navigation/providers/conversation_selection_provider.dart';
 import '../../navigation/providers/sidebar_providers.dart';
@@ -85,7 +84,6 @@ final class ScheduledTasksListState {
     this.awaitingFilter = false,
     this.refreshing = false,
     this.loadingMore = false,
-    this.busy = const {},
     this.notice,
   });
 
@@ -107,9 +105,6 @@ final class ScheduledTasksListState {
   final bool awaitingFilter;
   final bool refreshing;
   final bool loadingMore;
-
-  /// Tasks whose change from a row's menu is on its way.
-  final Set<String> busy;
   final String? notice;
 }
 
@@ -217,7 +212,7 @@ NativeSheetDetailConfig buildScheduledTasksPage(
             ),
           ] else
             for (final task in data.items)
-              _taskRow(l10n, clock, task, busy: state.busy.contains(task.id)),
+              _taskRow(l10n, clock, task),
           if (data != null && data.hasMore && !state.awaitingFilter)
             NativeSheetItemConfig(
               id: scheduledTaskRowId('more', key),
@@ -248,14 +243,12 @@ NativeSheetDetailConfig buildScheduledTasksPage(
 NativeSheetItemConfig _taskRow(
   AppLocalizations l10n,
   TaskClock clock,
-  Automation task, {
-  required bool busy,
-}) {
+  Automation task,
+) {
   final key = scheduledTaskKey(task.id);
   final next = formatServerTime(clock, task.nextRunNs);
   final schedule = AutomationSchedule.parse(task.rrule);
   final lastRunFailed = task.lastRunFailed;
-  final actions = AutomationActions(active: task.isActive, available: !busy);
   return NativeSheetItemConfig(
     id: scheduledTaskPageId(task.id),
     title: task.name,
@@ -280,26 +273,19 @@ NativeSheetItemConfig _taskRow(
         : task.isActive
         ? 'clock'
         : 'pause.circle',
-    pending: busy ? true : null,
     rowActions: [
-      if (actions.canToggle)
-        NativeSheetRowAction(
-          id: scheduledTaskRowId(
-            'active',
-            key,
-            actions.canPause ? 'off' : 'on',
-          ),
-          label: task.isActive ? l10n.hermesJobPause : l10n.hermesJobResume,
-          sfSymbol: task.isActive ? 'pause.circle' : 'play.circle',
-        ),
-      if (!busy)
-        NativeSheetRowAction(
-          id: scheduledTaskRowId('delete', key),
-          label: l10n.scheduledTaskDelete,
-          sfSymbol: 'trash',
-          destructive: true,
-          confirmMessage: l10n.scheduledTaskDeleteConfirm(task.name),
-        ),
+      NativeSheetRowAction(
+        id: scheduledTaskRowId('active', key, task.isActive ? 'off' : 'on'),
+        label: task.isActive ? l10n.hermesJobPause : l10n.hermesJobResume,
+        sfSymbol: task.isActive ? 'pause.circle' : 'play.circle',
+      ),
+      NativeSheetRowAction(
+        id: scheduledTaskRowId('delete', key),
+        label: l10n.scheduledTaskDelete,
+        sfSymbol: 'trash',
+        destructive: true,
+        confirmMessage: l10n.scheduledTaskDeleteConfirm(task.name),
+      ),
     ],
   );
 }
@@ -332,9 +318,9 @@ final class _TaskView {
   bool runsFailed = false;
   bool hasMoreRuns = false;
 
-  /// The state the switch was moved to, until the server answers.
+  /// The state the switch was moved to last, until the server answers.
   bool? pendingActive;
-  bool deleting = false;
+  int presses = 0;
 
   /// Whether the task was deleted from one of the pages: any other says so,
   /// and asks nothing more of the server.
@@ -358,7 +344,6 @@ final class _TaskView {
   AutomationActions get actions => AutomationActions(
     active: task?.isActive ?? false,
     available: owner != null && task != null && loadError == null,
-    deleting: deleting,
     pendingActive: pendingActive,
     phase: runPhase,
   );
@@ -381,7 +366,7 @@ String _runStatus(AppLocalizations l10n, AutomationRun run) => run.succeeded
     : l10n.scheduledTaskRunFailedStatus;
 
 /// One task: its definition as the server holds it, controls that call the
-/// server, and its run history, which Run Now reads until its run shows.
+/// server, and last, as it comes late, the runs Run Now reads until its shows.
 NativeSheetDetailConfig _buildTaskPage(
   AppLocalizations l10n,
   TaskClock clock,
@@ -474,7 +459,6 @@ NativeSheetDetailConfig _buildTaskPage(
     ScheduledTaskRunPhase.timedOut => (l10n.scheduledTaskRunRequested, 'clock'),
   };
   final pending = view.pendingActive;
-  final busy = view.deleting;
   return NativeSheetDetailConfig(
     id: pageId,
     title: task.name,
@@ -528,7 +512,6 @@ NativeSheetDetailConfig _buildTaskPage(
             id: '$scheduledTaskEditorPagePrefix$key',
             title: l10n.edit,
             sfSymbol: 'pencil',
-            disabled: busy,
           ),
         ],
       ),
@@ -582,6 +565,18 @@ NativeSheetDetailConfig _buildTaskPage(
         ],
       ),
       NativeSheetSectionConfig(
+        items: [
+          NativeSheetItemConfig(
+            id: scheduledTaskRowId('delete', key),
+            title: l10n.scheduledTaskDelete,
+            sfSymbol: 'trash',
+            destructive: true,
+            showsDisclosure: false,
+            confirmMessage: l10n.scheduledTaskDeleteConfirm(task.name),
+          ),
+        ],
+      ),
+      NativeSheetSectionConfig(
         title: l10n.scheduledTaskHistoryTitle,
         items: [
           if (view.runs.isEmpty && view.runsLoading)
@@ -608,20 +603,6 @@ NativeSheetDetailConfig _buildTaskPage(
               pending: view.runsLoading ? true : null,
               disabled: view.runsLoading,
             ),
-        ],
-      ),
-      NativeSheetSectionConfig(
-        items: [
-          NativeSheetItemConfig(
-            id: scheduledTaskRowId('delete', key),
-            title: l10n.scheduledTaskDelete,
-            sfSymbol: 'trash',
-            destructive: true,
-            showsDisclosure: false,
-            pending: busy ? true : null,
-            disabled: busy,
-            confirmMessage: l10n.scheduledTaskDeleteConfirm(task.name),
-          ),
         ],
       ),
     ],
@@ -683,7 +664,6 @@ final class _TaskEditor {
 
   /// What the server or the account said, as opposed to a field's own issue.
   String? error;
-  bool shownEdited = false;
 
   /// Whether its Days and Advanced Schedule pages were last drawn closed:
   /// open again, they show the schedule once more.
@@ -1213,7 +1193,6 @@ class ScheduledTaskSettingsPages extends SettingsPageModule {
   int _refreshGeneration = 0;
   bool _refreshing = false;
   bool _loadingMore = false;
-  final Set<String> _listBusy = {};
   String? _listNotice;
 
   /// By [scheduledTaskKey]; two pages of one task may share a view.
@@ -1485,7 +1464,6 @@ class ScheduledTaskSettingsPages extends SettingsPageModule {
               (pendingQuery != null && pendingQuery != data.query)),
       refreshing: _refreshing,
       loadingMore: _loadingMore,
-      busy: Set.of(_listBusy),
       notice: _listNotice,
     );
     await _surface.applyDetail(
@@ -1547,30 +1525,41 @@ class ScheduledTaskSettingsPages extends SettingsPageModule {
   }
 
   /// A change made from a task's row on the list, for the account the list
-  /// was drawn for.
+  /// was drawn for. The list shows it at once.
   Future<void> _listChange(
     AppLocalizations l10n,
     String taskId,
     Future<void> Function(AutomationsOwner owner) change, {
-    required String failure,
+    required String Function(String name) failure,
   }) async {
     final owner = _notifier.captureOwner();
-    if (owner == null || _listBusy.contains(taskId)) return;
-    _listBusy.add(taskId);
+    if (owner == null) return;
+    final tasks = _ref.read(automationsProvider).value?.items ?? const [];
+    final name = tasks.where((task) => task.id == taskId).firstOrNull?.name;
+    final sent = change(owner)..ignore();
     _listNotice = null;
     if (_listShown) await _applyList(l10n);
     try {
-      await change(owner);
+      await sent;
     } catch (error) {
-      // Answered after another account signed in: the list shown now is that
-      // account's, and says nothing of this change.
-      if (_notifier.isCurrentOwner(owner)) {
-        _listNotice = scheduledTaskErrorText(l10n, error, fallback: failure);
-      }
-    } finally {
-      _listBusy.remove(taskId);
+      await _sayRefused(l10n, owner, error, failure(name ?? taskId));
     }
     if (_listShown) await _applyList(l10n);
+  }
+
+  /// On the list, or over what is shown instead. Answered after another
+  /// account signed in, it is not that one's to hear.
+  Future<void> _sayRefused(
+    AppLocalizations l10n,
+    AutomationsOwner owner,
+    Object error,
+    String failure,
+  ) async {
+    if (!_notifier.isCurrentOwner(owner)) return;
+    final text = scheduledTaskErrorText(l10n, error, fallback: failure);
+    if (!_listShown) return _surface.say(l10n, text, isError: true);
+    _listNotice = text;
+    await _applyList(l10n);
   }
 
   // -- A task's page -------------------------------------------------------
@@ -1768,6 +1757,7 @@ class ScheduledTaskSettingsPages extends SettingsPageModule {
     if (owner == null || !(active ? actions.canResume : actions.canPause)) {
       return;
     }
+    final press = ++view.presses;
     view
       ..pendingActive = active
       ..error = null;
@@ -1786,7 +1776,7 @@ class ScheduledTaskSettingsPages extends SettingsPageModule {
         fallback: l10n.scheduledTaskChangeFailed,
       );
     } finally {
-      view.pendingActive = null;
+      if (view.presses == press) view.pendingActive = null;
     }
     await _redrawTask(view);
   }
@@ -1916,33 +1906,34 @@ class ScheduledTaskSettingsPages extends SettingsPageModule {
     _TaskView view,
   ) async {
     final owner = view.owner;
-    if (view.task == null || view.deleting) return;
-    view
-      ..deleting = true
-      ..deletingKey = key
-      ..error = null;
-    await _redrawTask(view);
-    try {
-      if (owner == null) throw AutomationsOwnerChangedException();
-      await _notifier.remove(view.taskId, owner: owner);
-      if (!_current(view)) return;
-      view
-        ..stopPolling()
-        ..deleted = true
-        ..task = null;
-      if (view.deletingKey == key) {
-        await _surface.closeDetail('$scheduledTaskPagePrefix$key');
-      }
-    } catch (error) {
-      if (!_tasks.containsValue(view)) return;
-      view.error = scheduledTaskErrorText(
-        l10n,
-        error,
-        fallback: l10n.errorMessage,
-      );
-    } finally {
-      view.deleting = false;
+    final task = view.task;
+    if (task == null) return;
+    if (owner == null || !_notifier.isCurrentOwner(owner)) {
+      view.error = l10n.scheduledTasksAccountChanged;
+      return _redrawTask(view);
     }
+    final sent = _notifier.remove(view.taskId, owner: owner);
+    view
+      ..stopPolling()
+      ..deletingKey = key
+      ..deleted = true
+      ..task = null
+      ..error = null;
+    unawaited(_closeDeleted(key, view));
+    try {
+      await sent;
+    } catch (error) {
+      view
+        ..deletingKey = null
+        ..deleted = false
+        ..task = task;
+      await _sayRefused(l10n, owner, error, l10n.deleteRefused(task.name));
+      await _redrawTask(view);
+    }
+  }
+
+  Future<void> _closeDeleted(String key, _TaskView view) async {
+    await _surface.closeDetail('$scheduledTaskPagePrefix$key');
     await _redrawTask(view);
   }
 
@@ -2004,14 +1995,13 @@ class ScheduledTaskSettingsPages extends SettingsPageModule {
       case ConversationSelectionDisposition.canceled:
         break;
       case ConversationSelectionDisposition.failed:
-        final context = NavigationService.context;
-        if (context != null && context.mounted) {
-          UiUtils.showMessage(
-            context,
+        unawaited(
+          _surface.say(
+            l10n,
             l10n.scheduledTaskOpenResultFailed,
             isError: true,
-          );
-        }
+          ),
+        );
     }
   }
 
@@ -2131,7 +2121,6 @@ class ScheduledTaskSettingsPages extends SettingsPageModule {
       return;
     }
     _followData();
-    editor.shownEdited = editor.edited;
     final clock = _clock(l10n);
     await _surface.applyDetail(
       _buildEditorPage(l10n, clock, editor, _options(editor)),
@@ -2161,19 +2150,18 @@ class ScheduledTaskSettingsPages extends SettingsPageModule {
   }
 
   /// The editor's draft changed to [next]: the server's last word goes, and
-  /// the pages that show it are drawn again.
+  /// the pages that show it are drawn again. Each time: several changes handed
+  /// over at once wait their turn, and the page drawn for one still says of the
+  /// others what it said before.
   Future<void> _update(
     AppLocalizations l10n,
     _TaskEditor editor,
-    AutomationDraft next, {
-    bool redraw = true,
-  }) async {
+    AutomationDraft next,
+  ) async {
     editor
       ..draft = next
       ..error = null;
-    if (redraw || editor.attempted || editor.edited != editor.shownEdited) {
-      await _applyEditor(l10n, editor, withPages: false);
-    }
+    await _applyEditor(l10n, editor, withPages: false);
   }
 
   void _setSchedule(_TaskEditor editor, AutomationSchedule schedule) {
@@ -2379,25 +2367,31 @@ class ScheduledTaskSettingsPages extends SettingsPageModule {
     // A row of a task's page, or of the list's row for that task.
     switch (field) {
       case 'active' when editor == null && view != null && value is bool:
-        await _setActive(l10n, view, value);
+        // The changes behind it don't wait for the server.
+        unawaited(_setActive(l10n, view, value));
         return true;
       case 'active' when editor == null && extra != null:
-        await _listChange(
-          l10n,
-          taskId,
-          (owner) => _notifier.setActive(taskId, extra == 'on', owner: owner),
-          failure: l10n.scheduledTaskChangeFailed,
+        unawaited(
+          _listChange(
+            l10n,
+            taskId,
+            (owner) => _notifier.setActive(taskId, extra == 'on', owner: owner),
+            failure: (_) => l10n.scheduledTaskChangeFailed,
+          ),
         );
         return true;
       case 'delete' when view != null:
-        await _delete(l10n, key, view);
+        // Not awaited: Settings hands over the next press once this is done.
+        unawaited(_delete(l10n, key, view));
         return true;
       case 'delete':
-        await _listChange(
-          l10n,
-          taskId,
-          (owner) => _notifier.remove(taskId, owner: owner),
-          failure: l10n.errorMessage,
+        unawaited(
+          _listChange(
+            l10n,
+            taskId,
+            (owner) => _notifier.remove(taskId, owner: owner),
+            failure: l10n.deleteRefused,
+          ),
         );
         return true;
       case 'run' when view != null:
@@ -2426,22 +2420,12 @@ class ScheduledTaskSettingsPages extends SettingsPageModule {
     switch (field) {
       case 'name' when value is String:
         if (value == draft.name) return true;
-        await _update(l10n, editor, draft.copyWith(name: value), redraw: false);
+        await _update(l10n, editor, draft.copyWith(name: value));
       case 'prompt' when value is String:
         if (value == draft.prompt) return true;
-        await _update(
-          l10n,
-          editor,
-          draft.copyWith(prompt: value),
-          redraw: false,
-        );
+        await _update(l10n, editor, draft.copyWith(prompt: value));
       case 'active' when value is bool:
-        await _update(
-          l10n,
-          editor,
-          draft.copyWith(isActive: value),
-          redraw: false,
-        );
+        await _update(l10n, editor, draft.copyWith(isActive: value));
       case 'terminal' when value is String:
         if (!await _stillOwned(l10n, editor)) return true;
         final next = value.isEmpty ? null : value;

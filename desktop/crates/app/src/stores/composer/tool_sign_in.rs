@@ -81,6 +81,8 @@ enum Outcome {
     Failed(Option<RpcError>),
     /// No page: a list of saved servers could not be read.
     ServersUnread,
+    /// It led to a page its window does not load, at this host.
+    Blocked(String),
     /// Handed to the server, with no word on whether it counts.
     Unknown(RpcError),
 }
@@ -188,6 +190,7 @@ impl ComposerStore {
                     PageEnd::Closed | PageEnd::Replaced => Outcome::Closed,
                     PageEnd::TimedOut => Outcome::Failed(None),
                     PageEnd::ServersUnread => Outcome::ServersUnread,
+                    PageEnd::Blocked(host) => Outcome::Blocked(host),
                     PageEnd::Failed(why) => {
                         log::warn!("tool sign-in: no window ({why})");
                         Outcome::Failed(None)
@@ -236,6 +239,10 @@ impl ComposerStore {
                 self.tool_ids.remove(tool_id);
                 cx.emit(ComposerEvent::ToolSignInServersUnread);
             }
+            Outcome::Blocked(host) => {
+                self.tool_ids.remove(tool_id);
+                cx.emit(ComposerEvent::ToolSignInBlocked(host));
+            }
             // The tools' next list says whether it is on.
             Outcome::Unknown(error) => {
                 self.refresh_options(cx);
@@ -281,16 +288,19 @@ impl ComposerStore {
         }
     }
 
-    /// The tools that read as on: picked, and not waiting for a sign-in. A
-    /// turn names every tool picked: the server answers without one it can't
-    /// reach, and says so in the answer.
+    /// The tools that read as on: picked, not resting ([`Self::mcp_rest`]), and not waiting
+    /// for a sign-in. A turn names those that wait, too: the server answers without one it
+    /// can't reach, and says so in the answer.
     pub fn tools_on(&self) -> BTreeSet<String> {
         let waits = |id: &String| {
             let tools = &self.options.tools;
             tools.iter().any(|t| t.needs_sign_in && t.id == *id)
         };
         let picked = self.tool_ids.iter();
-        picked.filter(|id| !waits(id)).cloned().collect()
+        picked
+            .filter(|id| !waits(id) && !self.mcp_server_rests(id))
+            .cloned()
+            .collect()
     }
 }
 
@@ -486,6 +496,32 @@ mod tests {
             assert_eq!(*said.borrow(), [None]);
             assert_eq!(cancelled(&daemon), ["attempt-1"]);
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_sign_in_that_led_to_a_blocked_page_names_its_host(cx: &mut TestAppContext) {
+        let (daemon, store) = setup(cx);
+        let told = Rc::new(std::cell::RefCell::new(vec![]));
+        let seen = told.clone();
+        cx.update(|cx| {
+            cx.subscribe(&store, move |_, event, _| {
+                if matches!(event, ComposerEvent::ToolSignInBlocked(_)) {
+                    let l10n = L10n::new("en");
+                    let notice = crate::views::chat::composer::composer_notice(&l10n, event);
+                    seen.borrow_mut().extend(notice);
+                }
+            })
+            .detach()
+        });
+        choose(&store, cx);
+        end_page(
+            crate::shell::sso::NoPage::Blocked("login.example".into()).into(),
+            cx,
+        );
+        assert!(!picked(&store, cx));
+        let said = L10n::new("en").desktop_sign_in_page_blocked("login.example");
+        assert_eq!(*told.borrow(), [said]);
+        assert_eq!(cancelled(&daemon), ["attempt-1"]);
     }
 
     #[gpui_kit::test]

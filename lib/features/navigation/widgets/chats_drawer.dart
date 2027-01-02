@@ -20,7 +20,6 @@ import '../../../shared/utils/platform_scroll_physics.dart';
 import 'package:conduit_core/utils/debug_logger.dart';
 
 import '../../../shared/services/navigation_service.dart';
-import '../../../shared/services/user_friendly_error_handler.dart';
 import '../../../shared/widgets/conduit_components.dart';
 import '../../../shared/widgets/themed_dialogs.dart';
 
@@ -46,6 +45,7 @@ import 'package:conduit_core/features/navigation/providers/drawer_section_notifi
 import 'folder_icon.dart';
 import '../providers/conversation_selection_provider.dart';
 import '../utils/new_chat_folder_actions.dart';
+import '../utils/open_listed_chat.dart';
 import '../providers/sidebar_search_providers.dart';
 import '../providers/sidebar_tab_scroll_registry.dart';
 
@@ -540,13 +540,10 @@ class _ChatsDrawerState extends ConsumerState<ChatsDrawer>
     );
   }
 
+  /// As every row does, the sidebar makes way also for the page there already.
   void _openFolderPage(String folderId) {
-    if (!showSidebarFolderPage(ref, folderId)) return;
-    ConduitHaptics.selectionClick();
-
-    if (mounted) {
-      closeSidebarDrawerIfOverlay(context);
-    }
+    if (showSidebarFolderPage(ref, folderId)) ConduitHaptics.selectionClick();
+    closeSidebarDrawerIfOverlay(context);
   }
 
   String? _normalizeParentId(String? parentId) {
@@ -647,10 +644,7 @@ class _ChatsDrawerState extends ConsumerState<ChatsDrawer>
     final conversations = sidebarFolderRows(
       folderId: folder.id,
       filed: node.chats,
-      answered: folderConversationsAsync?.maybeWhen(
-        data: (loaded) => loaded,
-        orElse: () => null,
-      ),
+      answered: folderConversationsAsync?.value,
       listed: listed,
       folderChatIds: fetchFromServerForFolders
           ? folder.conversationIds
@@ -659,7 +653,8 @@ class _ChatsDrawerState extends ConsumerState<ChatsDrawer>
     );
     final isFolderLoading =
         fetchFromServerForFolders &&
-        (folderConversationsAsync?.isLoading == true);
+        (folderConversationsAsync?.isLoading == true) &&
+        folderConversationsAsync?.hasValue != true;
     final nextAncestorHasMoreSiblings = [
       ...ancestorHasMoreSiblings,
       hasMoreSiblings,
@@ -789,7 +784,7 @@ class _ChatsDrawerState extends ConsumerState<ChatsDrawer>
               conversationsNotifier.hasMoreRegularChats() ||
               _isLoadingMoreConversations;
           final foldersEnabled = ref.watch(foldersAvailableProvider);
-          final foldersState = ref.watch(foldersProvider);
+          final foldersState = _listedFolders();
           final folders = foldersState.maybeWhen(
             data: (folders) => folders,
             orElse: () => const <Folder>[],
@@ -960,7 +955,7 @@ class _ChatsDrawerState extends ConsumerState<ChatsDrawer>
         }
 
         final foldersEnabled = ref.watch(foldersAvailableProvider);
-        final foldersState = ref.watch(foldersProvider);
+        final foldersState = _listedFolders();
         final folders = foldersState.maybeWhen(
           data: (folders) => folders,
           orElse: () => const <Folder>[],
@@ -1142,7 +1137,7 @@ class _ChatsDrawerState extends ConsumerState<ChatsDrawer>
         iconColor: theme.iconSecondary,
         isCompact: true,
         onPressed: () =>
-            CreateFolderDialog.show(context, ref, onError: _showDrawerError),
+            CreateFolderDialog.show(context, onError: _showDrawerError),
       ),
     );
   }
@@ -1172,6 +1167,7 @@ class _ChatsDrawerState extends ConsumerState<ChatsDrawer>
           selected: isCurrentFolder,
           tintKey: ValueKey<String>('folder-active-tint-$folderId'),
           pressedKey: ValueKey<String>('folder-pressed-tint-$folderId'),
+          enabled: !folderIsBeingMade(folder),
           onTap: () => _openFolderPage(folderId),
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: TouchTarget.listItem),
@@ -1236,12 +1232,19 @@ class _ChatsDrawerState extends ConsumerState<ChatsDrawer>
                     ),
                   ],
                   const SizedBox(width: Spacing.sm),
-                  FolderDisclosureButton(
-                    key: ValueKey<String>('folder-expand-$folderId'),
-                    name: name,
-                    isExpanded: isExpanded,
-                    onToggle: () =>
-                        _toggleFolderExpanded(folderId, !isExpanded),
+                  // Its place is kept: the row changes nothing else.
+                  Visibility(
+                    visible: !folderIsBeingMade(folder),
+                    maintainState: true,
+                    maintainAnimation: true,
+                    maintainSize: true,
+                    child: FolderDisclosureButton(
+                      key: ValueKey<String>('folder-expand-$folderId'),
+                      name: name,
+                      isExpanded: isExpanded,
+                      onToggle: () =>
+                          _toggleFolderExpanded(folderId, !isExpanded),
+                    ),
                   ),
                 ],
               ),
@@ -1308,6 +1311,13 @@ class _ChatsDrawerState extends ConsumerState<ChatsDrawer>
     );
   }
 
+  AsyncValue<List<Folder>> _listedFolders() {
+    final made = ref.watch(foldersBeingMadeProvider);
+    return ref
+        .watch(foldersProvider)
+        .whenData((folders) => foldersWithThoseBeingMade(folders, made));
+  }
+
   List<ConduitContextMenuAction> _buildFolderActions(
     Folder folder,
     List<Folder> folders,
@@ -1315,7 +1325,7 @@ class _ChatsDrawerState extends ConsumerState<ChatsDrawer>
     // Rename/move/delete are owner operations; the server rejects them for a
     // folder shared to this account. A subfolder is allowed with a write grant
     // (`routers/folders.py:create_folder`).
-    if (folder.shared && !folder.canWrite) {
+    if (folder.shared && !folder.canWrite || folderIsBeingMade(folder)) {
       return const <ConduitContextMenuAction>[];
     }
     final l10n = AppLocalizations.of(context)!;
@@ -1330,7 +1340,6 @@ class _ChatsDrawerState extends ConsumerState<ChatsDrawer>
         _setFolderExpanded(folderId, true);
         await CreateFolderDialog.show(
           context,
-          ref,
           onError: _showDrawerError,
           parentId: folderId,
         );
@@ -1384,44 +1393,20 @@ class _ChatsDrawerState extends ConsumerState<ChatsDrawer>
     Folder folder,
     List<Folder> folders,
   ) {
-    final foldersById = <String, Folder>{
-      for (final candidate in folders) candidate.id: candidate,
-    };
     final currentParentId = _normalizeParentId(folder.parentId);
-
-    final eligibleFolders = folders
-        .where((candidate) {
-          // Own folders never re-parent under another user's folder.
-          if (candidate.id == folder.id || candidate.shared) {
-            return false;
-          }
-          return !_isFolderDescendant(
-            folderId: candidate.id,
-            ancestorId: folder.id,
-            foldersById: foldersById,
-          );
-        })
-        .toList(growable: false);
+    final subtree = folderSubtree(folders, folder.id);
+    final eligibleFolders = [
+      for (final candidate in folders)
+        // Own folders never re-parent under another user's folder.
+        if (!subtree.contains(candidate.id) &&
+            !candidate.shared &&
+            !folderIsBeingMade(candidate))
+          candidate,
+    ];
     return folderTreeEntriesForTargets(
       folders: eligibleFolders,
       omitFolderId: currentParentId,
     );
-  }
-
-  bool _isFolderDescendant({
-    required String folderId,
-    required String ancestorId,
-    required Map<String, Folder> foldersById,
-  }) {
-    var cursor = _normalizeParentId(foldersById[folderId]?.parentId);
-    final visited = <String>{};
-    while (cursor != null && visited.add(cursor)) {
-      if (cursor == ancestorId) {
-        return true;
-      }
-      cursor = _normalizeParentId(foldersById[cursor]?.parentId);
-    }
-    return false;
   }
 
   Future<void> _moveFolder(Folder folder, List<Folder> folders) async {
@@ -1452,7 +1437,14 @@ class _ChatsDrawerState extends ConsumerState<ChatsDrawer>
         error: e,
         stackTrace: stackTrace,
       );
-      await _showDrawerError(l10n.failedToMoveFolder, e);
+      await _showDrawerError(
+        folderFailedOrNotReached(
+          l10n,
+          e,
+          l10n.failedToMoveFolder,
+          name: folder.name,
+        ),
+      );
     }
   }
 
@@ -1595,7 +1587,14 @@ class _ChatsDrawerState extends ConsumerState<ChatsDrawer>
         error: e,
         stackTrace: stackTrace,
       );
-      await _showDrawerError(l10n.failedToRenameFolder, e);
+      await _showDrawerError(
+        folderFailedOrNotReached(
+          l10n,
+          e,
+          l10n.failedToRenameFolder,
+          name: newName.trim(),
+        ),
+      );
     }
   }
 
@@ -1879,51 +1878,6 @@ class _ChatsDrawerState extends ConsumerState<ChatsDrawer>
 
   Future<void> _selectConversation(Conversation conversation) =>
       openSidebarConversation(context, ref, conversation);
-}
-
-/// Opens [conversation] as tapping it in the sidebar's Chats list does: the
-/// selection flow, then the chat, closing an overlaid sidebar; a failure is
-/// offered again. Nothing happens if the page moved on meanwhile. Completes
-/// with how the selection went.
-Future<ConversationSelectionDisposition> openSidebarConversation(
-  BuildContext context,
-  WidgetRef ref,
-  Conversation conversation,
-) async {
-  final originRoute = NavigationService.currentRoute;
-  final originRouteRevision = NavigationService.currentRouteRevision;
-  final result = await ref
-      .read(conversationSelectionProvider.notifier)
-      .select(conversation);
-  switch (result.disposition) {
-    case ConversationSelectionDisposition.committed:
-      if (!context.mounted ||
-          (NavigationService.currentRoute != originRoute ||
-              NavigationService.currentRouteRevision != originRouteRevision)) {
-        return result.disposition;
-      }
-      NavigationService.router.go(Routes.chat);
-      closeSidebarDrawerIfOverlay(context);
-    case ConversationSelectionDisposition.canceled:
-      break;
-    case ConversationSelectionDisposition.failed:
-      if (!context.mounted ||
-          result.error == null ||
-          (NavigationService.currentRoute != originRoute ||
-              NavigationService.currentRouteRevision != originRouteRevision)) {
-        return result.disposition;
-      }
-      UserFriendlyErrorHandler().showErrorSnackbar(
-        context,
-        result.error,
-        onRetry: () {
-          if (context.mounted) {
-            unawaited(openSidebarConversation(context, ref, conversation));
-          }
-        },
-      );
-  }
-  return result.disposition;
 }
 
 class _FolderMoveTarget {

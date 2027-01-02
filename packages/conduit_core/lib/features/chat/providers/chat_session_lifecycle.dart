@@ -7,11 +7,59 @@ void resetHermesForNewChat(dynamic ref) {
   final registry = ref.read(hermesRunRegistryProvider) as HermesRunRegistry;
   final unstored = registry.cancelWhere(
     (key) => key.ownerConversationId.startsWith(_hermesPendingRunOwnerPrefix),
+    why: kHermesTurnStopped,
   );
   for (final stop in unstored) {
     _observeDetachedCancellation(stop, scope: 'hermes/cancel');
   }
   ref.read(hermesActiveSessionProvider.notifier).set(null);
+}
+
+/// [leaveHermesAnswersRunning] of every one, in whatever chat, and of those that were
+/// left before and are only asked after since.
+Future<void> leaveAllHermesAnswersRunning(ProviderContainer ref) async {
+  final store = ref.read(_hermesRunProjectionStoreProvider);
+  for (final projection in store._byKey.values) {
+    if (projection.finalized || projection.keeper != null) continue;
+    final turn = _openHermesTurnOf(
+      projection.message,
+      projection.sentAfterRow ?? projection.lastRowBefore,
+    );
+    if (turn == null) continue;
+    store.leftAtGateways[(turn.connection, turn.session)] = (
+      turn: turn,
+      question: projection.question,
+    );
+  }
+  await leaveHermesAnswersRunning(ref, {
+    for (final projection in store._byKey.values)
+      if (!projection.finalized) projection.message.id,
+  });
+  final registry = ref.read(hermesRunRegistryProvider);
+  for (final ask in ref.read(_hermesAsksProvider)._out.values.toList()) {
+    registry.leave(ask.cancelToken);
+  }
+}
+
+/// Lets go of the Hermes [answers] that run, by their ids, as the app ends. Hermes
+/// goes on with each: what it has said is stored, with what finds its turn at the next
+/// start, and nothing that ends here from now on counts as its end.
+Future<void> leaveHermesAnswersRunning(dynamic ref, Set<String> answers) async {
+  // The container can be gone where nothing ran.
+  if (answers.isEmpty) return;
+  final store =
+      ref.read(_hermesRunProjectionStoreProvider) as _HermesRunProjectionStore;
+  try {
+    await store.storeRunning().timeout(const Duration(seconds: 2));
+  } catch (error) {
+    DebugLogger.warning(
+      'running-answers-not-stored',
+      scope: 'hermes/transport',
+      data: {'errorType': error.runtimeType.toString()},
+    );
+  }
+  final registry = ref.read(hermesRunRegistryProvider) as HermesRunRegistry;
+  store.leave(answers).forEach(registry.leave);
 }
 
 void resetDirectRunsForNewChat(dynamic ref) {
@@ -132,6 +180,17 @@ Future<void> startNewHermesChat(dynamic ref) async {
       .set(hermesSyntheticModel(name: ref.read(hermesConfigProvider).name));
 }
 
+/// Opens [chat], a Hermes session's, on [model], which counts as picked by hand in
+/// it: no default restored meanwhile takes its place. Only once it is open, as a
+/// pick is the open chat's: the one that is left keeps its own.
+void openHermesChat(ChatModelRead read, Conversation chat, Model model) {
+  // Before the model: it would choose another new chat's box to leave.
+  read(draftBoxesProvider).opening(chat);
+  read(selectedModelProvider.notifier).show(model);
+  read(activeConversationProvider.notifier).set(chat);
+  read(isManualModelSelectionProvider.notifier).set(true);
+}
+
 /// Selects the model a new chat starts on: the saved default of the folder it
 /// goes in ([restoreFolderDraftModel]), else the user's own.
 Future<void> restoreNewChatModel(
@@ -160,6 +219,9 @@ Future<void> takeNewChatFolderModel(ProviderContainer container) async {
       final saved = (await resolveFolderDefaultModels(
         container,
         folderId,
+        onSaved: (saved) {
+          if (counts()) lookups._takeListed(folderId, saved);
+        },
       )).usable.firstOrNull;
       if (saved == null || !counts()) return;
       lookups._take(folderId, saved);
@@ -353,6 +415,7 @@ Future<void> restoreFolderDraftModel(
   ref.read(folderDraftComparisonProvider.notifier).clear();
 
   Future<void> look(bool Function() counts) async {
+    if (counts()) lookups._startOnKnown(folderId);
     final saved = await _folderSavedModelIds(
       ref,
       folderId,
@@ -362,10 +425,12 @@ Future<void> restoreFolderDraftModel(
     );
     if (!counts()) return;
     if (saved.isEmpty) {
+      lookups._saysNone();
       await restoreDefault(counts);
       return;
     }
 
+    lookups._takeListed(folderId, saved);
     var models = const <Model>[];
     try {
       models = await _modelsWith(ref, saved);
@@ -381,8 +446,7 @@ Future<void> restoreFolderDraftModel(
         !(ref.read(pendingFolderIdProvider.notifier) as PendingFolderId)
             .followsChoice;
     if (chosen != null) {
-      lookups._take(folderId, chosen);
-      if (!onItsPage) return;
+      if (!lookups._take(folderId, chosen) || !onItsPage) return;
       _startFolderDraftComparison(
         ref,
         folderId: folderId,
@@ -393,6 +457,7 @@ Future<void> restoreFolderDraftModel(
       return;
     }
 
+    lookups._saysNone();
     await restoreDefault(counts);
     if (onItsPage &&
         models.isNotEmpty &&
@@ -427,6 +492,10 @@ Future<List<String>> _folderSavedModelIds(
           .refreshProjectData(projectOwner, folderId)
           .timeout(_folderDetailWait);
       saved = current?.projectModelIds ?? saved;
+      if (current != null && keepGoing()) {
+        (ref.read(folderModelLookupProvider.notifier) as FolderModelLookups)
+            ._names(folderId, saved);
+      }
     }
   } catch (_) {
     // An unreadable folder list leaves the draft on the user's default.
@@ -450,11 +519,15 @@ List<Model> folderUsableDefaultModels(List<String> saved, List<Model> models) {
 /// folder's saved defaults this server offers, in slot order (the first is
 /// the draft's model), and [FolderDefaultModels.missing] says the folder
 /// saved some but none is offered, as [folderDraftModelNoticeProvider] does.
-/// Selects nothing.
+/// Selects nothing. [onSaved] is told what the folder saved before the models are
+/// waited for. After [patience] the list at hand says which there are, and none is
+/// called missing.
 Future<FolderDefaultModels> resolveFolderDefaultModels(
   dynamic ref,
-  String folderId,
-) async {
+  String folderId, {
+  void Function(List<String> saved)? onSaved,
+  Duration? patience,
+}) async {
   const none = FolderDefaultModels(usable: <Model>[]);
   // The account asked for: one signed in meanwhile has other folders and
   // models, so the answer is none rather than a mix of the two.
@@ -471,9 +544,22 @@ Future<FolderDefaultModels> resolveFolderDefaultModels(
     keepGoing: sameAccount,
   );
   if (saved.isEmpty || !sameAccount()) return none;
+  onSaved?.call(saved);
   var models = const <Model>[];
+  var isNew = true;
   try {
-    models = await _modelsWith(ref, saved);
+    final reading = _modelsWith(ref, saved);
+    models = patience == null
+        ? await reading
+        : await reading.timeout(
+            patience,
+            onTimeout: () {
+              isNew = false;
+              return sameAccount()
+                  ? ref.read(modelsProvider).value ?? const []
+                  : const [];
+            },
+          );
   } catch (_) {
     // No model list: nothing can be matched, and nothing is claimed missing.
     return none;
@@ -481,7 +567,10 @@ Future<FolderDefaultModels> resolveFolderDefaultModels(
   if (!sameAccount()) return none;
   final usable = folderUsableDefaultModels(saved, models);
   if (usable.isEmpty) {
-    return FolderDefaultModels(usable: usable, missing: models.isNotEmpty);
+    return FolderDefaultModels(
+      usable: usable,
+      missing: isNew && models.isNotEmpty,
+    );
   }
   return FolderDefaultModels._resolve(
     saved,
@@ -527,6 +616,8 @@ final class FolderDefaultModels {
 /// prevents a late answer from replacing a newer draft's selection. For
 /// the draft in [folderId], a restore still out for that same draft is waited
 /// for instead.
+///
+/// A new chat is on what is known of it at once ([startOnKnownDefault]).
 Future<void> restoreDefaultModel(
   dynamic ref, {
   bool Function()? isCurrent,
@@ -539,6 +630,7 @@ Future<void> restoreDefaultModel(
   // stays: the default is for the chats started next.
   if (ref.read(activeConversationProvider) == null) {
     ref.read(isManualModelSelectionProvider.notifier).set(false);
+    startOnKnownDefault(ref.read);
   }
 
   // Invalidate and re-read to force defaultModelProvider to use settings priority

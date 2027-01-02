@@ -114,7 +114,7 @@ Future<List<ChatSendPlaceholderHandle>> durableCompareSend(
 
   /// As for [durableSend].
   List<FileUploadState>? attachmentStates,
-}) => _whileNewChatSettingsTaken(ref, () => onItsWay(ref, () async {
+}) => goingAhead(ref, (ahead) => _whileNewChatSettingsTaken(ref, () => onItsWay(ref, () async {
   final activeAtSendStart = ref.read(activeConversationProvider);
   // The files' states the Hermes check reads are the ones the send takes.
   final sentStates =
@@ -172,7 +172,7 @@ Future<List<ChatSendPlaceholderHandle>> durableCompareSend(
   // The single request carries one terminal id and one interpreter flag for
   // every answer, so the models must agree about them.
   final resolvedTerminalId = _resolveTerminalIdForRequest(
-    selectedTerminalId: ref.read(selectedTerminalIdProvider),
+    selectedTerminalId: selectedTerminalIdForChat(ref.read),
   );
   String? terminalIdForCompletion;
   if (resolvedTerminalId != null) {
@@ -380,12 +380,25 @@ Future<List<ChatSendPlaceholderHandle>> durableCompareSend(
       ),
   ];
 
+  // From here on a stored question tells that the words of this press are safe.
+  if (PressedMessage.take() case final sent?) handles.first._keptAs(sent);
   onAssistantPlaceholderCreated?.call(handles.first);
 
   void withdrawOptimisticTurn() {
-    if (!chatMutationTokenStillActive(ref, sendMutationOwner)) return;
+    if (!chatMutationTokenStillActive(ref, sendMutationOwner) &&
+        !handles.first.ownsActiveChat(ref)) {
+      return;
+    }
     for (final id in [userMessageId, ...assistantIds]) {
       messagesNotifier.removeMessageById(id);
+    }
+    // The new chat it is shown in by now was never stored.
+    if (activeAtSendStart == null &&
+        ref.read(activeConversationProvider) != null) {
+      ref.read(activeConversationProvider.notifier).clear();
+      if (chatFolderId != null) {
+        ref.read(pendingFolderIdProvider.notifier).set(chatFolderId);
+      }
     }
   }
 
@@ -399,6 +412,9 @@ Future<List<ChatSendPlaceholderHandle>> durableCompareSend(
     database: db,
     api: sendMutationOwner.openWebUiApi,
   );
+  // As for one answer: a Stop while the settings are read stays with the turn.
+  final api = sendMutationOwner.openWebUiApi;
+  if (api is ApiService) assistantIds.forEach(api.beginSend);
   var committed = false;
   try {
     final admissionGlobals = await _captureAdmissionGlobalSettings(
@@ -425,6 +441,7 @@ Future<List<ChatSendPlaceholderHandle>> durableCompareSend(
         globals: admissionGlobals,
         legacyChatSystem: legacyChatSystem,
       ),
+      stopped: api is ApiService && assistantIds.any(api.sendStopped),
       comparison: ComparisonGroupSnapshot(
         userMessageId: userMessageId,
         slots: slots,
@@ -464,7 +481,7 @@ Future<List<ChatSendPlaceholderHandle>> durableCompareSend(
         id: localId,
         title: title,
         model: primaryModel.id,
-        messages: durableOptimisticMessages,
+        messages: _asShown(ref, durableOptimisticMessages),
         folderId: pendingFolderId,
         chatParams: draftChatParams,
       );
@@ -570,6 +587,7 @@ Future<List<ChatSendPlaceholderHandle>> durableCompareSend(
     // goes wrong next, the outbox owns the send.
     committed = true;
     handles.first.accepted = true;
+    await _storedAhead(ahead, db, activeConversation.id, {...assistantIds});
     noteAnswerer(activeConversation, db);
     final presentingTurn = handles.first.ownsActiveChat(ref);
     try {
@@ -604,7 +622,7 @@ Future<List<ChatSendPlaceholderHandle>> durableCompareSend(
   } finally {
     await databaseLease?.release();
   }
-}));
+})));
 
 Map<String, dynamic> _durableComparisonAssistantPayload({
   required ComparisonSlotSnapshot slot,
@@ -740,6 +758,7 @@ Future<void> runComparisonCompletion(
   requireOwner();
   if (isTemporaryChat(chatId)) return;
 
+  await _untilFolderChangeSent(ref, chatId: chatId);
   final turnUserSettings = await _TurnUserSettings.read(
     ref,
     first: () => api.getUserSettings(),
@@ -1469,6 +1488,7 @@ Future<ComparisonAnswerStop> stopComparisonAnswer(
   }
   if (!acknowledged) return ComparisonAnswerStop.refused;
   onStopped?.call(taskId);
+  ref.read(stoppedAnswersProvider.notifier).add({assistantMessageId});
   // The server keeps the stopped answer as its last running checkpoint, so it
   // is stored as finished before the caller goes on to a sibling or next turn.
   // What this reports is the server's acknowledgement; a failed local write is

@@ -48,6 +48,28 @@ final Map<String, Object> channelFixtures = <String, Object>{
     ],
     hasOlder: true,
     parent: ChannelMessageDto(id: 'm1', channelId: 'c1', createdAtMs: 0),
+    unsent: <ChannelUnsentDto>[
+      ChannelUnsentDto(
+        message: ChannelMessageDto(
+          id: 'sending-1',
+          channelId: 'c1',
+          parentId: 'm1',
+          content: 'Later then',
+          createdAtMs: 3,
+          mine: true,
+        ),
+        afterMs: 1,
+      ),
+    ],
+  ),
+  'channelUnsent': const ChannelUnsentDto(
+    message: ChannelMessageDto(
+      id: 'sending-1',
+      channelId: 'c1',
+      content: 'Later then',
+      createdAtMs: 3,
+      mine: true,
+    ),
   ),
   'channelPost': const ChannelPost(
     channelId: 'c1',
@@ -225,8 +247,27 @@ final Map<String, Object> channelFixtures = <String, Object>{
     channel: ChannelSummary(id: 'c4', name: 'garden', kind: ChannelKind.group),
     canManageMembers: true,
     moderator: true,
+    changesOwn: false,
+  ),
+  'channelUnsentRestored': const ChannelUnsentRestored(
+    unsent: ChannelUnsentDto(
+      message: ChannelMessageDto(
+        id: 'sending-1',
+        channelId: 'c4',
+        content: 'High tide at noon.',
+        createdAtMs: 1767348000000,
+        mine: true,
+      ),
+      afterMs: 1767347000000,
+    ),
   ),
   'channelFocus': const ChannelFocus(id: 'c1'),
+  'channelAnswering': const ChannelAnswering(channelId: 'c1', messageId: 'm1'),
+  'channelAnswerChanged': const ChannelAnswerChanged(
+    channelId: 'c1',
+    messageId: 'm1',
+    gone: true,
+  ),
   'channelLinkRef': const ChannelLinkRef(
     url: 'https://garden.example.test/channels/c1?thread=m1',
   ),

@@ -32,6 +32,7 @@ use gpui_kit::{
 use crate::l10n::{ActiveL10n as _, L10n};
 use crate::stores::chat::ChatStore;
 use crate::stores::chat::queue_calls::{QueueRow, RemovedDraft, queue_rows};
+use crate::stores::hermes_admin::Opened;
 use crate::views::chat_pane::ChatPane;
 use crate::views::chat_pane::send_refusal::queue_refusal_text;
 
@@ -523,14 +524,16 @@ pub struct HermesQueueEditing {
     pub input: Entity<InputState>,
     /// The Hermes connection the queue was read on when the edit began.
     pub connection: Option<String>,
+    /// The one in use then: what comes of a save is told under it alone.
+    pub opened: Opened,
     /// The id the last save whose outcome was not known answered with: the
     /// next save goes under it, so the gateway makes the edit once.
     pub edit_id: Option<String>,
     /// The words sent under [`Self::edit_id`]: a later save of other words
     /// goes under a new id.
     pub edit_text: Option<String>,
-    /// A save is with the gateway.
-    pub saving: bool,
+    /// The words of a save that is with the gateway.
+    pub saving: Option<String>,
 }
 
 /// A Hermes chat's queue card: the turns the gateway lists behind the
@@ -546,7 +549,16 @@ pub fn hermes_queue_panel(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let detached = editing.filter(|e| !queue.iter().any(|q| q.id == e.turn_id));
+    let one_open = editing.is_some();
+    let listed = |e: &&HermesQueueEditing| queue.iter().any(|q| q.id == e.turn_id);
+    // Saved, it can stand in the list with its new words already: its editor is back
+    // only if that fails. With the gateway out of reach the list doesn't have them.
+    let stands_in = |e: &&HermesQueueEditing| {
+        !listed(e)
+            && (e.saving.as_ref()).is_some_and(|words| queue.iter().any(|q| q.text.trim() == words))
+    };
+    let editing = editing.filter(|e| !stands_in(e));
+    let detached = editing.filter(|e| !listed(e));
     if queue.is_empty() && detached.is_none() {
         return None;
     }
@@ -628,7 +640,7 @@ pub fn hermes_queue_panel(
                     i,
                     turn.text.clone(),
                     editor(e, window, cx),
-                    edit_actions(i, e.saving),
+                    edit_actions(i, e.saving.is_some()),
                 );
             }
             let body = div()
@@ -653,7 +665,7 @@ pub fn hermes_queue_panel(
                     .size(26., 13.)
                     .tooltip(l10n.edit())
                     // One edit at a time: another row's would set it aside.
-                    .disabled(editing.is_some())
+                    .disabled(one_open)
                     .on_click(Rc::new(move |_, window, cx| {
                         let _ =
                             edit.update(cx, |p, cx| p.edit_hermes_queued(&id, &text, window, cx));
@@ -696,7 +708,7 @@ pub fn hermes_queue_panel(
                     .child(SharedString::from(note.clone())),
             )
             .into_any_element();
-        rows.push(row(i, note, body, edit_actions(i, e.saving)));
+        rows.push(row(i, note, body, edit_actions(i, e.saving.is_some())));
     }
     Some(
         div()
@@ -860,6 +872,10 @@ mod tests {
     fn nodes_of(cx: &mut TestAppContext, shown: QueueShown, width: f32) -> Vec<Node> {
         cx.update(crate::views::test_globals);
         let (_, vcx) = cx.add_window_view(|_, _| Card(shown));
+        accessible(vcx, width)
+    }
+
+    fn accessible(vcx: &mut VisualTestContext, width: f32) -> Vec<Node> {
         vcx.simulate_resize(size(px(width), px(480.)));
         vcx.update(|window, _| window.simulate_a11y_activation());
         let read = |vcx: &mut VisualTestContext| {
@@ -871,6 +887,67 @@ mod tests {
         };
         read(vcx);
         read(vcx).map(|t| parse(&t)).unwrap_or_default()
+    }
+
+    struct HermesCard(Vec<HermesQueuedTurnDto>, HermesQueueEditing);
+
+    impl Render for HermesCard {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (t, pane) = (cx.conduit().clone(), WeakEntity::new_invalid());
+            div().size_full().children(hermes_queue_panel(
+                &self.0,
+                Some(&self.1),
+                pane,
+                &t,
+                window,
+                cx,
+            ))
+        }
+    }
+
+    /// A saved edit of a Hermes chat's queue stands in the list with its new words, not in
+    /// its editor as well. That is there while the list has it as it was, or no longer and
+    /// not with its new words either, and again once the save failed.
+    #[gpui_kit::test]
+    fn a_saved_hermes_edit_shows_once(cx: &mut TestAppContext) {
+        cx.update(crate::views::test_globals);
+        for (saving, listed, shows) in [
+            (true, Some(("edit-1", "Evening ferry times")), false),
+            (true, Some(("adm-2", "Ferry times")), true),
+            (true, None, true),
+            (false, Some(("edit-1", "Evening ferry times")), true),
+        ] {
+            let mut turns: Vec<HermesQueuedTurnDto> = serde_json::from_value(serde_json::json!([
+                {"id": "adm-3", "text": "And the parking", "editable": true},
+            ]))
+            .unwrap();
+            if let Some((id, text)) = listed {
+                let turn = serde_json::json!({"id": id, "text": text});
+                turns.insert(0, serde_json::from_value(turn).unwrap());
+            }
+            let (_, vcx) = cx.add_window_view(|window, cx| {
+                HermesCard(
+                    turns,
+                    HermesQueueEditing {
+                        turn_id: "adm-2".into(),
+                        input: cx.new(|cx| InputState::new(window, cx)),
+                        connection: None,
+                        opened: Opened::default(),
+                        edit_id: None,
+                        edit_text: None,
+                        saving: saving.then(|| "Evening ferry times".into()),
+                    },
+                )
+            });
+            let nodes = accessible(vcx, 720.);
+            let l10n = vcx.update(|_, cx| cx.l10n().clone());
+            let button =
+                |label: &str| (nodes.iter()).find(|n| n.role == "Button" && n.label == label);
+            let what = format!("saving: {saving}, listed: {listed:?}");
+            assert_eq!(button(&l10n.save()).is_some(), shows, "{what}");
+            let edit = button(&l10n.edit()).expect("Edit on the other message");
+            assert!(!edit.clicks, "two edits at a time, {what}");
+        }
     }
 
     /// VoiceOver hears why a held queue waits, not only how many wait.

@@ -8,8 +8,8 @@
 //! * for the connection in use: **Server Status** (reachable, what it can
 //!   do, what it reports), **Scheduled Agents** (Review Schedules opens
 //!   them in the main window), **Skills** and **Toolsets** (the catalog),
-//!   and on a Desktop Gateway the gateway's own **Chat**, **Safety** and
-//!   **Archiving** settings ([`super::hermes_agent`]) and **MCP Servers**:
+//!   and last, on a Desktop Gateway, the gateway's own **Chat**, **Safety**
+//!   and **Archiving** settings ([`super::hermes_agent`]) and **MCP Servers**:
 //!   test, sign in, an API key, tools on or off, remove (asked first), add
 //!   one of the user's own or from Hermes's catalog.
 //!
@@ -26,7 +26,7 @@ use conduit_components::views::kit::{Button, Switch};
 use conduit_components::views::settings::settings_section;
 use conduit_protocol::{
     AppSettingsPatch, HermesConnectionDto, HermesMcpCatalogAdd, HermesMcpCatalogAdded,
-    HermesMcpRef, HermesMcpToggle, HermesStatus, NoParams, NoticeLevel, methods,
+    HermesMcpRef, HermesStatus, NoParams, NoticeLevel, methods,
 };
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::prelude::*;
@@ -36,8 +36,9 @@ use crate::actions::SettingsChoice;
 use crate::l10n::{ActiveL10n as _, L10n};
 use crate::shell::sheet::{SheetSpec, present_sheet};
 use crate::stores::Stores;
+use crate::stores::app_settings::AppSettingsStore;
 use crate::stores::hermes_admin::mcp_catalog::McpCatalogOffer;
-use crate::stores::hermes_admin::{self, Loaded};
+use crate::stores::hermes_admin::{self, Loaded, follow::tell};
 
 use super::controls::{self, buttons, value};
 
@@ -61,6 +62,7 @@ fn add_from_catalog(
     });
     // Its answer is taken in the order it was asked.
     let ticket = stores.hermes_admin.update(cx, |a, _| a.ask_mcp());
+    let opened = stores.hermes_admin.read(cx).opened();
     let stores_done = stores.clone();
     let admin = stores.hermes_admin.downgrade();
     cx.spawn(async move |cx: &mut AsyncApp| {
@@ -70,9 +72,7 @@ fn add_from_catalog(
             Err(e) => {
                 log::info!("hermes.mcp.addFromCatalog: {e}");
                 let text = cx.l10n().desktop_hermes_mcp_action_failed();
-                stores_done
-                    .toasts
-                    .update(cx, |t, cx| t.show(NoticeLevel::Error, text, cx));
+                tell(&stores_done, &opened, NoticeLevel::Error, text, cx);
                 // Listed again even when a step after the install failed.
                 let _ = admin.update(cx, |a, cx| a.refresh_mcp_after(ticket, cx));
             }
@@ -159,20 +159,12 @@ pub fn sections(
         }
         return out;
     }
-    // Reachable and what it can do; then what is managed on it (MCP
-    // servers, schedules), what the agent brings (skills, toolsets), and
-    // last, as on a phone, the server's own report.
+    // Whether it is reachable, in one row whatever is known; then what is
+    // managed on it (schedules, conversations) and what the agent brings
+    // (skills, toolsets). What has to be read stands below, where it moves
+    // nothing: what the server can do and its own report, and the agent's own
+    // settings, which are read slowest.
     out.push(status_section(stores, status.as_ref(), &l, window, cx));
-    let gateway = active.is_some_and(|c| c.mode == "desktop");
-    if gateway {
-        out.extend(super::hermes_agent::sections(
-            stores,
-            agent_fields,
-            &l,
-            window,
-            cx,
-        ));
-    }
     let jobs = status
         .as_ref()
         .and_then(Loaded::ready)
@@ -182,22 +174,28 @@ pub fn sections(
     }
     out.push(conversations_section(stores, &l, cx));
     out.push(capabilities_link(stores, &l, window, cx));
-    if let Some(details) = status
+    if let Some(status) = status
         .as_ref()
         .and_then(Loaded::ready)
         .filter(|s| s.reachable)
-        .map(detail_rows)
-        .filter(|d| !d.is_empty())
     {
-        let rows = details
-            .into_iter()
-            .map(|(key, shown)| {
-                settings_row(None, key, None, value(shown, cx), cx).into_any_element()
-            })
-            .collect();
+        let mut rows = vec![capabilities_row(status, &l, cx)];
+        rows.extend(detail_rows(status).into_iter().map(|(key, shown)| {
+            settings_row(None, key, None, value(shown, cx), cx).into_any_element()
+        }));
         out.push(
             settings_section(l.hermes_server_status_title(), None, rows, cx).into_any_element(),
         );
+    }
+    let gateway = active.is_some_and(|c| c.mode == "desktop");
+    if gateway {
+        out.extend(super::hermes_agent::sections(
+            stores,
+            agent_fields,
+            &l,
+            window,
+            cx,
+        ));
     }
     out
 }
@@ -391,7 +389,8 @@ fn connection_row(
     let t = cx.conduit().clone();
     let r = t.roles;
     let summary = connection_summary_shown(c, l, cx);
-    let subtitle = if c.active {
+    let marked = stores.hermes_admin.read(cx).is_marked(&c.id);
+    let subtitle = if marked {
         format!("{} · {summary}", l.hermes_active_connection())
     } else {
         summary
@@ -417,7 +416,7 @@ fn connection_row(
         ))
         .role(Role::Button)
         .aria_label(SharedString::from(spoken))
-        .aria_selected(c.active)
+        .aria_selected(marked)
         .w_full()
         .min_h(px(t.metrics.row_height + 16.))
         .px(px(12.))
@@ -429,7 +428,7 @@ fn connection_row(
             div()
                 .w(px(16.))
                 .flex_none()
-                .when(c.active, |d| d.child(icon(IconName::Check, 14., r.text))),
+                .when(marked, |d| d.child(icon(IconName::Check, 14., r.text))),
         )
         .child(
             div()
@@ -454,7 +453,7 @@ fn connection_row(
                 ),
         )
         .child(edit);
-    if c.active {
+    if marked {
         return row.into_any_element();
     }
     let stores = stores.clone();
@@ -466,11 +465,7 @@ fn connection_row(
         .keyboard_shadow(cx)
         .tip(l.hermes_use_connection(), None)
         .on_click(move |_, _, cx| {
-            hermes_admin::activate(&stores, &id, cx);
-            let text = cx.l10n().desktop_hermes_using_connection(&name);
-            stores
-                .toasts
-                .update(cx, |t, cx| t.show(NoticeLevel::Success, text, cx));
+            hermes_admin::use_connection(&stores, &id, &name, cx);
         })
         .keyboard_list_item(Ring::Inset(6.), window, cx)
         .into_any_element()
@@ -521,7 +516,22 @@ fn status_section(
     let _ = window;
     let mut rows = vec![];
     match status {
-        None | Some(Loaded::Loading) => rows.push(controls::note_row(l.loading_short(), cx)),
+        // As high as the row that follows, so nothing below it moves.
+        None | Some(Loaded::Loading) => rows.push(
+            settings_row(
+                Some(IconName::Wifi),
+                l.desktop_hermes_status(),
+                None,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(value(l.loading_short(), cx))
+                    .child(refresh.disabled(true)),
+                cx,
+            )
+            .into_any_element(),
+        ),
         Some(Loaded::Failed(_)) => rows.push(
             settings_row(None, l.desktop_server_status_failed(), None, refresh, cx)
                 .into_any_element(),
@@ -556,41 +566,42 @@ fn status_section(
                 )
                 .into_any_element(),
             );
-            if status.reachable {
-                let c = &status.capabilities;
-                let chips = [
-                    (l.hermes_capability_approval(), c.run_approval),
-                    (l.hermes_capability_skills(), c.skills),
-                    (l.hermes_capability_toolsets(), c.toolsets),
-                    (l.hermes_capability_jobs(), c.jobs),
-                    (l.hermes_capability_sessions(), c.sessions),
-                ];
-                rows.push(
-                    div()
-                        .px(px(12.))
-                        .py(px(10.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(px(t.metrics.control))
-                                .text_color(t.roles.text)
-                                .child(l.hermes_capabilities_title()),
-                        )
-                        .child(
-                            div().flex().flex_wrap().gap(px(6.)).children(
-                                chips
-                                    .into_iter()
-                                    .map(|(label, on)| capability_chip(label, on, l, cx)),
-                            ),
-                        )
-                        .into_any_element(),
-                );
-            }
         }
     }
     settings_section(SharedString::default(), None, rows, cx).into_any_element()
+}
+
+/// What the server can do, as chips.
+fn capabilities_row(status: &HermesStatus, l: &L10n, cx: &App) -> AnyElement {
+    let t = cx.conduit();
+    let c = &status.capabilities;
+    let chips = [
+        (l.hermes_capability_approval(), c.run_approval),
+        (l.hermes_capability_skills(), c.skills),
+        (l.hermes_capability_toolsets(), c.toolsets),
+        (l.hermes_capability_jobs(), c.jobs),
+        (l.hermes_capability_sessions(), c.sessions),
+    ];
+    div()
+        .px(px(12.))
+        .py(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(t.metrics.control))
+                .text_color(t.roles.text)
+                .child(l.hermes_capabilities_title()),
+        )
+        .child(
+            div().flex().flex_wrap().gap(px(6.)).children(
+                chips
+                    .into_iter()
+                    .map(|(label, on)| capability_chip(label, on, l, cx)),
+            ),
+        )
+        .into_any_element()
 }
 
 fn capability_chip(label: String, on: bool, l: &L10n, cx: &App) -> AnyElement {
@@ -692,16 +703,46 @@ fn schedules_section(stores: &Stores, l: &L10n, cx: &mut App) -> AnyElement {
 /// Show: one the daemon refuses is said, and the switch keeps the value the
 /// daemon kept.
 pub fn set_show_scheduled_runs(stores: &Stores, on: bool, cx: &mut App) {
+    let patch = AppSettingsPatch {
+        hermes_show_scheduled_sessions: Some(on),
+        ..Default::default()
+    };
+    save_list_switch(
+        stores,
+        patch,
+        |s| &mut s.scheduled_runs_writes,
+        L10n::hermes_show_scheduled_runs,
+        cx,
+    );
+}
+
+/// Turns Group by Project on or off, as [`set_show_scheduled_runs`] does.
+pub fn set_group_by_project(stores: &Stores, on: bool, cx: &mut App) {
+    let patch = AppSettingsPatch {
+        hermes_group_by_project: Some(on),
+        ..Default::default()
+    };
+    save_list_switch(
+        stores,
+        patch,
+        |s| &mut s.group_by_project_writes,
+        L10n::hermes_group_by_project,
+        cx,
+    );
+}
+
+/// Saves `patch`, one switch's; `writes` counts the changes of that switch.
+fn save_list_switch(
+    stores: &Stores,
+    patch: AppSettingsPatch,
+    writes: fn(&mut AppSettingsStore) -> &mut u64,
+    title: fn(&L10n) -> String,
+    cx: &mut App,
+) {
     let (write, answer) = stores.app_settings.update(cx, |s, cx| {
-        s.scheduled_runs_writes += 1;
-        let answer = s.save(
-            AppSettingsPatch {
-                hermes_show_scheduled_sessions: Some(on),
-                ..Default::default()
-            },
-            cx,
-        );
-        (s.scheduled_runs_writes, answer)
+        *writes(s) += 1;
+        let write = *writes(s);
+        (write, s.save(patch, cx))
     });
     let settings = stores.app_settings.downgrade();
     let toasts = stores.toasts.downgrade();
@@ -711,11 +752,12 @@ pub fn set_show_scheduled_runs(stores: &Stores, on: bool, cx: &mut App) {
         }
         // A newer change of the setting says its own outcome.
         let newest = settings
-            .read_with(cx, |s, _| s.scheduled_runs_writes == write)
+            .update(cx, |s, _| *writes(s) == write)
             .unwrap_or(false);
         if newest {
             let _ = toasts.update(cx, |t, cx| {
-                let text = cx.l10n().error_message();
+                let l10n = cx.l10n();
+                let text = l10n.desktop_hermes_setting_save_failed(&title(l10n));
                 t.show(NoticeLevel::Error, text, cx)
             });
         }
@@ -725,7 +767,7 @@ pub fn set_show_scheduled_runs(stores: &Stores, on: bool, cx: &mut App) {
 
 /// Conversations: Show Scheduled Runs, as on a phone (each run of a
 /// scheduled agent starts its own chat; off, they leave the Hermes list,
-/// pinned ones kept).
+/// pinned ones kept); and Group by Project, for a gateway that can.
 fn conversations_section(stores: &Stores, l: &L10n, cx: &mut App) -> AnyElement {
     let on = stores
         .app_settings
@@ -733,27 +775,65 @@ fn conversations_section(stores: &Stores, l: &L10n, cx: &mut App) -> AnyElement 
         .settings()
         .hermes_show_scheduled_sessions;
     let stores_click = stores.clone();
+    let note = l.hermes_show_scheduled_runs_description();
     let switch = Switch::new(
         "hermes-show-scheduled-runs",
         l.hermes_show_scheduled_runs(),
         on,
     )
+    .description(note.clone())
     .on_click(Rc::new(move |_, _, cx| {
         set_show_scheduled_runs(&stores_click, !on, cx);
     }));
+    let projects = group_by_project_row(stores, l, cx);
     settings_section(
         l.hermes_conversations_title(),
-        Some(l.hermes_show_scheduled_runs_description().into()),
+        None,
         vec![
             settings_row(
                 Some(IconName::Eye),
                 l.hermes_show_scheduled_runs(),
-                None,
+                Some(note.into()),
                 switch,
                 cx,
             )
             .into_any_element(),
+            projects,
         ],
+        cx,
+    )
+    .into_any_element()
+}
+
+/// Group by Project: off limits, and why, where the connection can't say which
+/// project a conversation is in.
+fn group_by_project_row(stores: &Stores, l: &L10n, cx: &mut App) -> AnyElement {
+    let on = stores
+        .app_settings
+        .read(cx)
+        .settings()
+        .hermes_group_by_project;
+    let hermes = stores.areas.read(cx).hermes.as_ref();
+    let can = hermes.is_none_or(|h| h.can_group_by_project);
+    let note = if !can {
+        l.hermes_group_by_project_needs_gateway()
+    } else if hermes.is_some_and(|h| h.projects_too_old) {
+        l.hermes_projects_too_old()
+    } else {
+        l.hermes_group_by_project_description()
+    };
+    let stores = stores.clone();
+    let switch = Switch::new("hermes-group-by-project", l.hermes_group_by_project(), on)
+        .description(note.clone())
+        .disabled(!can)
+        .on_click(Rc::new(move |_, _, cx| {
+            set_group_by_project(&stores, !on, cx);
+        }));
+    settings_row(
+        Some(IconName::Folder),
+        l.hermes_group_by_project(),
+        Some(note.into()),
+        switch,
         cx,
     )
     .into_any_element()
@@ -790,7 +870,7 @@ pub(crate) fn show_catalog(stores: &Stores, window: &mut Window, cx: &mut App) {
     // The answer is shown only while the connection it was asked of is in use.
     let asked = stores.hermes_admin.read(cx).ask_catalog();
     let call = rpc.call::<methods::HermesMcpCatalog>(&NoParams);
-    let toasts = stores.toasts.downgrade();
+    let (stores, opened) = (stores.clone(), stores.hermes_admin.read(cx).opened());
     let admin = stores.hermes_admin.downgrade();
     let handle = window.window_handle();
     cx.spawn(async move |cx: &mut AsyncApp| {
@@ -805,20 +885,14 @@ pub(crate) fn show_catalog(stores: &Stores, window: &mut Window, cx: &mut App) {
             Ok(catalog) => catalog.entries,
             Err(e) => {
                 log::info!("hermes.mcp.catalog: {e}");
-                let _ = toasts.update(cx, |t, cx| {
-                    t.show(
-                        NoticeLevel::Error,
-                        l.desktop_hermes_mcp_catalog_failed(),
-                        cx,
-                    )
-                });
+                let text = l.desktop_hermes_mcp_catalog_failed();
+                cx.update(|cx| tell(&stores, &opened, NoticeLevel::Error, text, cx));
                 return;
             }
         };
         if entries.is_empty() {
-            let _ = toasts.update(cx, |t, cx| {
-                t.show(NoticeLevel::Info, l.desktop_hermes_mcp_catalog_empty(), cx)
-            });
+            let text = l.desktop_hermes_mcp_catalog_empty();
+            cx.update(|cx| tell(&stores, &opened, NoticeLevel::Info, text, cx));
             return;
         }
         if !admin
@@ -923,7 +997,6 @@ pub fn choose(stores: &Stores, menu: &str, value: &str, window: &mut Window, cx:
         return;
     };
     let name = name.to_string();
-    let toasts = stores.toasts.clone();
     // A server's busy mark and list are the connection in use's: a test or
     // sign-in answered after a switch leaves them alone.
     let generation = stores.hermes_admin.read(cx).generation();
@@ -938,6 +1011,7 @@ pub fn choose(stores: &Stores, menu: &str, value: &str, window: &mut Window, cx:
             busy(stores, true, cx);
             let call = rpc.call::<methods::HermesMcpTest>(&server(&name));
             let admin = stores.hermes_admin.downgrade();
+            let (stores, opened) = (stores.clone(), stores.hermes_admin.read(cx).opened());
             cx.spawn(async move |cx: &mut AsyncApp| {
                 let result = call.await;
                 let l = cx.update(|cx| cx.l10n().clone());
@@ -945,7 +1019,7 @@ pub fn choose(stores: &Stores, menu: &str, value: &str, window: &mut Window, cx:
                     Ok(r) if r.ok => (NoticeLevel::Success, l.desktop_hermes_mcp_test_ok(&name)),
                     _ => (NoticeLevel::Error, l.desktop_hermes_mcp_test_failed(&name)),
                 };
-                toasts.update(cx, |t, cx| t.show(level, text, cx));
+                cx.update(|cx| tell(&stores, &opened, level, text, cx));
                 let _ = admin.update(cx, |a, cx| {
                     if !a.is_current(generation) {
                         return;
@@ -960,21 +1034,10 @@ pub fn choose(stores: &Stores, menu: &str, value: &str, window: &mut Window, cx:
         "signIn" => sign_in(stores, &name, false, cx),
         "key" => crate::views::hermes_mcp::open_key(stores, &name, window, cx),
         "enable" | "disable" => {
-            let call = rpc.call::<methods::HermesMcpSetEnabled>(&HermesMcpToggle {
-                name: name.clone(),
-                enabled: action == "enable",
-                connection: connection.clone(),
-            });
-            let ticket = stores.hermes_admin.update(cx, |a, _| a.ask_mcp());
-            hermes_admin::act(
-                stores,
-                call,
-                l.desktop_hermes_mcp_action_failed(),
-                move |a, servers, cx| {
-                    a.answer_mcp(ticket, servers, cx);
-                },
-                cx,
-            );
+            let on = action == "enable";
+            stores
+                .hermes_admin
+                .update(cx, |a, cx| a.set_mcp_enabled(stores, &name, on, cx));
         }
         "remove" => {
             let spec = SheetSpec::new(
@@ -1002,25 +1065,8 @@ pub fn choose(stores: &Stores, menu: &str, value: &str, window: &mut Window, cx:
                     {
                         return;
                     }
-                    let l = cx.l10n().clone();
-                    let rpc = stores.connection.read(cx).rpc();
-                    let call = rpc.call::<methods::HermesMcpRemove>(&HermesMcpRef {
-                        name: name.clone(),
-                        connection: opened.connection.clone(),
-                    });
-                    let toasts = stores.toasts.clone();
-                    let ticket = stores.hermes_admin.update(cx, |a, _| a.ask_mcp());
-                    hermes_admin::act(
-                        &stores,
-                        call,
-                        l.desktop_hermes_mcp_action_failed(),
-                        move |a, servers, cx| {
-                            a.answer_mcp(ticket, servers, cx);
-                            let text = cx.l10n().desktop_hermes_mcp_removed(&name);
-                            toasts.update(cx, |t, cx| t.show(NoticeLevel::Success, text, cx));
-                        },
-                        cx,
-                    );
+                    let admin = stores.hermes_admin.clone();
+                    admin.update(cx, |a, cx| a.remove_mcp(&stores, &name, cx));
                 });
             })
             .detach();
@@ -1040,12 +1086,11 @@ fn sign_in(stores: &Stores, name: &str, after_add: bool, cx: &mut App) {
     let l = cx.l10n().clone();
     let name = name.to_string();
     let rpc = stores.connection.read(cx).rpc();
-    let toasts = stores.toasts.clone();
     // The connection in use: refused once another is; its busy mark and
     // list are left alone after a switch.
-    let (connection, generation) = {
+    let (opened, generation) = {
         let admin = stores.hermes_admin.read(cx);
-        (admin.connection(), admin.generation())
+        (admin.opened(), admin.generation())
     };
     stores
         .hermes_admin
@@ -1059,8 +1104,9 @@ fn sign_in(stores: &Stores, name: &str, after_add: bool, cx: &mut App) {
     });
     let call = rpc.call::<methods::HermesMcpAuthenticate>(&HermesMcpRef {
         name: name.clone(),
-        connection,
+        connection: opened.connection.clone(),
     });
+    let stores = stores.clone();
     let admin = stores.hermes_admin.downgrade();
     cx.spawn(async move |cx: &mut AsyncApp| {
         let result = call.await;
@@ -1088,7 +1134,7 @@ fn sign_in(stores: &Stores, name: &str, after_add: bool, cx: &mut App) {
         } else {
             NoticeLevel::Error
         };
-        toasts.update(cx, |t, cx| t.show(level, text, cx));
+        cx.update(|cx| tell(&stores, &opened, level, text, cx));
         let _ = admin.update(cx, |a, cx| {
             if !a.is_current(generation) {
                 return;
@@ -1128,21 +1174,18 @@ pub fn catalog_added(
     if !current {
         return;
     }
+    let opened = stores.hermes_admin.read(cx).opened();
     if still_installing {
         let text = if oauth {
             cx.l10n().hermes_mcp_still_installing_sign_in(name)
         } else {
             cx.l10n().hermes_mcp_still_installing(name)
         };
-        stores
-            .toasts
-            .update(cx, |t, cx| t.show(NoticeLevel::Info, text, cx));
+        tell(stores, &opened, NoticeLevel::Info, text, cx);
         return;
     }
     let text = cx.l10n().desktop_hermes_mcp_added(name);
-    stores
-        .toasts
-        .update(cx, |t, cx| t.show(NoticeLevel::Success, text, cx));
+    tell(stores, &opened, NoticeLevel::Success, text, cx);
     if signs_in {
         sign_in(stores, name, true, cx);
     }
@@ -1265,5 +1308,145 @@ mod shown_summary_tests {
                 connection_summary_shown(&c, &l, cx).contains("private-gateway.harbour.internal")
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod late_group_tests {
+    use conduit_protocol::{HermesSettingDto, HermesSettingsDto};
+
+    use super::*;
+    use crate::stores::hermes_agent_settings::{Section, flag, items, keys, text};
+    use crate::stores::rpc::fake::FakeDaemon;
+    use crate::views::settings::hermes_agent::AgentFields;
+
+    /// Settings › Hermes as a whole.
+    struct Page(Stores, gpui_kit::Entity<AgentFields>);
+
+    impl Render for Page {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui_kit::Context<Self>,
+        ) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_col()
+                .children(sections(&self.0, &self.1, window, cx))
+        }
+    }
+
+    /// The server's status and the agent's settings, a row each until they are
+    /// read, leave the rest of the page in place; so does a status that can't
+    /// be read.
+    #[gpui_kit::test]
+    fn what_is_read_leaves_the_rest_of_the_page_in_place(cx: &mut gpui_kit::TestAppContext) {
+        for reached in [true, false] {
+            stays_in_place(reached, cx);
+        }
+    }
+
+    fn stays_in_place(reached: bool, cx: &mut gpui_kit::TestAppContext) {
+        let daemon = FakeDaemon::new();
+        if reached {
+            daemon.returns::<methods::HermesStatus>(
+                serde_json::from_value(serde_json::json!({
+                    "configured": true,
+                    "reachable": true,
+                    "capabilities": {"runApproval": true, "skills": true, "toolsets": true,
+                        "jobs": true, "sessions": true},
+                    "details": {"version": "0.23.0"},
+                }))
+                .expect("a synthetic status"),
+            );
+        } else {
+            daemon.on::<methods::HermesStatus>(|_| {
+                Err(conduit_daemon::protocol::error("rpc.timeout", "slow"))
+            });
+        }
+        let status = daemon.hold::<methods::HermesStatus>();
+        let scratch = crate::temp_dir_kept_for_test();
+        let stores = cx.update(|cx| {
+            crate::views::test_globals(cx);
+            Stores::for_test(daemon.rpc(), &scratch, cx)
+        });
+        daemon.returns::<methods::HermesGatewaySettingsGet>(HermesSettingsDto {
+            available: true,
+            settings: [
+                (keys::CHECKPOINTS, flag(false)),
+                (keys::ALLOWED_COMMANDS, items(vec!["ls".into()])),
+                (keys::SERVICE_TIER, text("")),
+            ]
+            .map(|(key, value)| HermesSettingDto {
+                key: key.into(),
+                value,
+                choices: vec![],
+            })
+            .into(),
+        });
+        daemon.returns::<methods::HermesGatewayModelGet>(
+            serde_json::from_value(serde_json::json!({
+                "available": true,
+                "current": {"provider": "custom", "model": "demo-model"},
+                "options": [{"choice": {"provider": "custom", "model": "demo-model"},
+                    "name": "Demo Model", "providerName": "Custom", "fast": true}],
+            }))
+            .expect("a synthetic model"),
+        );
+        let model = daemon.hold::<methods::HermesGatewayModelGet>();
+        let held = daemon.hold::<methods::HermesGatewaySettingsGet>();
+        let connections = serde_json::from_value(serde_json::json!({
+            "enabled": true,
+            "activeId": "shed",
+            "connection": "0a1b2c3d:shed",
+            "connections": [{
+                "id": "shed", "name": "Potting shed", "active": true,
+                "baseUrl": "http://127.0.0.1:20401", "mode": "desktop",
+            }],
+        }))
+        .expect("a synthetic connection");
+        stores
+            .hermes_admin
+            .update(cx, |a, cx| a.adopt_connections(connections, cx));
+        let stores_ = stores.clone();
+        let (_, vcx) = cx.add_window_view(|window, cx| {
+            let fields = cx.new(|cx| AgentFields::new(stores_.clone(), window, cx));
+            Page(stores_, fields)
+        });
+        let link = |vcx: &mut gpui_kit::VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            vcx.debug_bounds("hermes-capabilities-link")
+                .expect("the way to Capabilities")
+        };
+        let section = |vcx: &gpui_kit::VisualTestContext| {
+            stores
+                .hermes_admin
+                .read_with(vcx, |a, _| a.agent.section.clone())
+        };
+        let before = link(vcx);
+        assert!(matches!(section(vcx), None | Some(Section::Loading)));
+        status.release();
+        assert_eq!(link(vcx), before, "reached: {reached}");
+        stores.hermes_admin.read_with(vcx, |a, _| match &a.status {
+            Some(Loaded::Ready(s)) => assert!(reached && s.reachable),
+            Some(Loaded::Failed(_)) => assert!(!reached),
+            _ => panic!("the status was not read"),
+        });
+        held.release();
+        assert_eq!(link(vcx), before);
+        assert!(matches!(section(vcx), Some(Section::Ready)));
+
+        // The model, read on its own, brings rows of its own.
+        let commands = vcx.debug_bounds("hermes-command-add-row").expect("Safety");
+        model.release();
+        link(vcx);
+        stores
+            .hermes_admin
+            .read_with(vcx, |a, _| assert!(a.model.verified_option().is_some()));
+        assert_eq!(vcx.debug_bounds("hermes-command-add-row"), Some(commands));
     }
 }

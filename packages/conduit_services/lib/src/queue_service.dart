@@ -23,9 +23,9 @@ extension TurnsQueue on TurnsService {
   QueueState queueGet(String chatId) {
     final session = _sessionOf(chatId);
     if (session == null || session.scope.isDisposed) {
-      return QueueState(chatId: chatId);
+      return _asTold(QueueState(chatId: chatId));
     }
-    return _queueState(session);
+    return _asTold(_queueState(session));
   }
 
   /// `queue.get`: [queueGet], and of a chat with no scope whether a stored
@@ -37,15 +37,75 @@ extension TurnsQueue on TurnsService {
     final account = AccountScope.capture(_container);
     final stored = await readStoredConversation(_container, chatId);
     account.require('reading the queue');
-    final state = queueGet(chatId);
-    if (stored == null || hasScope(chatId)) return state;
+    if (stored == null || hasScope(chatId)) return queueGet(chatId);
     final facts = storedReplyFacts(
-      stored.messages,
+      withAnswerServerWrites(
+        _container,
+        chatId,
+        stored.messages,
+        ownerId: stored.userId,
+      ),
       userId: _container.read(currentUserProvider2)?.id,
       ownerId: stored.userId,
       states: _queuedCompletions?.answersOf(chatId) ?? const {},
     );
-    return state.copyWith(answering: facts.answering, stop: facts.stop);
+    return _asTold(
+      QueueState(
+        chatId: chatId,
+        answering: facts.answering,
+        stop: facts.stop,
+        // Not beside the Stop of one that a crash left running: nothing would send
+        // what is queued behind it.
+        offer:
+            facts.stop &&
+            serverWritesAnswerIn(
+              _container,
+              chatId,
+              stored.messages,
+              ownerId: stored.userId,
+            ),
+      ),
+    );
+  }
+
+  /// Done once the copies of queued files that are being made are.
+  Future<void> queuedCopiesMade() async {
+    while (_copying.isNotEmpty) {
+      await Future.wait([..._copying.values]);
+    }
+  }
+
+  /// `queue.add`, answered once the message is stored, where it can be: until
+  /// then only the window has it. [QueueState.kept] says whether it is. The queue
+  /// is told as it is by then.
+  Future<QueueState> queueAddStored(QueueAdd request) async {
+    final told = _toldElsewhere.contains(request.chatId);
+    if (told) await _queuedUntilLookedAt(request);
+    final QueueState state;
+    try {
+      state = await queueAddToShown(request);
+    } catch (_) {
+      if (told) _publishAnswering(request.chatId);
+      rethrow;
+    }
+    final session = _sessionOf(request.chatId);
+    if (session == null || session.root || session.scope.isDisposed) {
+      return state;
+    }
+    final scope = session.scope.container;
+    if (scope.read(activeChatDraftQueueProvider) case final queue?
+        when scope.read(queueIsKeptProvider)) {
+      final kept = await scope
+          .read(chatDraftQueueProvider.notifier)
+          .allKept(queue.id);
+      if (session.scope.isDisposed) return state.copyWith(kept: kept);
+      final now = _publishQueue(session);
+      return now.copyWith(
+        kept: now.kept && kept,
+        firstInSession: state.firstInSession,
+      );
+    }
+    return state;
   }
 
   /// `queue.add`: [queueAdd], its context and held files judged for the model the
@@ -132,6 +192,7 @@ extension TurnsQueue on TurnsService {
       final state = _enqueue(session, request, model: model);
       _queuedFiles.addAll(held.keys);
       _directFiles?.queuedIn(request.chatId, held.keys);
+      _copyQueued(session, held.values);
       return state;
     } on RpcError {
       tray.clearAll();
@@ -213,6 +274,7 @@ extension TurnsQueue on TurnsService {
         debugMessage: 'the answer ended before the message was queued',
       );
     }
+    if (request.fromDraft) queue.takeFromDraft(draft.id);
     final first = queue.takeLifetimeNotice();
     return _publishQueue(session, force: true).copyWith(firstInSession: first);
   }
@@ -403,6 +465,9 @@ extension TurnsQueue on TurnsService {
     final facts = scope.read(composerBusyFactsProvider);
     final busy = QueueState(
       chatId: chatId,
+      kept:
+          scope.read(queueIsKeptProvider) &&
+          !scope.read(queueLacksOneProvider),
       offer: facts.queue,
       answering: facts.answering,
       stop: facts.stop,
@@ -511,7 +576,7 @@ extension TurnsQueue on TurnsService {
     if (session.scope.isDisposed) {
       return QueueState(chatId: session.chatId ?? '');
     }
-    final state = _queueState(session);
+    final state = _asTold(_queueState(session));
     if (state.drafts.isNotEmpty) {
       session.linger?.cancel();
     } else if (session.lastQueue?.drafts.isNotEmpty ?? false) {
@@ -625,7 +690,10 @@ extension TurnsQueue on TurnsService {
                 files?.attachmentIds ?? fileIds,
                 attachmentStates: files?.states ?? attachmentStates,
                 filesModelId: files == null ? null : (shown ?? model).id,
-                toolIds: toolIds,
+                // What rests goes by the model that answers, set since.
+                toolIds: shown == null || session.scope.isDisposed
+                    ? toolIds
+                    : toolIdsInUseFor(scope.read, shown),
                 contextAttachments: contextAttachments,
                 onPlaceholder: onPlaceholder,
                 onAssistantPlaceholderCreated: onAssistantPlaceholderCreated,
@@ -693,7 +761,7 @@ extension TurnsQueue on TurnsService {
     ChatSendOwner? askedBy,
     SentMessage? kept,
   }) async {
-    final pending = session.pending;
+    final pending = session.pending?..batch = true;
     final sending = durableSend(
       scope,
       // By the window's model, set only once the batch was admitted.

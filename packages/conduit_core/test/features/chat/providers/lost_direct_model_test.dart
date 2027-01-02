@@ -17,7 +17,7 @@ import 'package:conduit_core/database/mappers/chat_blob_mapper.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
 import 'package:conduit_core/features/chat/providers/attached_files_provider.dart';
 import 'package:conduit_core/features/chat/providers/chat_model_choice.dart'
-    show modelSavedWithChat;
+    show applyChatModelPick, modelSavedWithChat;
 import 'package:conduit_core/features/chat/providers/chat_providers.dart';
 import 'package:conduit_core/features/chat/providers/temporary_chat_save.dart';
 import 'package:conduit_core/features/chat/services/chat_backend_readiness.dart';
@@ -26,7 +26,11 @@ import 'package:conduit_core/features/chat/services/historical_message_regenerat
 import 'package:conduit_core/features/chat/realtime_call/realtime_call_availability.dart';
 import 'package:conduit_core/features/direct_connections/direct_connections.dart';
 import 'package:conduit_core/features/hermes/models/hermes_config.dart';
+import 'package:conduit_core/features/hermes/models/hermes_connection_profile.dart';
 import 'package:conduit_core/features/hermes/models/hermes_model.dart';
+import 'package:conduit_core/features/hermes/services/hermes_local_document_trust_store.dart'
+    show kHermesConnectionIdentityMetadataKey;
+import 'package:conduit_core/features/hermes/providers/hermes_connection_switch_prompt.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_providers.dart';
 import 'package:conduit_core/features/hermes/services/hermes_session_provenance.dart';
 import 'package:conduit_core/features/librechat/models/librechat_model.dart';
@@ -46,6 +50,10 @@ import 'package:conduit_core/ports/database_opener.dart';
 import 'package:conduit_core/providers/app_providers.dart';
 import 'package:conduit_core/providers/backend_mode_providers.dart';
 import 'package:conduit_core/providers/host_ports.dart';
+import 'package:conduit_core/services/connectivity_service.dart'
+    show isOnlineProvider;
+import 'package:conduit_core/utils/model_display_name.dart';
+
 import 'package:conduit_core/services/direct_replay_output.dart'
     show kSavedOnDirectConnectionMetadataKey;
 import 'package:conduit_core/services/api_service.dart';
@@ -64,6 +72,7 @@ import 'package:riverpod/misc.dart' show Override;
 import 'package:riverpod/riverpod.dart';
 import 'package:test/test.dart';
 
+part 'chat_on_device_model_cases.dart';
 part 'lost_direct_model_notes.dart';
 
 const _server = ServerConfig(
@@ -99,7 +108,11 @@ final class _Api extends ApiService {
   Future<List<Model>> getModels({
     bool includeHidden = false,
     ApiAuthSnapshot? authSnapshot,
-  }) async => [_accountDefault, ...more, if (includeHidden) ...hidden];
+  }) async => away
+      ? throw StateError('no way to the server')
+      : [_accountDefault, ...more, if (includeHidden) ...hidden];
+
+  static bool away = false;
 
   /// The chat as the server has it, saying nothing of where it is kept.
   @override
@@ -306,6 +319,7 @@ Future<ModelsApp> start({
   required bool signedIn,
   PreferredBackend? primary,
   bool gateway = false,
+  HermesConfigController Function()? hermes,
   AppDatabase? database,
   bool accountStorage = true,
   List<Override> overrides = const [],
@@ -366,9 +380,10 @@ Future<ModelsApp> start({
         appDatabaseProvider.overrideWithValue(null),
       activeConversationProvider.overrideWith(_OpenChat.new),
       hermesConfigProvider.overrideWith(
-        gateway || primary == PreferredBackend.hermes
-            ? _Gateway.new
-            : _Hermes.new,
+        hermes ??
+            (gateway || primary == PreferredBackend.hermes
+                ? _Gateway.new
+                : _Hermes.new),
       ),
       directModelRegistryProvider.overrideWithValue(registry),
       directModelDiscoveryProvider.overrideWith(() => discovery),
@@ -435,6 +450,7 @@ Future<void> refused(
     );
 
 void main() {
+  _onThisDevice();
   _withNotes();
 
   for (final signedIn in [true, false]) {
@@ -1221,7 +1237,18 @@ void main() {
       open(
         app,
         withChatStorageProvenance(
-          _chat('librechat:Sample:kept'),
+          _chat('librechat:Sample:kept').copyWith(
+            messages: [
+              ChatMessage(
+                id: 'answer',
+                role: 'assistant',
+                content: 'Kept.',
+                timestamp: DateTime.utc(2026),
+                model: 'kept',
+                metadata: const {'modelName': 'The keeper'},
+              ),
+            ],
+          ),
           ChatStorageKind.libreChat,
         ),
       );
@@ -1231,6 +1258,10 @@ void main() {
             .read(selectedModelProvider.notifier)
             .show(const Model(id: 'librechat:Sample:kept', name: 'Kept'));
       }
+      // Nor does the page wait for its name.
+      check(
+        app.container.read(openChatModelShownProvider),
+      ).equals((pending: false, own: 'The keeper'));
       await check(
         Future<void>.sync(() => prepareChatTurnBackend(app.container)),
       ).throws<ChatBackendNotReadyException>(

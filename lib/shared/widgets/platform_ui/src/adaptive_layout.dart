@@ -6,6 +6,7 @@ import '../../../theme/theme_extensions.dart' show Alpha;
 import 'foldable_scope.dart';
 import 'system_bar_strip.dart';
 import 'adaptive_controls.dart';
+import 'adaptive_feedback.dart' show NoticesAboveKeyboard, RoomForNotice;
 import 'platform_ui_capabilities.dart';
 import 'package:conduit/shared/widgets/closes_for_chat.dart';
 
@@ -467,22 +468,28 @@ class AdaptiveScaffold extends StatelessWidget {
                     ),
                 ],
               ));
-    return Scaffold(
-      key: scaffoldKey,
-      backgroundColor: backgroundColor,
-      appBar: materialAppBar,
-      body: body,
-      resizeToAvoidBottomInset: resizeToAvoidBottomInset,
-      floatingActionButton: floatingActionButton,
-      bottomNavigationBar: tabBarHidden ? null : bottomBar,
-      extendBodyBehindAppBar: extendBodyBehindAppBar,
-      drawer: drawer,
-      endDrawer: endDrawer,
-      drawerScrimColor: drawerScrimColor,
-      onDrawerChanged: onDrawerChanged,
-      onEndDrawerChanged: onEndDrawerChanged,
-      drawerEnableOpenDragGesture: drawerEnableOpenDragGesture,
-      endDrawerEnableOpenDragGesture: endDrawerEnableOpenDragGesture,
+    return NoticesAboveKeyboard(
+      makesRoomItself: resizeToAvoidBottomInset == false,
+      scaffold: Scaffold(
+        key: scaffoldKey,
+        backgroundColor: backgroundColor,
+        appBar: materialAppBar,
+        body: switch (body) {
+          final body? => RoomForNotice(child: body),
+          null => null,
+        },
+        resizeToAvoidBottomInset: resizeToAvoidBottomInset,
+        floatingActionButton: floatingActionButton,
+        bottomNavigationBar: tabBarHidden ? null : bottomBar,
+        extendBodyBehindAppBar: extendBodyBehindAppBar,
+        drawer: drawer,
+        endDrawer: endDrawer,
+        drawerScrimColor: drawerScrimColor,
+        onDrawerChanged: onDrawerChanged,
+        onEndDrawerChanged: onEndDrawerChanged,
+        drawerEnableOpenDragGesture: drawerEnableOpenDragGesture,
+        endDrawerEnableOpenDragGesture: endDrawerEnableOpenDragGesture,
+      ),
     );
   }
 
@@ -844,6 +851,8 @@ class AdaptiveContextMenuAction {
     this.isDestructive = false,
     this.isDisabled = false,
     this.checked = false,
+    this.takeKeyboard,
+    this.inPlace = false,
   });
 
   final String title;
@@ -856,6 +865,20 @@ class AdaptiveContextMenuAction {
   /// Drawn as a check mark by the Material menu, which draws no [icon]; the
   /// iOS menus say it with theirs.
   final bool checked;
+
+  /// Puts the cursor in the field that [onPressed] shows. Apart from it, as UIKit gives
+  /// the keyboard back to who had it before once its menu is gone: [NativeContextMenu]
+  /// waits for that.
+  final VoidCallback? takeKeyboard;
+
+  /// What it shows stands where the menu's child was: the picture of that, which
+  /// [NativeContextMenu] has over the page, goes at once.
+  final bool inPlace;
+
+  void press() {
+    onPressed();
+    takeKeyboard?.call();
+  }
 }
 
 Future<void> showAdaptiveContextMenu({
@@ -895,7 +918,7 @@ Future<void> showAdaptiveContextMenu({
         ),
     ],
   );
-  if (selected != null) actions[selected].onPressed();
+  if (selected != null) actions[selected].press();
 }
 
 /// [title], with the check mark the Material menus of the seam have.
@@ -935,7 +958,7 @@ class AdaptiveContextMenu extends StatelessWidget {
                   ? null
                   : () {
                       Navigator.of(context, rootNavigator: true).pop();
-                      Future.microtask(action.onPressed);
+                      Future.microtask(action.press);
                     },
               isDestructiveAction: action.isDestructive,
               trailingIcon: action.icon is IconData

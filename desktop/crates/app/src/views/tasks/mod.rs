@@ -51,6 +51,7 @@ use crate::stores::Stores;
 use crate::stores::navigation::AreaItem;
 use crate::views::dates::{Form, format};
 use crate::views::forms;
+use crate::views::status::EndRoom;
 
 /// The list column's width.
 pub const LIST_WIDTH: f32 = 300.;
@@ -305,7 +306,7 @@ impl TasksPane {
         let id = id.to_string();
         cx.spawn(async move |_, cx: &mut AsyncApp| {
             if ask.await {
-                cx.update(|cx| tasks.update(cx, |t, cx| t.delete(&id, cx)));
+                cx.update(|cx| tasks.update(cx, |t, cx| t.delete(&id, &name, cx)));
             }
         })
         .detach();
@@ -396,8 +397,11 @@ impl TasksPane {
                     (_, Some(i)) => i.saturating_sub(1),
                     _ => 0,
                 };
-                self.scroll
-                    .scroll_to_item(next, gpui_kit::ScrollStrategy::Nearest);
+                let bottom = px((next + 1) as f32 * ROW_HEIGHT);
+                if !EndRoom::clear(&self.scroll, bottom, cx) {
+                    self.scroll
+                        .scroll_to_item(next, gpui_kit::ScrollStrategy::Nearest);
+                }
                 self.select(&items[next].id.clone(), cx);
                 // The pane has the keyboard, not the row: say which.
                 crate::views::a11y::announce_row(&items[next].name, next, items.len(), cx);
@@ -481,12 +485,16 @@ impl TasksPane {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let items = self.summaries(cx);
+        let more = self.stores.tasks.read(cx).list.as_ref();
+        let more = more.is_some_and(|l| l.has_more);
         range
             .map(|i| {
                 if let Some(task) = items.get(i) {
                     self.row(task, i, window, cx)
-                } else {
+                } else if more && i == items.len() {
                     self.more_row(cx)
+                } else {
+                    div().into_any_element()
                 }
             })
             .collect()
@@ -568,6 +576,7 @@ impl TasksPane {
         let menu_task = task.clone();
         div()
             .id(ElementId::NamedInteger("tasks-row".into(), index as u64))
+            .debug_selector(|| format!("page-row-{index}"))
             .role(Role::Row)
             .aria_label(SharedString::from(label))
             .aria_selected(selected)
@@ -793,6 +802,7 @@ impl TasksPane {
         if list.has_more {
             sizes.push(size(px(LIST_WIDTH), px(MORE_HEIGHT)));
         }
+        sizes.extend(EndRoom::row(LIST_WIDTH, cx));
         let _ = count;
         div()
             .flex_1()
@@ -938,7 +948,6 @@ impl TasksPane {
                 .into_any_element();
         };
         let progress = store.progress.get(&id).cloned();
-        let busy = store.busy;
         let runs = store.runs.clone();
         let runs_more = store.runs_more;
         let runs_loading = store.runs_loading;
@@ -996,7 +1005,7 @@ impl TasksPane {
                                     l.scheduled_task_active_label(),
                                     summary.active,
                                 )
-                                .disabled(busy || running)
+                                .disabled(running)
                                 .on_click(Rc::new({
                                     let on = summary.active;
                                     move |_, _, cx| {
@@ -1016,7 +1025,7 @@ impl TasksPane {
                     .child(
                         Button::new("tasks-run", l.scheduled_task_run_now())
                             .icon(IconName::Play)
-                            .disabled(running || busy)
+                            .disabled(running)
                             .on_click(Rc::new(move |_, _, cx| {
                                 let id = run_id.clone();
                                 let _ = run_e.update(cx, |p, cx| p.run(&id, cx));
@@ -1034,7 +1043,6 @@ impl TasksPane {
                     .child(
                         Button::new("tasks-delete", l.desktop_delete_ellipsis())
                             .danger()
-                            .disabled(busy)
                             .on_click(Rc::new(move |_, window, cx| {
                                 let id = delete_id.clone();
                                 let _ = delete_e.update(cx, |p, cx| p.delete(&id, window, cx));
@@ -1093,6 +1101,7 @@ impl TasksPane {
                     .max_w(px(680.))
                     .px(px(28.))
                     .py(px(20.))
+                    .pb(px(20.) + crate::views::status::EndRoom::of(cx))
                     .flex()
                     .flex_col()
                     .gap(px(18.))

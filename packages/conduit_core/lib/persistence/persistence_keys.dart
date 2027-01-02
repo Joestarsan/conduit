@@ -1,13 +1,10 @@
 /// Keys previously stored in SharedPreferences. Centralized so Hive-based
 /// storage and migration logic stay aligned.
 final class PreferenceKeys {
-  static const String reduceMotion = 'reduce_motion';
-  static const String animationSpeed = 'animation_speed';
   static const String disableHapticsWhileStreaming =
       'disable_haptics_while_streaming';
   static const String citationShowTitles = 'citation_show_titles';
   static const String citationBackground = 'citation_background';
-  static const String highContrast = 'high_contrast';
   static const String computerEnabled = 'computer_enabled';
   static const String showComposerNotesButton = 'show_composer_notes_button';
   static const String showModelNameInComposer = 'show_model_name_in_composer';
@@ -15,6 +12,9 @@ final class PreferenceKeys {
   /// Device-wide: whether the Hermes chat list shows scheduled job runs.
   static const String hermesShowScheduledSessions =
       'hermes_show_scheduled_sessions_v1';
+
+  /// Device-wide: whether the Hermes chats stand under their projects.
+  static const String hermesGroupByProject = 'hermes_group_by_project_v1';
 
   static const String darkMode = 'dark_mode';
   static const String slidingSidebarEnabled = 'sliding_sidebar_enabled';
@@ -26,6 +26,11 @@ final class PreferenceKeys {
       'openrouter_image_generation_model_v1';
   static const String voiceLocaleId = 'voice_locale_id';
   static const String voiceHoldToTalk = 'voice_hold_to_talk';
+
+  /// Per account ([BegunShells]).
+  static const String terminalShellsBegun = 'terminal_shells_begun';
+  static const String assistantCallEndsAfterAnswer =
+      'assistant_call_ends_after_answer';
   static const String voiceAutoSendFinal = 'voice_auto_send_final';
   static const String readFinishedAnswers = 'read_finished_answers_v1';
   static const String voiceBargeInEnabled = 'voice_barge_in_enabled';
@@ -124,6 +129,11 @@ final class PreferenceKeys {
   static const String lastSeenReleaseVersion = 'last_seen_release_version_v1';
   static const String releaseNotesExistingInstallAtBootstrap =
       'release_notes_existing_install_at_bootstrap_v1';
+
+  /// Written by 4.5.0 and later, at the first start: whether an older version
+  /// was in use without recording itself was looked at, and is not again.
+  static const String releaseNotesUnrecordedUseChecked =
+      'release_notes_unrecorded_use_checked_v1';
   static const String releaseNotesBannerPreviousVersion =
       'release_notes_banner_previous_version_v1';
   static const String serverVersionWarningDismissed =
@@ -265,6 +275,12 @@ final class PreferenceKeys {
   /// which no Hermes session list returns.
   static const String hermesSetAsideSessions = 'hermes_set_aside_sessions_v1';
 
+  /// Which project each listed Hermes chat is in, by connection.
+  static const String hermesProjectPlaces = 'hermes_project_places_v1';
+
+  /// The projects closed in the Hermes list, by connection.
+  static const String hermesClosedProjects = 'hermes_closed_projects_v1';
+
   /// Keyed by origin, not by saved connection: the WebView cookie store is
   /// process-global, so two connections on one origin share dashboard cookies.
   static const String hermesDashboardCookieIdentities =
@@ -323,6 +339,7 @@ final class PreferenceKeys {
   /// [drawerShowRecent]).
   static const String notesListShowPinned = 'notes_list_show_pinned';
   static const String notesListShowRecent = 'notes_list_show_recent';
+  static const String libraryShowsArtifacts = 'library_shows_artifacts';
 
   /// Bots section visibility in the sidebar Hermes tab.
   static const String hermesShowBots = 'hermes_show_bots';
@@ -351,6 +368,10 @@ final class PreferenceKeys {
   /// `caches` box (it needs a synchronous read). Combined with a safe-encoded
   /// server id: `transport_options:<safeServerId>`.
   static const String transportOptionsPrefix = 'transport_options';
+
+  /// What an Open WebUI account may do, as its server last said, and to whom
+  /// (stored per account): for the time until the server says it again.
+  static const String accountPermissions = 'account_permissions_v1';
 
   /// The chats an Open WebUI MCP server's form waits in, by when the server
   /// stops waiting (chat id to milliseconds since the epoch), so a relaunch

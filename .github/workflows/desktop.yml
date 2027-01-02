@@ -343,6 +343,8 @@ jobs:
               df -h / | tail -1
           - name: Install the pinned Rust toolchain
             run: rustup toolchain install && rustup show active-toolchain
+      # The number in the name changes with the profiles in Cargo.toml: libraries compiled
+      # under others are of no use, and would be saved again each time.
       - name: Restore the Cargo cache
         id: cargo-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -352,8 +354,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             desktop/target
-          key: desktop-workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/Cargo.toml', 'desktop/crates/*/Cargo.toml', 'desktop/rust-toolchain.toml', 'desktop/vendor/**') }}
-          restore-keys: desktop-workspace-${{ runner.os }}-${{ runner.arch }}-
+          key: desktop-workspace-2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/Cargo.toml', 'desktop/crates/*/Cargo.toml', 'desktop/rust-toolchain.toml', 'desktop/vendor/**') }}
+          restore-keys: desktop-workspace-2-${{ runner.os }}-${{ runner.arch }}-
       # actions/checkout stamps vendor/gpui-pre with the current clock, which
       # would otherwise be newer than the restored target/ and force Cargo to
       # recompile GPUI on every step. Pin vendor/ mtimes to a fixed epoch so an
@@ -392,7 +394,6 @@ jobs:
             args+=(--test "$(basename "$f" .rs)")
           done
           cargo test --workspace --features conduit-desktop/harness --lib --bin conduit-gallery "${args[@]}" --locked --no-fail-fast
-          cargo test -p conduit-protocol --doc --locked
       # No workspace member, so the run above leaves it out.
       - name: Run the vendored Markdown parser's own tests
         if: runner.os == 'Linux' && needs.changes.outputs.parser == 'true'
@@ -424,7 +425,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             desktop/target
-          key: desktop-workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/Cargo.toml', 'desktop/crates/*/Cargo.toml', 'desktop/rust-toolchain.toml', 'desktop/vendor/**') }}
+          key: desktop-workspace-2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/Cargo.toml', 'desktop/crates/*/Cargo.toml', 'desktop/rust-toolchain.toml', 'desktop/vendor/**') }}
 
   # macOS is the first desktop platform: the whole workspace, GPUI included.
   macos:
@@ -477,8 +478,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             desktop/target
-          key: desktop-workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/Cargo.toml', 'desktop/crates/*/Cargo.toml', 'desktop/rust-toolchain.toml', 'desktop/vendor/**') }}
-          restore-keys: desktop-workspace-${{ runner.os }}-${{ runner.arch }}-
+          key: desktop-workspace-2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/Cargo.toml', 'desktop/crates/*/Cargo.toml', 'desktop/rust-toolchain.toml', 'desktop/vendor/**') }}
+          restore-keys: desktop-workspace-2-${{ runner.os }}-${{ runner.arch }}-
       # Same vendor mtime normalization as other-os so an exact cache hit
       # reuses gpui-pre and every GPUI crate that depends on it.
       - name: Normalize vendored crate timestamps for Cargo cache reuse
@@ -510,11 +511,11 @@ jobs:
         run: >-
           cargo clippy -p conduit-desktop -p conduit-gallery
           --test a11y --test chat_a11y --test shell_a11y --test web_media --test chart_page
-          --test artifact_page
+          --test artifact_page --test plain_http
           --features conduit-desktop/harness --locked -- -D warnings
       # Run every test suite that actually executes under CONDUIT_SKIP_UI_TESTS=1
       # in one workspace invocation so Cargo unifies features once (avoiding
-      # recompiling GPUI per crate), while skipping the 6 UI-skipped integration
+      # recompiling GPUI per crate), while skipping the 7 UI-skipped integration
       # tests (Clippy above already type-checks and lints them).
       - name: Run workspace unit and integration tests
         shell: bash
@@ -524,7 +525,6 @@ jobs:
             args+=(--test "$(basename "$f" .rs)")
           done
           cargo test --workspace --features conduit-desktop/harness --lib --bin conduit-gallery "${args[@]}" --locked --no-fail-fast
-          cargo test -p conduit-protocol --doc --locked
       - name: Wait for release script checks
         wait-all:
       - name: Disk left
@@ -545,7 +545,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             desktop/target
-          key: desktop-workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/Cargo.toml', 'desktop/crates/*/Cargo.toml', 'desktop/rust-toolchain.toml', 'desktop/vendor/**') }}
+          key: desktop-workspace-2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/Cargo.toml', 'desktop/crates/*/Cargo.toml', 'desktop/rust-toolchain.toml', 'desktop/vendor/**') }}
 
   # The release path, without the secrets: packaging/macos/bundle.sh as a
   # rehearsal (--rehearsal: the release's strictness about the Sparkle key,

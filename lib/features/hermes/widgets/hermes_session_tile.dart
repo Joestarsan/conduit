@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:dio/dio.dart' show CancelToken, DioException, DioExceptionType;
 import 'package:material_ui/material_ui.dart';
@@ -12,20 +14,22 @@ import '../../../core/services/haptic_service.dart';
 import '../../../shared/services/navigation_service.dart';
 
 import 'package:conduit_core/utils/debug_logger.dart';
+import 'package:conduit_core/utils/read_settled.dart';
 
 import '../../../l10n/app_localizations.dart';
 import '../../../l10n/app_localizations_en.dart';
+import '../../../shared/utils/chat_action_notices.dart';
 import '../../../shared/utils/conversation_context_menu.dart';
 import '../../../shared/utils/ui_utils.dart';
 import '../../../shared/widgets/sidebar_layout_contract.dart';
 import '../../../shared/widgets/themed_dialogs.dart';
 
-import 'package:conduit_core/features/chat/composer/draft_boxes.dart';
 import 'package:conduit_core/features/chat/providers/chat_providers.dart'
-    show isChatStreamingProvider;
+    show isChatStreamingProvider, openHermesChat;
 
 import '../../navigation/providers/chat_back_provider.dart';
 import '../../navigation/widgets/conversation_tile.dart';
+import 'hermes_chat_opening_page.dart';
 import 'hermes_list_load_error.dart' show sayHermesNotOpened;
 
 import 'package:conduit_core/features/chat/views/chat_page_rules.dart'
@@ -49,6 +53,29 @@ import 'package:conduit_core/features/hermes/services/hermes_message_mapper.dart
 import 'package:conduit_core/features/hermes/services/hermes_pending_decision_store.dart';
 import 'package:conduit_core/features/hermes/services/hermes_session_open.dart';
 import 'package:conduit_core/features/hermes/services/hermes_session_provenance.dart';
+import 'package:conduit_core/features/tailscale/services/tailscale_route_refused.dart'
+    show connectionFailureKind;
+
+bool _isOpen(WidgetRef ref, HermesSessionSummary session) => ref.watch(
+  activeConversationProvider.select(
+    (chat) => chat?.id == '$kHermesSessionConversationIdPrefix${session.id}',
+  ),
+);
+
+/// The session is "in progress" when its run is the one currently streaming.
+bool _isGenerating(WidgetRef ref, HermesSessionSummary session) =>
+    ref.watch(hermesActiveSessionProvider) == session.id &&
+    ref.watch(isChatStreamingProvider);
+
+/// Whether [session] has its unread dot, on its row or on the closed project that
+/// holds it.
+bool watchHermesSessionUnread(WidgetRef ref, HermesSessionSummary session) =>
+    hermesSessionShowsUnread(
+      session,
+      selected: _isOpen(ref, session),
+      generating: _isGenerating(ref, session),
+      markingAll: ref.watch(hermesMarkAllReadProvider),
+    );
 
 /// A single Hermes session row, styled to match the chat conversation tiles —
 /// single-line title, selected highlight, and an in-progress spinner while a
@@ -58,16 +85,10 @@ class HermesSessionTile extends ConsumerWidget {
 
   final HermesSessionSummary session;
 
-  String get _localConversationId => 'local:hermes_${session.id}';
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final selected =
-        ref.watch(activeConversationProvider)?.id == _localConversationId;
-    // The session is "in progress" when its run is the one currently streaming.
-    final isGenerating =
-        ref.watch(hermesActiveSessionProvider) == session.id &&
-        ref.watch(isChatStreamingProvider);
+    final selected = _isOpen(ref, session);
+    final isGenerating = _isGenerating(ref, session);
     final isOpening = ref.watch(hermesOpeningSessionIdProvider) == session.id;
 
     return ConduitContextMenu(
@@ -79,13 +100,11 @@ class HermesSessionTile extends ConsumerWidget {
         selected: selected,
         isLoading: isOpening,
         isGenerating: isGenerating,
-        unread: hermesSessionShowsUnread(
-          session,
-          selected: selected,
-          generating: isGenerating,
-          markingAll: ref.watch(hermesMarkAllReadProvider),
-        ),
-        onTap: () => openHermesSession(context, ref, session),
+        unread: watchHermesSessionUnread(ref, session),
+        onTap: () {
+          closeSidebarDrawerIfOverlay(context);
+          unawaited(openHermesSessionOnItsPage(context, session));
+        },
       ),
     );
   }
@@ -136,6 +155,7 @@ class HermesSessionTile extends ConsumerWidget {
     final l10n = AppLocalizations.of(context) ?? AppLocalizationsEn();
     final sessions = ref.read(hermesSessionsProvider.notifier);
     final messenger = Navigator.of(context, rootNavigator: true).context;
+    final isSame = sameHermesConnection(context);
     var hidden = false;
     await runHermesSessionAction(
       context,
@@ -146,7 +166,7 @@ class HermesSessionTile extends ConsumerWidget {
         hidden = true;
       },
     );
-    if (hidden && messenger.mounted) {
+    if (hidden && messenger.mounted && isSame()) {
       UiUtils.showMessage(messenger, l10n.hermesSessionHiddenNotice);
     }
   }
@@ -155,13 +175,29 @@ class HermesSessionTile extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     String owner,
-  ) {
-    return runHermesSessionAction(
+  ) async {
+    final container = ProviderScope.containerOf(context, listen: false);
+    final copied = startHermesSessionCopy(context, session.id);
+    if (copied == null) return;
+    await runHermesSessionAction(
       context,
       AppLocalizations.of(context)!.hermesSessionForkFailed,
-      () {
-        requireHermesSessionOwner(ref, owner);
-        return ref.read(hermesSessionsProvider.notifier).fork(session.id);
+      () async {
+        try {
+          requireHermesSessionOwner(ref, owner);
+          final copy = await ref
+              .read(hermesSessionsProvider.notifier)
+              .fork(session.id);
+          if (copy == null) return;
+          // It is made, and there once the list, read again for it, has it.
+          try {
+            await readFirstAnswer(container, hermesSessionsProvider);
+          } catch (_) {
+            // The list says itself that it could not be read.
+          }
+        } finally {
+          copied();
+        }
       },
     );
   }
@@ -187,6 +223,16 @@ void requireHermesSessionOwner(WidgetRef ref, String owner) {
   }
 }
 
+/// Whether the Hermes connection in use is still the one in use as this was called.
+/// How a change ended is told only then: another one has nothing to hear of it.
+bool Function() sameHermesConnection(BuildContext context) {
+  final providers = ProviderScope.containerOf(context, listen: false);
+  String inUse() =>
+      hermesConnectionIdentity(providers.read(hermesConfigProvider));
+  final asked = inUse();
+  return () => inUse() == asked;
+}
+
 /// Runs a session change, saying [failureMessage] if it fails instead of
 /// dropping the future (menu callbacks are fire-and-forget).
 Future<void> runHermesSessionAction(
@@ -194,6 +240,9 @@ Future<void> runHermesSessionAction(
   String failureMessage,
   Future<void> Function() action,
 ) async {
+  // The row leaves its list before Hermes has answered.
+  final page = Navigator.of(context, rootNavigator: true).context;
+  final isSame = sameHermesConnection(context);
   try {
     await action();
   } catch (error) {
@@ -202,8 +251,8 @@ Future<void> runHermesSessionAction(
       scope: 'hermes/sessions',
       data: {'errorType': error.runtimeType.toString()},
     );
-    if (context.mounted) {
-      UiUtils.showMessage(context, failureMessage, isError: true);
+    if (page.mounted && isSame()) {
+      UiUtils.showMessage(page, failureMessage, isError: true);
     }
   }
 }
@@ -216,12 +265,13 @@ Future<void> setHermesSessionFlag(
   BuildContext context,
   WidgetRef ref,
   String owner,
-  Future<void> Function(HermesSessionsController sessions) change,
-) {
+  Future<void> Function(HermesSessionsController sessions) change, {
+  String? failure,
+}) {
   final sessions = ref.read(hermesSessionsProvider.notifier);
   return runHermesSessionAction(
     context,
-    _sessionL10n(context).hermesSessionUpdateFailed,
+    failure ?? _sessionL10n(context).hermesSessionUpdateFailed,
     () {
       requireHermesSessionOwner(ref, owner);
       return change(sessions);
@@ -272,7 +322,7 @@ Future<void> deleteHermesSessionAsking(
   if (!confirmed || !context.mounted) return;
   await runHermesSessionAction(context, l10n.hermesSessionDeleteFailed, () {
     requireHermesSessionOwner(ref, owner);
-    return deleteHermesSessionLeavingIt(ref, sessionId);
+    return deleteHermesSession(ref, sessionId);
   });
 }
 
@@ -287,8 +337,10 @@ ConduitContextMenuAction? hermesSessionCommandAction(
 ) {
   final l10n = _sessionL10n(context);
   final owner = hermesSessionOwner(ref);
-  Future<void> flag(Future<void> Function(HermesSessionsController) change) =>
-      setHermesSessionFlag(context, ref, owner, change);
+  Future<void> flag(
+    Future<void> Function(HermesSessionsController) change, {
+    String? failure,
+  }) => setHermesSessionFlag(context, ref, owner, change, failure: failure);
   return switch (item) {
     ChatPageMoreItem.pin || ChatPageMoreItem.unpin => ConduitContextMenuAction(
       cupertinoIcon: item == ChatPageMoreItem.unpin
@@ -337,6 +389,9 @@ ConduitContextMenuAction? hermesSessionCommandAction(
           : l10n.markAsUnread,
       onSelected: () => flag(
         (s) => s.setUnread(session, item == ChatPageMoreItem.markUnread),
+        failure: item == ChatPageMoreItem.markRead
+            ? l10n.hermesMarkAllReadPartly(1)
+            : null,
       ),
       item: item,
     ),
@@ -364,7 +419,10 @@ ConduitContextMenuAction? hermesSessionCommandAction(
 /// Deletes a Hermes session and leaves its chat where it is the open one
 /// ([deleteHermesSessionLeavingIt]).
 Future<void> deleteHermesSession(WidgetRef ref, String sessionId) =>
-    deleteHermesSessionLeavingIt(ref, sessionId);
+    deleteHermesSessionLeavingIt(
+      ProviderScope.containerOf(ref.context, listen: false),
+      sessionId,
+    );
 
 /// How an open asked for by id went.
 enum HermesSessionOpenOutcome {
@@ -414,6 +472,7 @@ Future<HermesSessionOpenOutcome> openHermesSessionSaying(
   WidgetRef ref,
   HermesSessionSummary session, {
   bool Function()? stillWanted,
+  void Function(Object error)? onFailed,
   HermesBot? bot,
   String? botAvatar,
   ({int epoch, CancelToken cancelToken})? begun,
@@ -427,6 +486,7 @@ Future<HermesSessionOpenOutcome> openHermesSessionSaying(
     botAvatar: botAvatar,
     begun: begun,
     stillWanted: stillWanted,
+    onFailed: onFailed,
   );
   return context.mounted ? outcome : HermesSessionOpenOutcome.overtaken;
 }
@@ -512,7 +572,7 @@ void endHermesOpenUnread(
 /// ref, such as a tapped notification. Says how its own attempt went: opened
 /// only when it committed this session; overtaken when a newer open, the
 /// person going elsewhere ([stillWanted]) or a connection edit came first;
-/// failed otherwise.
+/// failed otherwise. [onFailed] tells why in place of a message.
 Future<HermesSessionOpenOutcome> openHermesSessionReading(
   BuildContext context,
   T Function<T>(ProviderListenable<T> provider) read,
@@ -522,6 +582,7 @@ Future<HermesSessionOpenOutcome> openHermesSessionReading(
   String? botAvatar,
   List<Map<String, dynamic>>? transcript,
   bool Function()? stillWanted,
+  void Function(Object error)? onFailed,
   ({int epoch, CancelToken cancelToken})? begun,
 }) async {
   // Held rather than read again: the tile that started this can leave the
@@ -603,11 +664,14 @@ Future<HermesSessionOpenOutcome> openHermesSessionReading(
         scope: 'hermes/sessions',
         data: {
           'errorType': error.runtimeType.toString(),
+          'kind': ?connectionFailureKind(error),
           if (error is HermesDesktopRpcException) 'rpcCode': error.code,
           if (error is DioException) 'httpStatus': error.response?.statusCode,
         },
       );
-      if (context.mounted) {
+      if (onFailed != null) {
+        onFailed(error);
+      } else if (context.mounted) {
         sayHermesNotOpened(
           context,
           error,
@@ -731,10 +795,6 @@ Future<HermesSessionOpenOutcome> openHermesSessionReading(
       read(hermesTranscriptPagingProvider.notifier).clear();
     }
     read(hermesActiveSessionProvider.notifier).set(session.id);
-    // Mark as a manual selection (same as startNewHermesChat) so the default-
-    // model restoration that fires on conversation-open can't race past this
-    // and overwrite the Hermes model with the user's OWUI default.
-    read(isManualModelSelectionProvider.notifier).set(true);
 
     final now = DateTime.now();
     // `local:` prefix keeps the OpenWebUI socket/Drift machinery out of this chat
@@ -758,10 +818,7 @@ Future<HermesSessionOpenOutcome> openHermesSessionReading(
     );
     read(chatBackOpensListProvider.notifier)
         .switchTo(conversation, chatOnScreen: chatPageOnScreen());
-    // Before the model: it would choose another new chat's box to leave.
-    read(draftBoxesProvider).opening(conversation);
-    read(selectedModelProvider.notifier).set(hermesModel);
-    read(activeConversationProvider.notifier).set(conversation);
+    openHermesChat(read, conversation, hermesModel);
 
     if (context.mounted) {
       NavigationService.router.go(Routes.chat);

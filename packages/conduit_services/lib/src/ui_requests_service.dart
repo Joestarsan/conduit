@@ -8,6 +8,28 @@ import 'package:uuid/uuid.dart';
 
 import 'event_bus.dart';
 
+/// What became of the last answer to a question that is put again: it did not arrive
+/// (`failed`), or nothing says whether one did (`unsure`: `given`, with whether the
+/// same one may go [UiRequestDetail.again]). With both, sending it again failed.
+typedef LastAnswer = ({bool failed, bool unsure, bool again, String? given});
+
+const LastAnswer kAnswerFailed = (
+  failed: true,
+  unsure: false,
+  again: false,
+  given: null,
+);
+
+Map<String, dynamic> lastAnswerDetail(LastAnswer? last) => <String, dynamic>{
+  if (last != null && last.failed) UiRequestDetail.failed: true,
+  if (last != null && last.unsure) ...{
+    UiRequestDetail.unconfirmed: last.again
+        ? UiRequestDetail.again
+        : UiRequestDetail.wait,
+    UiRequestDetail.given: ?last.given,
+  },
+};
+
 /// The core asking a person something, answered from any window.
 ///
 /// Implements the core's [UiRequestPort], so the streaming pipeline asks
@@ -22,12 +44,12 @@ import 'event_bus.dart';
 ///
 /// The conservative answer is the default everywhere a person does not
 /// answer: no window open, the last window closed, a timeout. A tool never
-/// runs, and a prompt never gets a value, by omission. The one exception is
-/// what the app's own open chat asks ([askAppHermesApproval],
-/// [askAppMcpApproval], a Hermes question [open]ed held): the app shows it
-/// on its own card too, so it waits
-/// for a person on either, and its request only goes. So does a Hermes approval
-/// asked again because the answer to it was held back ([askHermesApproval]).
+/// runs, and a prompt never gets a value, by omission. Two are never answered
+/// so, and only go: what the app's own open chat asks
+/// ([askAppHermesApproval], [askAppMcpApproval], a Hermes question [open]ed
+/// held), which the app shows on its own card too; and any Hermes approval
+/// ([askHermesApproval]), which waits at Hermes, also for another device, after
+/// the app has quit.
 final class UiRequestsService implements UiRequestPort {
   UiRequestsService(this._events, {Duration? promptTimeout})
     : _promptTimeout = promptTimeout ?? promptLimit {
@@ -48,6 +70,9 @@ final class UiRequestsService implements UiRequestPort {
   final Map<String, ({UiRequest request, Completer<UiResponse> answer})>
   _pending = <String, ({UiRequest request, Completer<UiResponse> answer})>{};
 
+  /// LibreChat's cards whose answer is on its way ([answerIsOver]).
+  final Map<String, UiRequest> _sending = <String, UiRequest>{};
+
   /// Chats' new ids by their old ones (`route.remap`).
   final Map<String, String> _moved = <String, String>{};
 
@@ -64,6 +89,7 @@ final class UiRequestsService implements UiRequestPort {
     _pending.updateAll(
       (_, entry) => (request: _named(entry.request), answer: entry.answer),
     );
+    _sending.updateAll((_, request) => _named(request));
   }
 
   /// [request] with its chat's id of today.
@@ -90,7 +116,7 @@ final class UiRequestsService implements UiRequestPort {
   final Set<String> _answeredByWindow = <String>{};
 
   /// Requests no default settles: those the app's own open chat asked, and
-  /// those asked again as Tailscale held the answer back.
+  /// Hermes approvals.
   final Set<String> _held = <String>{};
 
   /// When each request with a timeout takes its default ([extend] moves it).
@@ -110,8 +136,29 @@ final class UiRequestsService implements UiRequestPort {
     if (entry == null || entry.answer.isCompleted) return false;
     _answeredByWindow.add(response.requestId);
     entry.answer.complete(response);
-    _publishSettled(response.requestId);
+    if (_isSent(entry.request)) {
+      _sending[response.requestId] = entry.request;
+    } else {
+      _publishSettled(response.requestId);
+    }
     return true;
+  }
+
+  /// Whether the answer to [request] goes to LibreChat now: to its only card, or to
+  /// the last of several, which are sent together. The card stays until that is over.
+  static bool _isSent(UiRequest request) {
+    if (request.kind != UiRequestKind.libreChatToolCall &&
+        request.kind != UiRequestKind.libreChatQuestion) {
+      return false;
+    }
+    final progress = request.messageArgs['progress']?.split('/');
+    return progress == null || progress.first == progress.last;
+  }
+
+  /// Takes LibreChat's card [requestId] away, if it stayed while its answer was on its
+  /// way: that was taken, or the card is put again.
+  void answerIsOver(String requestId) {
+    if (_sending.remove(requestId) != null) _publishSettled(requestId);
   }
 
   /// Settles everything with its default once no window is left to ask.
@@ -280,8 +327,8 @@ final class UiRequestsService implements UiRequestPort {
 
   /// Puts [card], one card of a paused LibreChat run in [chatId], to the
   /// windows: a tool call with the decisions its server allows, or a
-  /// question with its choices. [failed] says the answers could not be
-  /// sent, and [heldBack] why, when Tailscale held them back
+  /// question with its choices. [last] says what became of the last
+  /// answers, and [heldBack] why, when Tailscale held them back
   /// ([sentOrHeldBack]); [refusal] why the last answer was not taken, with
   /// what was [typed]. [until] completing (the turn ended, another account in
   /// charge) takes the card back. [answered] says whether a window answered, rather
@@ -289,11 +336,13 @@ final class UiRequestsService implements UiRequestPort {
   /// [actionId] is the pause's own (`detail.actionId`): the same for every
   /// card of one pause and each time one is put again, another for another
   /// run's pause, so a window keeps what was typed for a card only with it.
-  Future<({String choice, String? text, bool answered})> askLibreChatPause({
+  /// Once the answer is sent, or is not to be, [answerIsOver] is told of [requestId].
+  Future<({String requestId, String choice, String? text, bool answered})>
+  askLibreChatPause({
     required String chatId,
     required LibreChatPauseCard card,
     String? actionId,
-    bool failed = false,
+    LastAnswer? last,
     Map<String, String>? heldBack,
     LibreChatPauseStep? refusal,
     String? typed,
@@ -302,7 +351,7 @@ final class UiRequestsService implements UiRequestPort {
     final progress = card.count > 1 ? '${card.index + 1}/${card.count}' : null;
     final marks = <String, dynamic>{
       'actionId': ?actionId,
-      if (failed) 'failed': true,
+      ...lastAnswerDetail(last),
       'heldBack': ?heldBack,
       'refusal': ?refusal?.name,
       'typed': ?typed,
@@ -352,7 +401,12 @@ final class UiRequestsService implements UiRequestPort {
         until: until,
       ),
     };
-    return (choice: response.choice, text: response.text, answered: answered);
+    return (
+      requestId: response.requestId,
+      choice: response.choice,
+      text: response.text,
+      answered: answered,
+    );
   }
 
   /// Asks whether an MCP App in a chat may call one of its server's tools,
@@ -395,27 +449,29 @@ final class UiRequestsService implements UiRequestPort {
 
   /// Asks whether a Hermes agent may go on with what it wants to do:
   /// run a command, write a file. [choices] are the agent's own -- `once`,
-  /// `session`, `always`, `deny` -- and unanswered it is denied. A paid
+  /// `session`, `always`, `deny`. A paid
   /// tool's [cost] (`{price, approximate, note, spent, limit, server,
   /// overLimit}`) shows as chips on the card. A folder or a site Hermes
   /// asks to reach comes with its [approvalKind] (`access`, `network`) and,
   /// for a folder, its [access] (`read`, `read_write`), as the core
   /// validated them, so the card words it as one: its [summary] is the
-  /// folder or site. Taken back, denied, once [until] completes.
+  /// folder or site. It waits for a window, also after the last one goes, and
+  /// gives null once [until] completes first: never a default.
   ///
   /// [heldBack]: it is asked again, as Tailscale held the last answer back
-  /// ([sentOrHeldBack]). Somebody has chosen already, so nothing is decided in
-  /// their place any more: it waits for a window, also after the last one goes,
-  /// and gives null once [until] completes first.
+  /// ([sentOrHeldBack]). [last]: what became of the last answer otherwise.
   Future<String?> askHermesApproval({
     required String summary,
+    // How many characters it leaves out.
+    int summaryHidden = 0,
+    bool summaryPartHidden = false,
     required List<String> choices,
     Map<String, dynamic>? cost,
     String? approvalKind,
     String? access,
     Map<String, String>? heldBack,
+    LastAnswer? last,
     String? chatId,
-    Duration? timeout,
     Future<void>? until,
   }) async {
     final (:response, :answered) = await _askReadingWho(
@@ -426,16 +482,19 @@ final class UiRequestsService implements UiRequestPort {
         'chatId': ?chatId,
         'choices': choices,
         'cost': ?cost,
+        if (summaryHidden > 0) 'summaryHidden': summaryHidden,
+        if (summaryPartHidden) 'summaryPartHidden': true,
         'approvalKind': ?approvalKind,
         'access': ?access,
         'heldBack': ?heldBack,
+        ...lastAnswerDetail(last),
       },
-      defaultChoice: heldBack == null ? 'deny' : 'none',
-      timeout: heldBack == null ? timeout : null,
+      defaultChoice: 'none',
       until: until,
-      held: heldBack != null,
+      held: true,
     );
-    if (heldBack != null && !answered) return null;
+    if (!answered) return null;
+    if (response.choice == UiRequestDetail.again) return last?.given;
     return choices.contains(response.choice) ? response.choice : 'deny';
   }
 
@@ -448,11 +507,15 @@ final class UiRequestsService implements UiRequestPort {
   Future<String?> askAppHermesApproval({
     required String chatId,
     required String summary,
+    // How many characters it leaves out.
+    int summaryHidden = 0,
+    bool summaryPartHidden = false,
     required List<String> choices,
     Map<String, dynamic>? cost,
     String? approvalKind,
     String? access,
     Map<String, String>? heldBack,
+    LastAnswer? last,
     required Future<void> until,
   }) async {
     final choice = await _askForAppChat(
@@ -463,13 +526,17 @@ final class UiRequestsService implements UiRequestPort {
       detail: <String, dynamic>{
         'choices': choices,
         'cost': ?cost,
+        if (summaryHidden > 0) 'summaryHidden': summaryHidden,
+        if (summaryPartHidden) 'summaryPartHidden': true,
         'approvalKind': ?approvalKind,
         'access': ?access,
         'heldBack': ?heldBack,
+        ...lastAnswerDetail(last),
       },
       until: until,
     );
     if (choice == null) return null;
+    if (choice == UiRequestDetail.again) return last?.given;
     final offered = choices.isEmpty ? const <String>['once', 'deny'] : choices;
     return offered.contains(choice) ? choice : 'deny';
   }
@@ -687,7 +754,9 @@ final class UiRequestsService implements UiRequestPort {
       until?.then((_) {
         _held.remove(request.requestId);
         _deadlines.remove(request.requestId)?.cancel();
-        if (_pending.remove(request.requestId) == null) return;
+        if (_pending.remove(request.requestId) == null) {
+          return answerIsOver(request.requestId);
+        }
         _publishSettled(request.requestId);
         if (!answer.isCompleted) {
           answer.complete(
@@ -760,8 +829,12 @@ final class UiRequestsService implements UiRequestPort {
 
   /// Takes back, now, the cards of a paused LibreChat reply in [chatId]
   /// still waiting, each answered with its default (which decides nothing):
-  /// every window is told before anything the caller puts next.
+  /// every window is told before anything the caller puts next. So do those whose
+  /// answer is on its way.
   void withdrawLibreChatCards(String chatId) {
+    for (final MapEntry(key: id, value: request) in _sending.entries.toList()) {
+      if (request.messageArgs['chatId'] == chatId) answerIsOver(id);
+    }
     final waiting = [
       for (final open in _pending.values)
         if ((open.request.kind == UiRequestKind.libreChatToolCall ||

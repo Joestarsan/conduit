@@ -1,12 +1,13 @@
 import 'dart:async';
-import 'dart:ui' show PlatformDispatcher, Offset, Rect;
 
+import 'package:conduit/features/settings/pages/workspace_editor_switch.dart';
 import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
 import 'package:conduit_core/features/workspace/editor/workspace_model_editor_state.dart';
 import 'package:conduit_core/features/workspace/models/workspace_capabilities.dart';
 import 'package:conduit_core/features/workspace/models/workspace_common.dart';
 import 'package:conduit_core/features/workspace/models/workspace_model_draft.dart';
+import 'package:conduit_core/features/workspace/models/workspace_prompt_command.dart';
 import 'package:conduit_core/features/workspace/models/workspace_resources.dart';
 import 'package:conduit_core/features/workspace/providers/workspace_capabilities_provider.dart';
 import 'package:conduit_core/features/workspace/providers/workspace_model_relationships.dart';
@@ -25,10 +26,15 @@ import '../../workspace/widgets/workspace_access_grants.dart'
     show workspaceAccessSummary;
 import '../settings_page_module.dart';
 import '../settings_pages.dart';
+import 'first_read.dart';
 import 'workspace_access_settings_pages.dart';
+import 'workspace_item_delete.dart';
+import 'workspace_model_labels.dart';
 import 'workspace_page_ids.dart';
+import 'workspace_share_origin.dart';
 import 'workspace_settings_pages.dart'
     show workspaceExportControllerProvider, workspaceSectionCapabilities;
+import 'workspace_tags_section.dart';
 
 /// A model's editor while its page is open: the account it opened for, the
 /// model's state, and the text typed into its fields.
@@ -46,7 +52,7 @@ final class WorkspaceModelEditor {
   bool loadFailed = false;
   WorkspaceModelFieldText text = const WorkspaceModelFieldText();
   bool busy = false;
-
+  final active = WorkspaceEditorSwitch();
   /// What the editor last said, and whether it went wrong.
   String? notice;
   bool noticeIsError = true;
@@ -58,6 +64,13 @@ final class WorkspaceModelEditor {
   options = {};
   final Set<WorkspaceModelRelationshipKind> optionsLoading = {};
   final Set<WorkspaceModelRelationshipKind> optionsFailed = {};
+  final functions = {
+    for (final kind in WorkspaceModelRelationshipKind.values)
+      kind: FirstRead<List<WorkspaceFunctionRef>>(),
+  };
+
+  /// Typed by hand, a new model's id no longer follows its name.
+  bool idTyped = false;
 
   bool get isCreate => key == workspaceNewKey;
   bool get readOnly => state?.readOnly ?? true;
@@ -74,6 +87,9 @@ final class WorkspaceModelEditor {
   void dispose() {
     state?.dispose();
     state = null;
+    for (final read in functions.values) {
+      read.close();
+    }
   }
 }
 
@@ -94,44 +110,6 @@ WorkspaceModelFieldText _withText(
   params: field == 'params' ? value : text.params,
   builtinTools: field == 'builtin' ? value : text.builtinTools,
 );
-
-/// What model capability [key] is called. A capability a newer server adds
-/// reads as its key.
-String workspaceModelCapabilityLabel(AppLocalizations l10n, String key) =>
-    switch (key) {
-      'vision' => l10n.workspaceModelCapabilityVision,
-      'file_upload' => l10n.workspaceModelCapabilityFileUpload,
-      'web_search' => l10n.webSearch,
-      'image_generation' => l10n.imageGeneration,
-      'code_interpreter' => l10n.codeInterpreter,
-      'citations' => l10n.workspaceModelCapabilityCitations,
-      'usage' => l10n.workspaceModelCapabilityUsage,
-      _ => key,
-    };
-
-String _relationshipTitle(
-  AppLocalizations l10n,
-  WorkspaceModelRelationshipKind kind,
-) => switch (kind) {
-  WorkspaceModelRelationshipKind.knowledge => l10n.workspaceModelKnowledge,
-  WorkspaceModelRelationshipKind.tools => l10n.workspaceModelTools,
-  WorkspaceModelRelationshipKind.skills => l10n.workspaceModelSkills,
-  WorkspaceModelRelationshipKind.filters => l10n.workspaceModelFilters,
-  WorkspaceModelRelationshipKind.defaultFilters =>
-    l10n.workspaceModelDefaultFilters,
-  WorkspaceModelRelationshipKind.actions => l10n.workspaceModelActions,
-};
-
-String _relationshipSymbol(WorkspaceModelRelationshipKind kind) =>
-    switch (kind) {
-      WorkspaceModelRelationshipKind.knowledge => 'books.vertical',
-      WorkspaceModelRelationshipKind.tools => 'wrench.and.screwdriver',
-      WorkspaceModelRelationshipKind.skills => 'graduationcap',
-      WorkspaceModelRelationshipKind.filters =>
-        'line.3.horizontal.decrease.circle',
-      WorkspaceModelRelationshipKind.defaultFilters => 'checklist',
-      WorkspaceModelRelationshipKind.actions => 'bolt',
-    };
 
 String workspaceModelRelationshipPageId(
   WorkspaceModelRelationshipKind kind,
@@ -207,11 +185,13 @@ NativeSheetDetailConfig buildWorkspaceModelPage(
     title: editor.isCreate
         ? l10n.workspaceModelNewTitle
         : (name.isEmpty ? fallbackTitle : name),
-    confirmActionId: readOnly ? null : workspaceRowId('model-save', key),
+    confirmActionId: readOnly || editor.active.isTurning
+        ? null
+        : workspaceRowId('model-save', key),
     confirmActionLabel: l10n.save,
     discardPrompt: readOnly ? null : nativeDiscardPrompt(l10n),
     edited: editor.edited,
-    busy: editor.busy,
+    busy: editor.busy && !editor.active.isTurning,
     announcement: editor.notice,
     sections: [
       if (editor.notice != null)
@@ -246,17 +226,19 @@ NativeSheetDetailConfig buildWorkspaceModelPage(
             avatarBytes: avatar,
             avatarName: avatar == null ? null : name,
           ),
-          if (!locked)
+          if (!readOnly)
             NativeSheetItemConfig(
               id: workspaceRowId('model-image-pick', key),
+              disabled: editor.busy,
               title: l10n.workspaceModelChangeImage,
               sfSymbol: 'photo.badge.plus',
               accent: true,
               showsDisclosure: false,
             ),
-          if (!locked && draft.profileImageUrl != null)
+          if (!readOnly && draft.profileImageUrl != null)
             NativeSheetItemConfig(
               id: workspaceRowId('model-image-remove', key),
+              disabled: editor.busy,
               title: l10n.workspaceModelRemoveImage,
               sfSymbol: 'xmark.circle',
               showsDisclosure: false,
@@ -306,12 +288,17 @@ NativeSheetDetailConfig buildWorkspaceModelPage(
                       ? null
                       : option.subtitle,
                 ),
+              // Chosen, but not one this account may use.
+              if (draft.baseModelId?.trim() case final chosen?
+                  when chosen.isNotEmpty &&
+                      !(baseModels?.any((base) => base.id == chosen) ?? true))
+                NativeSheetOptionConfig(id: chosen, label: chosen),
             ],
           ),
           if (!readOnly && baseModels == null && baseModelsFailed)
             NativeSheetItemConfig(
               id: workspaceRowId('model-base-retry', key),
-              title: l10n.workspaceLoadFailed,
+              title: l10n.unableToLoadModels,
               subtitle: l10n.workspaceRetry,
               sfSymbol: 'exclamationmark.triangle',
               showsDisclosure: false,
@@ -324,35 +311,16 @@ NativeSheetDetailConfig buildWorkspaceModelPage(
           ),
         ],
       ),
-      NativeSheetSectionConfig(
+      workspaceTagsSection(
+        l10n,
+        pageId: pageId,
+        kind: 'model',
+        editorKey: key,
         title: l10n.workspaceModelTags,
-        items: [
-          for (final tag in draft.tags)
-            NativeSheetItemConfig(
-              id: '$pageId-tag-${Uri.encodeComponent(tag)}',
-              title: tag,
-              sfSymbol: 'tag',
-              kind: NativeSheetItemKind.info,
-              rowActions: [
-                if (!locked)
-                  NativeSheetRowAction(
-                    id: workspaceRowId('model-tag-remove', key, tag),
-                    label: l10n.delete,
-                    sfSymbol: 'trash',
-                    destructive: true,
-                  ),
-              ],
-            ),
-          if (!locked)
-            NativeSheetItemConfig(
-              id: workspaceRowId('model-tag-add', key),
-              title: l10n.workspaceModelTagsHint,
-              sfSymbol: 'plus.circle',
-              kind: NativeSheetItemKind.textField,
-              value: '',
-              placeholder: l10n.workspaceModelTagsHint,
-            ),
-        ],
+        add: l10n.workspaceModelTagsHint,
+        tags: draft.tags,
+        readOnly: readOnly,
+        busy: editor.busy,
       ),
       NativeSheetSectionConfig(
         title: l10n.workspaceModelSectionPrompt,
@@ -389,9 +357,10 @@ NativeSheetDetailConfig buildWorkspaceModelPage(
                   ),
               ],
             ),
-          if (!locked)
+          if (!readOnly)
             NativeSheetItemConfig(
               id: workspaceRowId('model-suggestion-add', key),
+              disabled: editor.busy,
               title: l10n.workspaceModelAddSuggestion,
               sfSymbol: 'plus.circle',
               kind: NativeSheetItemKind.textField,
@@ -406,11 +375,12 @@ NativeSheetDetailConfig buildWorkspaceModelPage(
           for (final kind in WorkspaceModelRelationshipKind.values)
             NativeSheetItemConfig(
               id: workspaceModelRelationshipPageId(kind, key),
-              title: _relationshipTitle(l10n, kind),
+              disabled: editor.busy,
+              title: workspaceRelationshipTitle(l10n, kind),
               subtitle: (counts[kind] ?? 0) == 0
                   ? l10n.workspaceModelSelectNone
                   : l10n.workspaceModelSelectCount(counts[kind]!),
-              sfSymbol: _relationshipSymbol(kind),
+              sfSymbol: workspaceRelationshipSymbol(kind),
             ),
         ],
       ),
@@ -419,6 +389,7 @@ NativeSheetDetailConfig buildWorkspaceModelPage(
         items: [
           NativeSheetItemConfig(
             id: workspaceAccessPageId(WorkspaceSection.models, key),
+            disabled: editor.busy,
             title: l10n.workspaceModelManageAccess,
             subtitle: workspaceAccessSummary(
               l10n,
@@ -432,6 +403,7 @@ NativeSheetDetailConfig buildWorkspaceModelPage(
         items: [
           NativeSheetItemConfig(
             id: '$workspaceModelAdvancedPagePrefix$key',
+            disabled: editor.busy,
             title: l10n.workspaceModelSectionAdvanced,
             subtitle: state.syncIssue == null
                 ? null
@@ -454,14 +426,12 @@ NativeSheetDetailConfig buildWorkspaceModelPage(
                 disabled: editor.busy,
               ),
             if (state.writeAccess)
-              NativeSheetItemConfig(
-                id: workspaceRowId('model-active', key),
-                title: draft.isActive
-                    ? l10n.workspaceModelDeactivate
-                    : l10n.workspaceModelActivate,
-                sfSymbol: draft.isActive ? 'pause.circle' : 'play.circle',
-                showsDisclosure: false,
-                disabled: editor.busy,
+              editor.active.row(
+                workspaceRowId('model-active', key),
+                said: draft.isActive,
+                activate: l10n.workspaceModelActivate,
+                deactivate: l10n.workspaceModelDeactivate,
+                busy: editor.busy,
               ),
             if (state.writeAccess)
               NativeSheetItemConfig(
@@ -643,7 +613,7 @@ NativeSheetDetailConfig buildWorkspaceModelRelationshipPage(
   final offered = {for (final option in options ?? const []) option.id};
   return NativeSheetDetailConfig(
     id: pageId,
-    title: _relationshipTitle(l10n, kind),
+    title: workspaceRelationshipTitle(l10n, kind),
     items: [
       if (state == null ||
           (options == null && editor.optionsLoading.contains(kind)))
@@ -651,7 +621,7 @@ NativeSheetDetailConfig buildWorkspaceModelRelationshipPage(
       else if (options == null && editor.optionsFailed.contains(kind))
         NativeSheetItemConfig(
           id: workspaceRowId('model-relationship-retry', key, kind.name),
-          title: l10n.workspaceLoadFailed,
+          title: workspaceRelationshipUnread(l10n, kind),
           subtitle: l10n.workspaceRetry,
           sfSymbol: 'exclamationmark.triangle',
           showsDisclosure: false,
@@ -663,7 +633,7 @@ NativeSheetDetailConfig buildWorkspaceModelRelationshipPage(
           workspaceNote(
             '$pageId-empty',
             l10n.workspaceModelRelationshipEmpty,
-            _relationshipSymbol(kind),
+            workspaceRelationshipSymbol(kind),
           ),
         for (final option in options ?? const <WorkspaceRelationshipOption>[])
           NativeSheetItemConfig(
@@ -674,7 +644,7 @@ NativeSheetDetailConfig buildWorkspaceModelRelationshipPage(
             ),
             title: option.label,
             subtitle: option.subtitle,
-            sfSymbol: _relationshipSymbol(kind),
+            sfSymbol: workspaceRelationshipSymbol(kind),
             checked: selected.contains(option.id),
             showsDisclosure: false,
             disabled: locked,
@@ -684,7 +654,7 @@ NativeSheetDetailConfig buildWorkspaceModelRelationshipPage(
             NativeSheetItemConfig(
               id: workspaceRowId('model-relationship', key, '${kind.name}|$id'),
               title: id,
-              sfSymbol: _relationshipSymbol(kind),
+              sfSymbol: workspaceRelationshipSymbol(kind),
               checked: true,
               showsDisclosure: false,
               disabled: locked,
@@ -711,6 +681,7 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
   final Map<String, WorkspaceModelEditor> _editors = {};
   List<WorkspaceRelationshipOption>? _baseModels;
   WorkspaceSessionIdentity? _baseModelsSession;
+  final _baseModelsRead = FirstRead<List<WorkspaceRelationshipOption>>();
   bool _baseModelsLoading = false;
   bool _baseModelsFailed = false;
 
@@ -762,7 +733,7 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
   bool _dropStale(String? key) {
     final editor = key == null ? null : _editors[key];
     if (key == null || editor == null || _current(editor)) return false;
-    _editors.remove(key);
+    _editors.remove(key)?.dispose();
     _access.forget(key);
     return true;
   }
@@ -879,6 +850,7 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
       _ref.invalidate(workspaceBaseModelsProvider);
     }
     _baseModelsGeneration++;
+    _baseModelsRead.close();
     _baseModels = null;
     _baseModelsSession = null;
     _baseModelsFailed = false;
@@ -896,7 +868,11 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
 
   // -- Loading -----------------------------------------------------------------
 
-  Future<void> _load(WorkspaceModelEditor editor) async {
+  /// Not [overEdits], what was typed since stays, and what was read is dropped.
+  Future<void> _load(
+    WorkspaceModelEditor editor, {
+    bool overEdits = true,
+  }) async {
     final l10n = _l10n;
     final id = workspaceIdOfKey(editor.key);
     if (l10n == null || id == null) return;
@@ -924,7 +900,7 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
     editor.loading = false;
     if (summary == null) {
       editor.loadFailed = true;
-    } else {
+    } else if (overEdits || !editor.edited) {
       editor.adopt(_stateFor(summary), from: summary);
     }
     await _applyEditor(l10n, editor);
@@ -955,24 +931,24 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
     _baseModelsReading = session;
     var stale = false;
     try {
-      final listening = _ref.listen(workspaceBaseModelsProvider, (_, _) {});
-      try {
-        final models = await _ref.read(workspaceBaseModelsProvider.future);
-        // Read for an account since gone, or before the list was forgotten:
-        // not the list to keep.
-        if (session == null ||
-            !session.isCurrent(_ref) ||
-            generation != _baseModelsGeneration) {
-          stale = true;
-        } else {
-          _baseModels = models;
-          _baseModelsSession = session;
-        }
-      } finally {
-        listening.close();
+      final models = await _baseModelsRead.read(
+        _ref,
+        workspaceBaseModelsProvider,
+        later: () => unawaited(_loadBaseModels()),
+      );
+      // Read for an account since gone, or before the list was forgotten:
+      // not the list to keep.
+      if (session == null ||
+          !session.isCurrent(_ref) ||
+          generation != _baseModelsGeneration) {
+        stale = true;
+      } else {
+        _baseModels = models;
+        _baseModelsSession = session;
       }
     } catch (error, stackTrace) {
-      if (generation == _baseModelsGeneration) {
+      if (generation == _baseModelsGeneration &&
+          (session?.isCurrent(_ref) ?? false)) {
         _baseModelsFailed = true;
       } else {
         stale = true;
@@ -1011,7 +987,7 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
     editor.optionsLoading.add(kind);
     editor.optionsFailed.remove(kind);
     try {
-      final options = await _readOptions(kind);
+      final options = await _readOptions(editor, kind);
       if (!_current(editor)) return;
       editor.options[kind] = options;
     } catch (error, stackTrace) {
@@ -1045,6 +1021,7 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
   }
 
   Future<List<WorkspaceRelationshipOption>> _readOptions(
+    WorkspaceModelEditor editor,
     WorkspaceModelRelationshipKind kind,
   ) async {
     switch (kind) {
@@ -1090,10 +1067,11 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
       case WorkspaceModelRelationshipKind.filters ||
           WorkspaceModelRelationshipKind.defaultFilters ||
           WorkspaceModelRelationshipKind.actions:
-        final listening = _ref.listen(workspaceFunctionsProvider, (_, _) {});
-        final functions = await _ref
-            .read(workspaceFunctionsProvider.future)
-            .whenComplete(listening.close);
+        final functions = await editor.functions[kind]!.read(
+          _ref,
+          workspaceFunctionsProvider,
+          later: () => unawaited(_loadOptions(editor, kind)),
+        );
         final filters = kind != WorkspaceModelRelationshipKind.actions;
         return [
           for (final item in functions)
@@ -1136,7 +1114,7 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
               buildNativeLoadingDetail(
                 l10n: l10n,
                 id: workspaceModelRelationshipPageId(kind, key),
-                title: _relationshipTitle(l10n, kind),
+                title: workspaceRelationshipTitle(l10n, kind),
               ),
           if (!known.contains(
             workspaceAccessPageId(WorkspaceSection.models, key),
@@ -1193,8 +1171,9 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
       return true;
     }
     final state = editor.state;
-    if (state == null || editor.busy) return true;
     final field = row.field.substring('model-'.length);
+    if (field == 'active') unawaited(_toggleActive(l10n, editor));
+    if (state == null || editor.busy) return true;
     switch (field) {
       case 'name' ||
               'id' ||
@@ -1209,6 +1188,12 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
           when value is String && !editor.readOnly:
         final before = editor.edited;
         editor.text = _withText(editor.text, field, value);
+        if (field == 'id') {
+          editor.idTyped = true;
+        } else if (field == 'name' && editor.isCreate && !editor.idTyped) {
+          final id = WorkspacePromptCommand.slugify(value);
+          editor.text = _withText(editor.text, 'id', id);
+        }
         state.markDirty();
         // Typed on the Advanced page, the editor under it learns of it.
         if (const {
@@ -1220,7 +1205,9 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
           'builtin',
         }.contains(field)) {
           if (before != editor.edited) await _showEdited(l10n, editor);
-        } else if (field == 'name' && !before) {
+        } else {
+          // Each text: several handed over at once wait their turn, and the page
+          // drawn for one still says of the others what it said before.
           await _applyEditor(l10n, editor, withPages: false);
         }
       case 'base' when value is String && !editor.readOnly:
@@ -1261,8 +1248,6 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
             .firstOrNull;
         if (kind != null) await _loadOptions(editor, kind);
       case 'base-retry':
-        // Read afresh: a failed read is not kept as the answer.
-        _ref.invalidate(workspaceBaseModelsProvider);
         await _loadBaseModels();
       case 'image-pick' when !editor.readOnly:
         await _pickImage(l10n, editor);
@@ -1273,8 +1258,6 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
         await _save(l10n, editor);
       case 'clone':
         await _clone(l10n, editor);
-      case 'active':
-        await _toggleActive(l10n, editor);
       case 'hidden':
         await _toggleHidden(l10n, editor);
       case 'export':
@@ -1464,14 +1447,15 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
 
   Future<void> _reload(
     AppLocalizations l10n,
-    WorkspaceModelEditor editor,
-  ) async {
+    WorkspaceModelEditor editor, {
+    bool overEdits = true,
+  }) async {
     final id = workspaceIdOfKey(editor.key);
     if (id == null) return;
     _ref.invalidate(workspaceModelDetailProvider(id));
     final notice = editor.notice;
     final noticeIsError = editor.noticeIsError;
-    await _load(editor);
+    await _load(editor, overEdits: overEdits);
     if (!_current(editor)) return;
     editor
       ..notice = notice
@@ -1511,39 +1495,40 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
     AppLocalizations l10n,
     WorkspaceModelEditor editor,
   ) async {
-    final state = editor.state!;
-    final id = state.draft.id;
-    if (!state.writeAccess || id.isEmpty) return;
-    // Switching on or off reads the model again, so what is typed would go.
+    final state = editor.state;
+    if (state == null || !state.writeAccess || state.draft.id.isEmpty) return;
+    Future<void> draw() => _applyEditor(l10n, editor, withPages: false);
+    final again = editor.active.pressedAgain(
+      _notifier,
+      state.draft.id,
+      _current(editor),
+      draw,
+    );
+    if (again || editor.busy) return;
+    // Switching on or off reads the model again, so what is typed goes, now.
     if (editor.edited) {
-      final answer = await _surface.ask(
-        title: l10n.workspaceEditorDiscardTitle,
-        message: l10n.workspaceEditorDiscardMessage,
-        actions: [
-          NativeSheetAlertAction(
-            'keep',
-            l10n.workspaceEditorKeepEditing,
-            style: NativeSheetAlertStyle.cancel,
-          ),
-          NativeSheetAlertAction(
-            'discard',
-            l10n.workspaceEditorDiscardConfirm,
-            style: NativeSheetAlertStyle.destructive,
-          ),
-        ],
-      );
-      if (answer != 'discard' || !_current(editor)) return;
+      final discards = await mayDiscardEdits(_surface, l10n);
+      if (!discards || !_current(editor)) return;
+      final active = state.draft.isActive;
+      if (editor.summary case final read?) {
+        editor.adopt(_stateFor(read), from: read);
+        editor.state!.draft.isActive = active;
+      }
     }
+    var taken = false;
+    editor.active.begin(!editor.state!.draft.isActive);
     await _operate(
       l10n,
       editor,
-      () => _notifier.toggle(id),
+      () => editor.active.ask(_notifier, state.draft.id, (model) {
+        // The next press can come before the model is read again.
+        editor.state?.draft.isActive = model.isActive;
+        taken = true;
+      }),
       failure: l10n.workspaceModelSaveFailed,
-      done: () async {
-        _say(editor, l10n.workspaceModelSaved, error: false);
-        await _reload(l10n, editor);
-      },
+      done: () async => _say(editor, l10n.workspaceModelSaved, error: false),
     );
+    if (taken && _current(editor)) await _reload(l10n, editor, overEdits: false);
   }
 
   Future<void> _toggleHidden(
@@ -1576,17 +1561,6 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
     }
   }
 
-  Rect? _shareOrigin() {
-    final view = PlatformDispatcher.instance.views.firstOrNull;
-    if (view == null) return null;
-    final size = view.physicalSize / view.devicePixelRatio;
-    return Rect.fromCenter(
-      center: size.center(Offset.zero),
-      width: 1,
-      height: 1,
-    );
-  }
-
   Future<void> _exportOne(
     AppLocalizations l10n,
     WorkspaceModelEditor editor,
@@ -1602,7 +1576,7 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
           .shareJson(
             filename: state.draft.id.isEmpty ? 'model' : state.draft.id,
             data: [state.draft.toForm().toJson()],
-            sharePositionOrigin: _shareOrigin(),
+            sharePositionOrigin: workspaceShareOrigin(),
           );
     } catch (error, stackTrace) {
       DebugLogger.error(
@@ -1621,19 +1595,21 @@ class WorkspaceModelSettingsPages extends SettingsPageModule {
     AppLocalizations l10n,
     WorkspaceModelEditor editor,
   ) async {
-    final state = editor.state!;
-    final id = state.draft.id;
-    if (!state.writeAccess || id.isEmpty) return;
-    await _operate(
+    final WorkspaceModelEditorState(:draft, :writeAccess) = editor.state!;
+    if (!writeAccess || draft.id.isEmpty) return;
+    if (editor.busy || !_current(editor)) return;
+    final session = editor.session!;
+    final deletion = _notifier.delete(draft.id);
+    _editors.remove(editor.key)?.dispose();
+    _access.forget(editor.key);
+    await closeDeletedItem(
+      _surface,
       l10n,
-      editor,
-      () => _notifier.delete(id),
-      failure: l10n.workspaceModelSaveFailed,
-      done: () async {
-        _editors.remove(editor.key)?.dispose();
-        _access.forget(editor.key);
-        await _surface.closeDetail('$workspaceModelPagePrefix${editor.key}');
-      },
+      pageId: '$workspaceModelPagePrefix${editor.key}',
+      name: draft.name,
+      id: draft.id,
+      deletion: deletion,
+      stillIn: () => session.isCurrent(_ref),
     );
   }
 

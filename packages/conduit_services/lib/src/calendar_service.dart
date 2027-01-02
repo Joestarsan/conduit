@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:conduit_core/models/rights_unread.dart';
 import 'package:conduit_core/services/server_said.dart';
 import 'package:conduit_core/features/calendar/calendar_agenda_layout.dart'
     hide CalendarAgendaDay;
@@ -9,11 +10,12 @@ import 'package:conduit_core/features/calendar/calendar_time.dart' as time;
 import 'package:conduit_core/features/calendar/models/calendar_models.dart';
 import 'package:conduit_core/features/calendar/providers/calendar_providers.dart'
     as cal;
-import 'package:conduit_core/providers/app_providers.dart';
 import 'package:conduit_protocol/conduit_protocol.dart';
 import 'package:dio/dio.dart';
 import 'package:riverpod/riverpod.dart';
 
+import 'openwebui_answers.dart';
+import 'server_rules.dart';
 import 'server_said_args.dart';
 import 'event_bus.dart';
 import 'settled.dart';
@@ -39,6 +41,16 @@ final class CalendarService {
   final Map<String, _EditorSession> _editors = <String, _EditorSession>{};
   static const int _maxEditors = 8;
   final Random _random = Random.secure();
+
+  /// New events on their way, by id: how each was refused, if it was, and the
+  /// save that has it last.
+  final Map<String, ({Future<Object?> refusal, Object last})> _making = {};
+
+  /// The invitation answered last.
+  ({String key, CalendarEventModel event, cal.CalendarOwner owner})? _answered;
+
+  /// The event opened last, if a change of it was on its way: as the agenda had it.
+  ({CalendarEventModel event, cal.CalendarOwner owner})? _opened;
 
   cal.CalendarAgenda get _notifier =>
       _container.read(cal.calendarAgendaProvider.notifier);
@@ -136,6 +148,11 @@ final class CalendarService {
   Future<CalendarEventDetail> event(CalendarItemRef ref) async {
     final data = await _requireData();
     final item = _item(data, ref.key);
+    if (_itemOrNull(data, ref.key) case final CalendarEventModel event) {
+      _opened = _notifier.isChanging(event.id)
+          ? (event: event, owner: _owner())
+          : null;
+    }
     final day = _firstDayOf(item, data);
     final dto = _itemDto(item, day, data);
     switch (item) {
@@ -209,7 +226,16 @@ final class CalendarService {
 
   Future<CalendarEventDetail> respond(CalendarRsvpEdit edit) async {
     final data = await _requireData();
-    final event = _storedEvent(data, edit.key);
+    final owner = _owner();
+    final event = switch (_answered) {
+      // Declined, it is in the agenda no more, and can still be answered.
+      final last?
+          when last.key == edit.key && _notifier.isCurrentOwner(last.owner) =>
+        _itemOrNull(data, edit.key) is CalendarEventModel
+            ? _storedEvent(data, edit.key)
+            : last.event,
+      _ => _storedEvent(data, edit.key),
+    };
     final status = switch (edit.answer) {
       'accepted' => CalendarRsvp.accepted,
       'tentative' => CalendarRsvp.tentative,
@@ -220,8 +246,9 @@ final class CalendarService {
       ),
     };
     final stored = await _guard(
-      () => _notifier.respond(event, status, owner: _owner()),
+      () => _notifier.respond(event, status, owner: owner),
     );
+    _answered = (key: edit.key, event: event, owner: owner);
     // A declined invitation leaves the agenda, so the sheet keeps the event
     // it was opened on, with the answer the server stored.
     final dto = _itemDto(event, _firstDayOf(event, data), data);
@@ -291,19 +318,12 @@ final class CalendarService {
     final state = session.stateOf(draft);
     if (state.issues.isNotEmpty) return state;
     final original = draft.original;
-    final saved = await _guard(() async {
-      if (original == null) {
-        return _notifier.createEvent(
-          draft.toCreateForm(zone: session.zone),
-          owner: session.owner,
-        );
-      }
-      return _notifier.updateEvent(
-        original,
-        draft.toUpdate(zone: session.zone),
-        owner: session.owner,
-      );
-    });
+    final saved = await _guard(
+      () => original == null || _notifier.isUnmade(original.id)
+          ? _make(draft, session)
+          : _change(original, draft, session),
+    );
+    if (saved == null) return state.copyWith(saved: true);
     // The editor goes on as an edit of the event saved: what the window typed
     // while this save was out is saved to it next, never made again.
     if (_editors.containsKey(edit.token)) {
@@ -314,29 +334,79 @@ final class CalendarService {
     return state.copyWith(saved: true);
   }
 
+  /// Makes [draft]'s event.
+  Future<CalendarEventModel?> _make(
+    CalendarEventDraft draft,
+    _EditorSession session,
+  ) {
+    final (:event, :made) = _notifier.makeEvent(
+      draft.toCreateForm(zone: session.zone),
+      owner: session.owner,
+    );
+    final save = Object();
+    _making[event.id] = (
+      refusal: made.then<Object?>((_) => null, onError: (Object e) => e),
+      last: save,
+    );
+    return _outcome(event.id, made, save);
+  }
+
+  Future<CalendarEventModel?> _change(
+    CalendarEventModel event,
+    CalendarEventDraft draft,
+    _EditorSession session,
+  ) {
+    final save = Object();
+    if (_making[event.id] case (:final refusal, last: _)) {
+      _making[event.id] = (refusal: refusal, last: save);
+    }
+    return _outcome(
+      event.id,
+      _notifier.updateEvent(
+        event,
+        draft.toUpdate(zone: session.zone),
+        owner: session.owner,
+      ),
+      save,
+    );
+  }
+
+  /// What came of [save]. That event [id] was not made is the last save's to tell,
+  /// which has what was typed in the ones before; null for those, and for one that
+  /// was deleted since, which nobody misses.
+  Future<CalendarEventModel?> _outcome(
+    String id,
+    Future<CalendarEventModel> saving,
+    Object save,
+  ) async {
+    bool isLast() => identical(_making[id]?.last, save);
+    try {
+      final saved = await saving;
+      if (isLast()) _making.remove(id);
+      return saved;
+    } on Object catch (error) {
+      if (!_notifier.isUnmade(id)) {
+        if (isLast()) _making.remove(id);
+        rethrow;
+      }
+      final refusal = await _making[id]?.refusal ?? error;
+      final event = _notifier.unmade(id);
+      if (!isLast()) return null;
+      _making.remove(id);
+      if (event == null) return null;
+      final told = _rpcError(refusal);
+      throw told.copyWith(args: {...told.args, 'notMade': event.key});
+    }
+  }
+
   // ── Helpers ────────────────────────────────────────────────────────────
 
-  /// Whether the account may use the calendar, once the server's config and
-  /// the account's permissions have loaded (both read as no while loading).
-  Future<bool> _available() async {
-    if (_container.read(cal.calendarAvailableProvider)) return true;
-    if (_container.read(apiServiceProvider) == null) return false;
-    // The config answers with its cached copy first and refreshes behind
-    // it, so right after a sign-in the rule can still read the old one.
-    try {
-      await _container
-          .read(backendConfigProvider.notifier)
-          .refresh()
-          .timeout(const Duration(seconds: 10));
-      await readSettled(
-        _container,
-        userPermissionsProvider.future,
-      ).timeout(const Duration(seconds: 10));
-    } on Object {
-      // A failed read leaves the rule at its answer, which is no.
-    }
-    return _container.read(cal.calendarAvailableProvider);
-  }
+  /// Whether the calendar is there for the account ([offeredOrUnread]).
+  Future<bool> _available() => offeredOrUnread(
+    _container,
+    cal.calendarAvailableProvider,
+    switchedOn: (config) => config.enableCalendar,
+  );
 
   _EditorSession _session(String token) =>
       _editors[token] ??
@@ -400,6 +470,12 @@ final class CalendarService {
         args: <String, String>{'reason': 'accountChanged'},
       );
     }
+    if (error is cal.CalendarEventNotMadeException) {
+      return const RpcError(
+        code: ConduitErrorCodes.notFound,
+        args: <String, String>{'reason': 'notFound'},
+      );
+    }
     if (error is cal.CalendarUnavailableException) {
       return const RpcError(
         code: ConduitErrorCodes.unsupported,
@@ -410,6 +486,13 @@ final class CalendarService {
       return RpcError(
         code: ConduitErrorCodes.unauthorized,
         args: <String, String>{'reason': error.denial.name},
+      );
+    }
+    if (error is RightsUnread) {
+      return RpcError(
+        code: failedOrNotReachedCode(error),
+        debugMessage: '$error',
+        retryable: true,
       );
     }
     if (error is DioException) {
@@ -445,9 +528,18 @@ final class CalendarService {
     );
   }
 
+  CalendarAgendaItem? _itemOrNull(cal.CalendarAgendaData data, String key) =>
+      data.items.where((item) => item.key == key).firstOrNull;
+
   CalendarAgendaItem _item(cal.CalendarAgendaData data, String key) {
-    for (final item in data.items) {
-      if (item.key == key) return item;
+    if (_itemOrNull(data, key) case final item?) return item;
+    // Opened in the days it was moved to, which was refused since: those before that.
+    if (_opened case (:final event, :final owner)
+        when event.key == key &&
+            _notifier.isCurrentOwner(owner) &&
+            !_notifier.isUnmade(event.id)) {
+      final before = _notifier.afterChange(event, owner: owner);
+      if (!identical(before, event)) return before;
     }
     throw RpcError(
       code: ConduitErrorCodes.notFound,

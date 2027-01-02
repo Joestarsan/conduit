@@ -19,6 +19,9 @@ LibreChatPendingAction? libreChatPendingActionFor(
 /// [messageId] paused on, with [decisions] for tool calls or [answers] for
 /// questions: only for pause [actionId], the one the user saw.
 ///
+/// Throws [PromptAlreadySettled] where LibreChat says that the pause was over
+/// before; its card goes all the same.
+///
 /// LibreChat resumes only with the settings the turn paused with, so the
 /// body repeats the turn's own request; a turn followed after reopening its
 /// chat never sent one here, and repeats the selected model's instead.
@@ -62,18 +65,42 @@ Future<void> resolveLibreChatPendingAction(
           turn: turn,
           generationCreatedAt: run.generationCreatedAt,
         );
-  final request = streams.resumeAfterAction(body);
+  // Who answers it meanwhile hears the same.
+  late final Future<void> request;
+  request = _resumeLibreChatPause(registry, run, raw, () {
+    return streams.resumeAfterAction(body);
+  }).whenComplete(() {
+    if (identical(run._answering?.request, request)) run._answering = null;
+  });
   run._answering = (action: raw, request: request);
+  return request;
+}
+
+/// [send]s the answer to pause [raw] of [run], whose card goes once it is taken or was
+/// too late ([PromptAlreadySettled]).
+Future<void> _resumeLibreChatPause(
+  LibreChatRunRegistry registry,
+  LibreChatRun run,
+  Map<String, dynamic> raw,
+  Future<void> Function() send,
+) async {
+  var settled = false;
   try {
-    await request;
-  } finally {
-    if (identical(run._answering?.action, raw)) run._answering = null;
+    await send();
+  } on LibreChatApiException catch (error) {
+    // Refused without a code, it says that this pause waits no more: answered,
+    // expired, or another by now. The others name what is in the way.
+    if (error.statusCode != 409 || error.code != null) rethrow;
+    settled = true;
   }
   // The reply goes on now, not when the runner tries the stream again.
   run._endWait?.call();
-  if (!_sameLibreChatPause(run.pendingAction, raw)) return;
-  run.pendingAction = null;
-  registry._publishAwaiting();
+  void over() {
+    if (settled) throw const PromptAlreadySettled();
+  }
+
+  if (!_sameLibreChatPause(run.pendingAction, raw)) return over();
+  registry._waitsOn(run, null);
   final assistant = run.assistant;
   if (assistant != null) run.assistant = _withoutPendingAction(assistant);
   // The caller's ref may be a page's, gone if it closed during the resume;
@@ -81,6 +108,7 @@ Future<void> resolveLibreChatPendingAction(
   registry._ref
       .read(chatMessagesProvider.notifier)
       .updateMessageById(run.assistantMessageId, _withoutPendingAction);
+  over();
 }
 
 /// Whether [a] and [b] are the same pause: one map, or one `actionId` -- a
@@ -89,6 +117,21 @@ bool _sameLibreChatPause(Map<String, dynamic>? a, Map<String, dynamic>? b) {
   if (identical(a, b)) return true;
   final id = a?['actionId'];
   return id is String && id.isNotEmpty && id == b?['actionId'];
+}
+
+/// In the metadata of an answer that is being written: what the person reads at a tool
+/// of it that waits for a sign-in, for as long as one does. Never the link, and never
+/// stored.
+const String kLibreChatSignInWaitKey = 'libreChatSignInWait';
+
+/// [message] with [words] under [kLibreChatSignInWaitKey], or without it.
+ChatMessage _withSignInWait(ChatMessage message, String? words) {
+  final metadata = message.metadata;
+  if (metadata?[kLibreChatSignInWaitKey] == words) return message;
+  return message.copyWith(
+    metadata: {...?metadata, kLibreChatSignInWaitKey: words}
+      ..removeWhere((key, value) => key == kLibreChatSignInWaitKey && value == null),
+  );
 }
 
 ChatMessage _withoutPendingAction(ChatMessage message) {

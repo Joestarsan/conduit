@@ -6,6 +6,9 @@
 //! deleted. Reset… empties the base; failed files can be cleared away. A
 //! connected (external) base is read-only, as on the phone.
 
+mod changes;
+pub mod kept;
+mod server_file;
 mod upload;
 
 use std::path::PathBuf;
@@ -26,24 +29,24 @@ use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, AsyncApp, Context, ElementId, Entity, EventEmitter, ExternalPaths, FontWeight,
-    MouseButton, MouseDownEvent, PathPromptOptions, Role, SharedString, Subscription, Task,
-    WeakEntity, Window, div, px,
+    MouseButton, MouseDownEvent, PathPromptOptions, Role, ScrollHandle, SharedString, Subscription,
+    Task, WeakEntity, Window, div, px,
 };
 
+pub use self::server_file::ServerFileSheet;
 use self::upload::{FileUpload, daemon_file_upload};
 use super::WorkspacePane;
 use super::editor::{self, EditorEvent, Frame, ItemEditor};
 use super::sheets::{SheetField, SheetRun, open_form};
 use crate::actions::SettingsChoice;
 use crate::l10n::{ActiveL10n as _, L10n};
-use crate::shell::sheet::{SheetSpec, present_sheet};
+use crate::shell::sheet::SheetSpec;
 use crate::stores::Stores;
 use crate::stores::navigation::WorkspaceSection;
 use crate::stores::rpc::Rpc;
 use crate::views::forms;
 use crate::views::not_loaded;
-use crate::views::server_files::{ServerFilesEvent, ServerFilesPicker};
-use crate::views::sheet::{self, SheetBody};
+use crate::views::sheet;
 
 /// A file's size as Finder writes it ("12 KB", "3.4 MB").
 pub fn size_text(bytes: i64) -> String {
@@ -93,13 +96,22 @@ pub struct KnowledgeEditor {
     initial: KnowledgeForm,
     /// The folder shown, and what is in it.
     pub files: Option<WorkspaceFiles>,
+    /// [`Self::files`] as last read, without [`Self::changes`].
+    read: Option<WorkspaceFiles>,
+    changes: Vec<changes::Change>,
+    /// How many changes were asked for, and the end of the last of them.
+    changed: u64,
+    last_change: Option<futures::channel::oneshot::Receiver<()>>,
     directory: String,
     /// What runs now ("Uploading 2 files…"), or None.
     pub busy: Option<String>,
     saving: bool,
-    loading: bool,
     submitted: bool,
+    /// Counts the Saves refused for what is missing or wrong: each comes into view.
+    refusals: u64,
+    scroll: ScrollHandle,
     failure: Option<String>,
+    listed: std::rc::Rc<std::cell::RefCell<Option<String>>>,
     files_failure: Option<String>,
     /// The folder opened last couldn't be listed.
     files_unread: bool,
@@ -158,12 +170,18 @@ impl KnowledgeEditor {
             max_size,
             initial: KnowledgeForm::default(),
             files: None,
+            read: None,
+            changes: vec![],
+            changed: 0,
+            last_change: None,
             directory: String::new(),
             busy: None,
             saving: false,
-            loading: false,
             submitted: false,
+            refusals: 0,
+            scroll: ScrollHandle::new(),
             failure: None,
+            listed: Default::default(),
             files_failure: None,
             files_unread: false,
             context_target: None,
@@ -255,10 +273,7 @@ impl KnowledgeEditor {
                 let result = call.await;
                 let _ = this.update(cx, |s, cx| {
                     match result {
-                        Ok(files) => {
-                            s.directory = files.directory_id.clone();
-                            s.files = Some(files);
-                        }
+                        Ok(files) => s.take_files(files),
                         Err(e) => {
                             log::warn!("workspace.files: {e}");
                             s.files_unread = true;
@@ -293,9 +308,7 @@ impl KnowledgeEditor {
                 let l = cx.l10n().clone();
                 match result {
                     Ok(files) => {
-                        s.directory = files.directory_id.clone();
-                        s.files = Some(files);
-                        s.files_unread = false;
+                        s.take_files(files);
                         if let Some(done) = done {
                             s.stores
                                 .toasts
@@ -467,8 +480,7 @@ impl KnowledgeEditor {
             cx.spawn(async move |cx: &mut AsyncApp| match call.await {
                 Ok(files) => {
                     let _ = weak.update(cx, |s, cx| {
-                        s.directory = files.directory_id.clone();
-                        s.files = Some(files);
+                        s.take_files(files);
                         cx.notify();
                     });
                     Ok(())
@@ -501,6 +513,7 @@ impl KnowledgeEditor {
         value: String,
         confirm: String,
         op: Rc<dyn Fn(String) -> WorkspaceRequest>,
+        failed: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -513,13 +526,19 @@ impl KnowledgeEditor {
                 .unwrap_or_default()
                 .trim()
                 .to_string();
-            let call = op(name).send(&rpc);
+            let asked = op(name);
+            // A new folder has no id to show before it is made. A rename shows at once.
+            if !asked.makes_folder() {
+                let failed = failed.clone();
+                let _ = weak.update(cx, |s, cx| s.change(asked, failed, cx));
+                return Task::ready(Ok(()));
+            }
+            let call = asked.send(&rpc);
             let weak = weak.clone();
             cx.spawn(async move |cx: &mut AsyncApp| match call.await {
                 Ok(files) => {
                     let _ = weak.update(cx, |s, cx| {
-                        s.directory = files.directory_id.clone();
-                        s.files = Some(files);
+                        s.take_files(files);
                         cx.notify();
                     });
                     Ok(())
@@ -559,6 +578,7 @@ impl KnowledgeEditor {
                     name,
                 })
             }),
+            String::new(),
             window,
             cx,
         );
@@ -621,6 +641,7 @@ impl KnowledgeEditor {
                         r.filename = Some(name);
                         WorkspaceRequest::File(r)
                     }),
+                    l.workspace_knowledge_file_rename_failed(),
                     window,
                     cx,
                 );
@@ -660,7 +681,7 @@ impl KnowledgeEditor {
                     l.cancel(),
                 )
                 .destructive();
-                let ask = present_sheet(window, spec, cx);
+                let ask = sheet::ask_for_account(&self.stores, window, spec, cx);
                 let request = action(
                     if delete {
                         WorkspaceFileOp::Delete
@@ -674,10 +695,8 @@ impl KnowledgeEditor {
                 cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                     if ask.await {
                         let _ = this.update(cx, |s, cx| {
-                            let call = s.rpc.call::<methods::WorkspaceFileAction>(&request);
-                            let l = cx.l10n().clone();
-                            let failed = l.workspace_knowledge_file_detach_failed();
-                            s.files_call(l.desktop_loading(), failed, call, None, cx)
+                            let failed = cx.l10n().workspace_knowledge_file_detach_failed();
+                            s.change(WorkspaceRequest::File(request), failed, cx)
                         });
                     }
                 })
@@ -685,13 +704,9 @@ impl KnowledgeEditor {
             }
             other => {
                 if let Some(target) = other.strip_prefix("move:") {
-                    let call = self.rpc.call::<methods::WorkspaceFileAction>(&action(
-                        WorkspaceFileOp::Move,
-                        None,
-                        Some(target.to_string()),
-                    ));
+                    let asked = action(WorkspaceFileOp::Move, None, Some(target.to_string()));
                     let failed = l.workspace_knowledge_file_move_failed();
-                    self.files_call(l.desktop_loading(), failed, call, None, cx);
+                    self.change(WorkspaceRequest::File(asked), failed, cx);
                 }
             }
         }
@@ -731,6 +746,7 @@ impl KnowledgeEditor {
                             name,
                         })
                     }),
+                    l.workspace_knowledge_folder_rename_failed(),
                     window,
                     cx,
                 );
@@ -743,7 +759,7 @@ impl KnowledgeEditor {
                     l.cancel(),
                 )
                 .destructive();
-                let ask = present_sheet(window, spec, cx);
+                let ask = sheet::ask_for_account(&self.stores, window, spec, cx);
                 let request = WorkspaceDirectoryAction {
                     knowledge_id: id,
                     op: WorkspaceDirectoryOp::Delete,
@@ -755,10 +771,8 @@ impl KnowledgeEditor {
                 cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                     if ask.await {
                         let _ = this.update(cx, |s, cx| {
-                            let call = s.rpc.call::<methods::WorkspaceDirectoryAction>(&request);
-                            let l = cx.l10n().clone();
-                            let failed = l.workspace_knowledge_folder_delete_failed();
-                            s.files_call(l.desktop_loading(), failed, call, None, cx)
+                            let failed = cx.l10n().workspace_knowledge_folder_delete_failed();
+                            s.change(WorkspaceRequest::Directory(request), failed, cx)
                         });
                     }
                 })
@@ -782,7 +796,7 @@ impl KnowledgeEditor {
             l.cancel(),
         )
         .destructive();
-        let ask = present_sheet(window, spec, cx);
+        let ask = sheet::ask_for_account(&self.stores, window, spec, cx);
         let rpc = self.rpc.clone();
         let handle = window.window_handle();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
@@ -934,6 +948,7 @@ impl KnowledgeEditor {
     }
 
     fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.failure = None;
         if let Some(detail) = self.detail.clone() {
             self.adopt(detail, window, cx);
         }
@@ -1306,13 +1321,18 @@ impl KnowledgeEditor {
     }
 }
 
-/// A call the name sheets make.
+/// A call about a base's file or folder.
+#[derive(Clone)]
 pub enum WorkspaceRequest {
     File(WorkspaceFileAction),
     Directory(WorkspaceDirectoryAction),
 }
 
 impl WorkspaceRequest {
+    fn makes_folder(&self) -> bool {
+        matches!(self, Self::Directory(a) if a.op == WorkspaceDirectoryOp::Create)
+    }
+
     fn send(
         self,
         rpc: &Rpc,
@@ -1368,6 +1388,10 @@ impl ItemEditor for KnowledgeEditor {
         self.id.clone()
     }
 
+    fn unread(&self) -> Option<&String> {
+        self.id.as_ref().filter(|_| self.detail.is_none())
+    }
+
     fn is_dirty(&self, cx: &App) -> bool {
         self.detail.is_some() && self.form(cx) != self.initial
     }
@@ -1376,24 +1400,19 @@ impl ItemEditor for KnowledgeEditor {
         let Some(id) = self.id.clone() else {
             return;
         };
-        self.loading = self.detail.is_none();
-        let call = self.rpc.call::<methods::WorkspaceGet>(&WorkspaceRef {
-            kind: WorkspaceKind::Knowledge,
-            id,
-        });
+        self.failure.take_if(|_| self.detail.is_none());
+        let kind = WorkspaceKind::Knowledge;
+        let item = WorkspaceRef { kind, id };
+        let call = self.rpc.call::<methods::WorkspaceGet>(&item);
         let handle = window.window_handle();
         self._load = Some(
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                 let result = call.await;
                 let _ = handle.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |s, cx| {
-                        s.loading = false;
-                        match result {
+                        match editor::item_read(result, item, &s.stores, cx) {
                             Ok(detail) => s.adopt(detail, window, cx),
-                            Err(e) => {
-                                log::warn!("workspace.get knowledge: {e}");
-                                s.failure = Some(editor::failure_text(&e, &cx.l10n().clone()));
-                            }
+                            Err(why) => s.failure = Some(why),
                         }
                         cx.notify();
                     });
@@ -1420,6 +1439,7 @@ impl ItemEditor for KnowledgeEditor {
             return;
         };
         if form.name.is_empty() {
+            self.refusals += 1;
             cx.notify();
             return;
         }
@@ -1498,6 +1518,8 @@ impl ItemEditor for KnowledgeEditor {
 
 impl Render for KnowledgeEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::views::sheet::show_answers(&self.scroll, window, cx);
+        let attempt = self.refusals;
         let l = cx.l10n().clone();
         let writable = self.writable();
         let form = self.form(cx);
@@ -1513,11 +1535,15 @@ impl Render for KnowledgeEditor {
         body.push(
             forms::form_group(
                 vec![
-                    forms::field(
+                    forms::field_answered(
                         l.desktop_workspace_knowledge_name(),
                         &self.name,
                         None,
-                        name_error,
+                        forms::Answer {
+                            error: name_error,
+                            attempt,
+                        },
+                        false,
                         window,
                         cx,
                     )
@@ -1612,9 +1638,10 @@ impl Render for KnowledgeEditor {
                 can_save: !form.name.is_empty(),
                 read_only: !writable,
                 creating: false,
-                loading: self.loading,
+                unread: self.unread().cloned(),
+                listed: self.listed.clone(),
                 failure: self.failure.clone(),
-                scroll: None,
+                scroll: Some(self.scroll.clone()),
             },
             self.pane.clone(),
             body,
@@ -1622,94 +1649,6 @@ impl Render for KnowledgeEditor {
             Rc::new(|v: &mut Self, window, cx| v.save(window, cx)),
             cx,
         )
-    }
-}
-
-/// Attach Server File…'s sheet: the user's files on the server, to pick
-/// one (the composer's Server Files picker), with Cancel.
-pub struct ServerFileSheet {
-    pub picker: Entity<ServerFilesPicker>,
-    editor: WeakEntity<KnowledgeEditor>,
-    _subscription: Subscription,
-    /// Another account signs in: the sheet, and the last account's files
-    /// listed in it, go.
-    _account: Subscription,
-}
-
-impl ServerFileSheet {
-    fn new(
-        stores: &Stores,
-        rpc: Rpc,
-        editor: WeakEntity<KnowledgeEditor>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let picker = cx.new(|cx| ServerFilesPicker::new(rpc, window, cx));
-        let subscription = cx.subscribe_in(&picker, window, |this, _, e, window, cx| match e {
-            ServerFilesEvent::Picked(file) => this.pick(file.clone(), cx),
-            ServerFilesEvent::Dismissed => this.cancel(window, cx),
-        });
-        Self {
-            picker,
-            editor,
-            _subscription: subscription,
-            _account: sheet::close_with_account(stores, cx),
-        }
-    }
-
-    /// Attaches `file` to the knowledge base and closes the sheet.
-    pub fn pick(&mut self, file: ServerFile, cx: &mut Context<Self>) {
-        let _ = self
-            .editor
-            .update(cx, |e, cx| e.attach_server_file(file, cx));
-        sheet::dismiss(cx);
-    }
-}
-
-impl SheetBody for ServerFileSheet {
-    fn cancel(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        sheet::dismiss(cx);
-    }
-
-    fn label(&self, cx: &App) -> SharedString {
-        cx.l10n().composer_attach_server_files().into()
-    }
-
-    fn footer(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let l = cx.l10n().clone();
-        let cancel = cx.entity().downgrade();
-        Some(
-            forms::form_buttons(vec![
-                Button::new("server-file-cancel", l.cancel())
-                    .on_click(Rc::new(move |_, window, cx| {
-                        let _ = cancel.update(cx, |v, cx| v.cancel(window, cx));
-                    }))
-                    .into_any_element(),
-            ])
-            .into_any_element(),
-        )
-    }
-}
-
-impl Render for ServerFileSheet {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.conduit().clone();
-        let l = cx.l10n().clone();
-        div()
-            .id("knowledge-server-file-sheet")
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(14.))
-            .child(
-                div()
-                    .id("sheet-title")
-                    .role(Role::Heading)
-                    .text_size(px(t.metrics.body + 2.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(l.composer_attach_server_files()),
-            )
-            .child(self.picker.clone())
     }
 }
 
@@ -1961,5 +1900,58 @@ mod tests {
         assert_eq!(parse_limit("0"), None);
         assert_eq!(parse_limit("2.5"), None);
         assert_eq!(parse_limit("lots"), None);
+    }
+
+    /// What is taken out of a knowledge base is asked of one account.
+    #[gpui_kit::test]
+    fn a_bases_files_are_deleted_for_the_account_that_was_asked(cx: &mut gpui_kit::TestAppContext) {
+        use crate::stores::accounts::tests::other;
+        use crate::views::sheet::bench::wrongly_asked;
+        use crate::views::workspace::editor::bench;
+        let mut wrong = vec![];
+        for what in ["remove", "delete", "folder", "reset"] {
+            for next in [None, Some(other())] {
+                let (daemon, stores, vcx) = crate::views::sheet::bench::bench(cx);
+                daemon.returns::<methods::WorkspaceGet>(bench::detail(
+                    WorkspaceKind::Knowledge,
+                    serde_json::json!({"id": "k1", "name": "Trail notes", "description": "",
+                                       "fileCount": 1, "external": false}),
+                ));
+                daemon.on::<methods::WorkspaceFiles>(|_| {
+                    Ok(serde_json::json!({
+                        "knowledgeId": "k1", "directoryId": "", "total": 1,
+                        "directories": [{"id": "d1", "name": "Passes"}],
+                        "files": [{"id": "f1", "filename": "ridge.pdf"}],
+                    }))
+                });
+                let editor = vcx.update(|window, cx| {
+                    cx.new(|cx| {
+                        KnowledgeEditor::new(
+                            stores.clone(),
+                            WeakEntity::new_invalid(),
+                            Some("k1".into()),
+                            bench::manage(),
+                            window,
+                            cx,
+                        )
+                    })
+                });
+                vcx.run_until_parked();
+                let sent = || {
+                    daemon.calls::<methods::WorkspaceFileAction>().len()
+                        + daemon.calls::<methods::WorkspaceDirectoryAction>().len()
+                        + daemon.calls::<methods::WorkspaceKnowledgeReset>().len()
+                };
+                let found = wrongly_asked(&stores, next, sent, vcx, |vcx| {
+                    editor.update_in(vcx, |e, window, cx| match what {
+                        "folder" => e.directory_command("delete", "d1", window, cx),
+                        "reset" => e.reset(window, cx),
+                        op => e.file_command(op, "f1", window, cx),
+                    })
+                });
+                wrong.extend(found.map(|w| format!("{what}, {w}")));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

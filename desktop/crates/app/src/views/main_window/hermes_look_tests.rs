@@ -1,4 +1,5 @@
-//! Hermes's lists that could not be read, read again as somebody looks.
+//! Hermes's lists that could not be read, or were a while ago, read again as
+//! somebody looks.
 
 use conduit_protocol::{Capabilities, methods};
 use gpui_kit::TestAppContext;
@@ -203,6 +204,71 @@ fn failed_hermes_lists_are_read_again_when_looked_at(cx: &mut TestAppContext) {
     assert_eq!(asked(), next(before), "asked though they were read");
 }
 
+/// A chat begun on another device is listed as the window comes to the front,
+/// if the list was read a minute ago: not sooner, not by itself, and not behind
+/// a closed sidebar.
+#[gpui_kit::test]
+fn an_old_hermes_list_is_read_again_when_looked_at(cx: &mut TestAppContext) {
+    let list = |titles: &[&str]| -> conduit_protocol::HermesSessions {
+        let rows: Vec<_> = titles
+            .iter()
+            .map(|t| json!({"id": t, "chatId": format!("local:hermes_{t}"), "title": t}))
+            .collect();
+        serde_json::from_value(json!({"sessions": rows})).unwrap()
+    };
+    let daemon = FakeDaemon::new();
+    daemon.returns::<methods::HermesSessions>(list(&["Tides"]));
+    let (stores, view, vcx) = super::chat_menu_tests::bench(&daemon, cx);
+    stores.session.update(vcx, |s, cx| {
+        s.system_capabilities = Some(Capabilities {
+            hermes: true,
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    stores
+        .areas
+        .update(vcx, |a, cx| a.set_wanted(&[Area::Hermes], cx));
+    view.update_in(vcx, |v, window, cx| v.go_to_section(2, window, cx));
+    vcx.update(|window, _| window.activate_window());
+    vcx.run_until_parked();
+    let layout = view.read_with(vcx, |v, _| v.layout.clone());
+    let to_the_front = |vcx: &mut gpui_kit::VisualTestContext| {
+        vcx.deactivate_window();
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+    };
+    let wait = |seconds, vcx: &mut gpui_kit::VisualTestContext| {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_secs(seconds));
+        vcx.run_until_parked();
+    };
+    let asked = || daemon.calls::<methods::HermesSessions>().len();
+    let first = asked();
+    assert!(first > 0);
+    daemon.returns::<methods::HermesSessions>(list(&["Ferries", "Tides"]));
+
+    wait(59, vcx);
+    to_the_front(vcx);
+    assert_eq!(asked(), first, "read again too soon");
+    wait(300, vcx);
+    assert_eq!(asked(), first, "read by itself");
+    layout.update(vcx, |l, cx| l.toggle_sidebar(cx));
+    to_the_front(vcx);
+    assert_eq!(asked(), first, "read behind a closed sidebar");
+    layout.update(vcx, |l, cx| l.toggle_sidebar(cx));
+    vcx.run_until_parked();
+    assert_eq!(asked(), first + 1);
+    stores.areas.read_with(vcx, |a, _| {
+        assert_eq!(a.hermes.as_ref().unwrap().sessions[0].title, "Ferries");
+    });
+    to_the_front(vcx);
+    assert_eq!(asked(), first + 1, "twice in a minute");
+    wait(60, vcx);
+    to_the_front(vcx);
+    assert_eq!(asked(), first + 2);
+}
+
 /// Try Again reads what failed, once, however often it is clicked.
 #[gpui_kit::test]
 fn try_again_reads_what_failed_once(cx: &mut TestAppContext) {
@@ -358,7 +424,7 @@ fn no_hermes_message_shows_while_its_lists_are_read_again(cx: &mut TestAppContex
     let list_failed_archived = list.clone();
     daemon.returns::<methods::HermesSessions>(conduit_protocol::HermesSessions {
         archived_failed: false,
-        ..list
+        ..list.clone()
     });
     daemon.returns::<methods::HermesRoomsList>(
         serde_json::from_value(json!({"available": true, "failed": true, "rooms": []})).unwrap(),
@@ -472,6 +538,48 @@ fn no_hermes_message_shows_while_its_lists_are_read_again(cx: &mut TestAppContex
         assert_eq!(hints(vcx), [], "sync: {sync}");
         drop(held);
         vcx.run_until_parked();
+    }
+
+    // The gateway is back, as the first of the lists read by itself shows: what
+    // the others said of the outage goes, and they are read at once. Rooms that
+    // can't be read after it either are told.
+    vcx.update(|_, cx| crate::stores::list_retry::wire_in(&stores, |_| true, cx));
+    for (rooms_first, lasts) in [(false, false), (true, false), (false, true)] {
+        daemon.once::<methods::HermesSessions>(Err(unreachable()));
+        daemon.once::<methods::HermesRoomsList>(Err(unreachable()));
+        by_itself(vcx);
+        assert_eq!(hints(vcx), [AreaHint::Failed]);
+        daemon.returns::<methods::HermesSessions>(conduit_protocol::HermesSessions {
+            archived_failed: false,
+            ..list.clone()
+        });
+        daemon.returns::<methods::HermesRoomsList>(
+            serde_json::from_value(json!({"available": true, "failed": lasts, "rooms": []}))
+                .unwrap(),
+        );
+        let before = daemon.calls::<methods::HermesRoomsList>().len();
+        if rooms_first {
+            let held = daemon.hold::<methods::HermesSessions>();
+            stores.hermes_rooms.update(vcx, |h, cx| h.refresh(cx));
+            assert_eq!(hints(vcx), []);
+            drop(held);
+        } else {
+            let held = (
+                daemon.hold::<methods::HermesBotsList>(),
+                daemon.hold::<methods::HermesRoomsList>(),
+            );
+            stores
+                .areas
+                .update(vcx, |a, cx| a.refresh(Area::Hermes, cx));
+            assert_eq!(hints(vcx), []);
+            drop(held);
+        }
+        match lasts {
+            true => assert_eq!(hints(vcx), [AreaHint::RoomsFailed]),
+            false => assert_eq!(hints(vcx), []),
+        }
+        let read = daemon.calls::<methods::HermesRoomsList>().len() - before;
+        assert_eq!(read, if lasts { 2 } else { 1 });
     }
 }
 

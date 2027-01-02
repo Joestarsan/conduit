@@ -416,20 +416,30 @@ fn a_room_saved_before_an_account_change_is_not_listed_after(cx: &mut TestAppCon
     store.read_with(cx, |s, _| assert!(s.listed_room("r9").is_none()));
 }
 
+/// A rename answered while its room is being disbanded doesn't list the room again. Where
+/// it isn't disbanded after all, it is back in its place with the new name.
 #[gpui_kit::test]
-fn an_old_sends_answer_never_settles_a_newer_one(cx: &mut TestAppContext) {
+fn a_room_renamed_while_it_leaves_stays_away(cx: &mut TestAppContext) {
     let daemon = FakeDaemon::new();
+    let room = |id: &str, name: &str| -> HermesRoomDto {
+        serde_json::from_value(json!({"id": id, "name": name})).unwrap()
+    };
     let store = cx.new(|_| HermesRoomsStore::new(daemon.rpc()));
+    let listed = |cx: &TestAppContext| -> Vec<String> {
+        store.read_with(cx, |s, _| {
+            s.room_list().iter().map(|r| r.name.clone()).collect()
+        })
+    };
     store.update(cx, |s, cx| {
-        let key = s.room_key("r1");
-        let first = s.begin_send(&key, "plant the beans", 0).unwrap();
-        s.finish_send(&key, first, SendOutcome::Refused, cx);
-        let second = s.begin_send(&key, "water the peas", 0).unwrap();
-        // The first send answers again, late (another pane's).
-        s.finish_send(&key, first, SendOutcome::Refused, cx);
-        assert_eq!(s.unresolved(&key).map(|u| u.token), Some(second));
-        assert!(s.begin_send(&key, "pick the beans", 0).is_none());
+        let mut rooms = rooms_on("c1", "Greenhouse crew");
+        rooms.rooms.push(room("r2", "Seed swap"));
+        s.adopt_rooms(rooms, cx);
+        assert!(s.room_leaves("r2", cx));
+        s.patch_listed(room("r2", "Seed exchange"), s.generation(), cx);
     });
+    assert_eq!(listed(cx), ["Greenhouse crew"]);
+    store.update(cx, |s, cx| s.room_stays("r2", cx));
+    assert_eq!(listed(cx), ["Greenhouse crew", "Seed exchange"]);
 }
 
 /// The bots and the open room could not be read (the gateway was out of

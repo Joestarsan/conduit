@@ -11,8 +11,11 @@ import 'package:conduit_core/database/mappers/device_text.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
 import 'package:conduit_core/features/chat/providers/attached_files_provider.dart';
 import 'package:conduit_core/features/chat/providers/chat_providers.dart';
+import 'package:conduit_core/features/chat/services/chat_backup.dart';
 import 'package:conduit_core/features/chat/services/historical_message_regeneration.dart';
 import 'package:conduit_core/features/direct_connections/direct_connections.dart';
+import 'package:conduit_core/models/chat_comparison.dart'
+    show kRecoveryMarks, kWrittenHereMetadataKey;
 import 'package:conduit_core/models/chat_message.dart';
 import 'package:conduit_core/models/conversation.dart';
 import 'package:conduit_core/models/server_config.dart';
@@ -56,6 +59,9 @@ final class _Profiles extends DirectConnectionProfilesController {
 final class _Provider implements DirectProviderAdapter {
   final requests = <DirectCompletionRequest>[];
 
+  /// The answer of the next request, where it is not whole at once.
+  Stream<DirectStreamEvent>? writes;
+
   /// The words of the last request.
   String get asked => [
     for (final message in requests.last.messages)
@@ -83,10 +89,12 @@ final class _Provider implements DirectProviderAdapter {
       id: 'run-${requests.length}',
       profileId: profile.id,
       remoteModelId: request.remoteModelId,
-      events: Stream.fromIterable(const [
-        DirectContentDelta('Noted.'),
-        DirectStreamDone(),
-      ]),
+      events:
+          writes ??
+          Stream.fromIterable(const [
+            DirectContentDelta('Noted.'),
+            DirectStreamDone(),
+          ]),
       cancelToken: CancelToken(),
       done: Future<void>.value(),
     );
@@ -359,6 +367,62 @@ void main() {
       check(withoutDeviceText(others)).identicalTo(others);
     });
 
+    // The command somebody is asked to allow is theirs: a server with the chat
+    // has what it had before, its beginning or what Hermes says of it.
+    test('has no more of a Hermes approval than its beginning', () {
+      Map<String, dynamic> message(Map<String, dynamic> approval) => {
+        'id': 'm',
+        'metadata': {
+          'transport': 'hermesRun',
+          'hermesApproval': {
+            'state': 'pending',
+            'approvalId': 'p',
+            'runId': 'r',
+            ...approval,
+          },
+        },
+      };
+      final command = 'rm -r shed/${'x' * 2000}';
+      final name = '/srv/${'y' * 2000}';
+      for (final (here, sent) in [
+        (
+          {'summary': command, 'summaryHidden': 7},
+          {'summary': '${command.substring(0, 511)}…', 'summaryCut': true},
+        ),
+        (
+          {'summary': 'Delete\n\nrm -r shed', 'reason': 'Delete'},
+          {'summary': 'Delete', 'summaryCut': true},
+        ),
+        (
+          {'summary': '$name\n\nA risk.', 'subject': name},
+          {
+            'summary': '${name.substring(0, 511)}…',
+            'subject': '${name.substring(0, 239)}…',
+            'summaryCut': true,
+          },
+        ),
+      ]) {
+        final out = withoutDeviceOwn(message(here))! as Map<String, dynamic>;
+        check(out).deepEquals(message(sent));
+        check(withoutDeviceOwn(out)).identicalTo(out);
+        // This device keeps its own, whichever way a copy comes back.
+        final back = {...message(sent)};
+        (back['metadata'] as Map)['hermesApproval']['state'] = 'approved';
+        final expected = message({...here, 'state': 'approved'});
+        for (final fromServer in [false, true]) {
+          check(
+            withStoredDeviceText(
+              back,
+              jsonEncode(message(here)),
+              fromServer: fromServer,
+            ),
+          ).deepEquals(expected);
+        }
+      }
+      final short = message({'summary': 'rm -r shed'});
+      check(withoutDeviceOwn(short)).identicalTo(short);
+    });
+
     test('gets it back from the stored one', () {
       final stored = jsonEncode(payload(withText: true));
       check(
@@ -459,6 +523,90 @@ void main() {
       check(onServer(id)).not((it) => it.contains(_text));
     });
   }
+
+  // Another device takes an answer with the mark for one of its own that was cut
+  // off, and ends it.
+  test('a new chat goes up while its answer is written without what this device '
+      'notes of it, and stays running elsewhere', () async {
+    final device = _Device(server);
+    final writes = StreamController<DirectStreamEvent>();
+    device.provider.writes = writes.stream;
+    now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final asked = device.ask('When is the tide?');
+    writes.add(const DirectContentDelta('At'));
+    await pumpEventQueue();
+    await device.engine.drainNow();
+    final id = (server.getChatList(page: 1).single as Map)['id'] as String;
+    check(await device.stored(id)).contains(kWrittenHereMetadataKey);
+    check(onServer(id)).contains('When is the tide?');
+    check(onServer(id)).not((it) => it.contains('Here'));
+
+    final other = _Device(server);
+    await other.openPulled(id);
+    check(
+      other.container.read(chatMessagesProvider).last.isStreaming,
+    ).isTrue();
+
+    writes.add(const DirectStreamDone());
+    await writes.close();
+    await asked;
+  });
+
+  test('no way up carries what a device notes of its answers', () async {
+    final http = _Http(server);
+    final api = _api(server, http: http);
+    Map<String, dynamic> answer() => {
+      ..._message('a', 'assistant', 'At six.', parent: 'q'),
+      'metadata': {
+        'transport': 'direct',
+        for (final mark in kRecoveryMarks) mark: true,
+      },
+    };
+    Map<String, dynamic> chat() => {
+      ..._blob([
+        _message('q', 'user', 'When is the tide?', children: ['a']),
+        answer(),
+      ]),
+      'messages': [answer()],
+    };
+    final import = prepareChatImport(
+      utf8.encode(jsonEncode([{'id': 'c', 'title': 'Tides', 'chat': chat()}])),
+    );
+    String first() =>
+        (server.getChatList(page: 1).first as Map)['id'] as String;
+    final ways = <String, Future<Object?> Function()>{
+      'a new chat': () => api.createChatRaw(chat()),
+      'an update': () => api.updateChatRaw(first(), chat()),
+      'a message alone': () => api.updateChatRaw(first(), {
+        'history': {
+          'messages': {'a': answer()},
+        },
+      }),
+      'an inline new chat': () => api.createConversation(
+        title: 'Tides',
+        messages: [
+          ChatMessage(
+            id: 'a',
+            role: 'assistant',
+            content: 'At six.',
+            timestamp: DateTime(2026),
+            metadata: (answer()['metadata'] as Map).cast(),
+          ),
+        ],
+      ),
+      'any request': () => api.dio.post('/api/v1/any', data: {'chat': chat()}),
+      'an import': () async => http.sent.add(utf8.decode(import.body)),
+    };
+    for (final MapEntry(key: way, value: go) in ways.entries) {
+      http.sent.clear();
+      await go().then<void>((_) {}, onError: (Object _) {});
+      check(because: way, http.sent).isNotEmpty();
+      for (final mark in kRecoveryMarks) {
+        check(because: '$way, $mark', http.sent.join()).not((it) => it.contains(mark));
+      }
+      check(because: way, http.sent.join()).contains('At six.');
+    }
+  });
 
   test('a chat changed elsewhere before its message went out keeps the text '
       'here', () async {
@@ -672,11 +820,12 @@ void main() {
     ).throws<FileRefusalException>(
       (it) => it
           .has((e) => e.refusal.reason, 'reason')
-          .equals(FileRefusalReason.fileUnreadable),
+          .equals(FileRefusalReason.notRegenerated),
     );
     check(device.provider.requests).isEmpty();
-    check(device.container.read(chatMessagesProvider).last.versions.single.content)
-        .equals('High tide at six.');
+    final answer = device.container.read(chatMessagesProvider).last;
+    check(answer.content).equals('High tide at six.');
+    check(answer.versions).isEmpty();
 
     await device.openPulled(saved.id);
     await device.ask('And tomorrow?');

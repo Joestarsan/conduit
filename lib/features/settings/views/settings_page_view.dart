@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../core/services/native_sheet_bridge.dart';
+import '../../../core/services/native_sheet_refusal.dart';
 import '../../../core/services/native_sheet_hydration_service.dart';
 import '../../../core/utils/native_sheet_utils.dart';
 import '../../../shared/services/navigation_service.dart';
@@ -166,6 +167,9 @@ class _SettingsDetailPageState extends ConsumerState<SettingsDetailPage> {
     super.dispose();
   }
 
+  /// What the page said aloud before a move brought it here.
+  String? _announcedBefore;
+
   @override
   void initState() {
     super.initState();
@@ -179,6 +183,11 @@ class _SettingsDetailPageState extends ConsumerState<SettingsDetailPage> {
     // showing, and does not describe itself again; one under it describes
     // itself once it is uncovered, as it would have without the move.
     final arrived = _move.arrives(widget.detailId);
+    if (arrived) {
+      _announcedBefore = ref
+          .read(settingsPagesProvider)[widget.detailId]
+          ?.announcement;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final route = ModalRoute.of(context);
@@ -317,6 +326,7 @@ class _SettingsDetailPageState extends ConsumerState<SettingsDetailPage> {
       detail: detail,
       heldFrom: held,
       onReturned: _returned,
+      announcedBefore: _announcedBefore,
     );
   }
 }
@@ -334,6 +344,7 @@ class SettingsPageView extends ConsumerStatefulWidget {
     required this.detail,
     this.heldFrom,
     this.onReturned,
+    this.announcedBefore,
     this.leading = const [],
     this.leadingFor,
     this.selectedId,
@@ -361,6 +372,9 @@ class SettingsPageView extends ConsumerStatefulWidget {
   /// Called when a page opened from this one has closed.
   final VoidCallback? onReturned;
 
+  /// What the page said aloud before it moved between one column and two.
+  final String? announcedBefore;
+
   /// Drawn above the first group.
   final List<Widget> leading;
 
@@ -372,6 +386,10 @@ class _SettingsPageViewState extends ConsumerState<SettingsPageView>
     implements SettingsColumnMember {
   final Map<String, String> _pendingText = {};
   late final SettingsColumnMove _move;
+
+  /// What the page last said aloud. As it opens that is nothing: a reason it
+  /// still has from its last visit is read out once it describes itself.
+  late String? _announced = widget.announcedBefore;
 
   /// The page column this page is in, on a wide window.
   SettingsColumnController? _column;
@@ -432,6 +450,9 @@ class _SettingsPageViewState extends ConsumerState<SettingsPageView>
   void commitPendingText() => _commitPendingText();
 
   final Map<String, String> _committedText = {};
+
+  /// The number of the change each of [_committedText] was sent as.
+  final Map<String, int> _sentAs = {};
   final Map<String, Object?> _chosen = {};
   final Map<String, List<String>> _order = {};
 
@@ -459,10 +480,11 @@ class _SettingsPageViewState extends ConsumerState<SettingsPageView>
   void didUpdateWidget(covariant SettingsPageView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.detail.search == null) _searchText = '';
+    if (widget.detail.notice?.title != _tallNotice) _tallNotice = null;
     final announcement = widget.detail.announcement;
-    if (announcement != null &&
-        announcement.isNotEmpty &&
-        announcement != oldWidget.detail.announcement) {
+    final isNew = announcement != _announced;
+    _announced = announcement;
+    if (isNew && announcement != null && announcement.isNotEmpty) {
       // As the native sheet posts it: read out once, as the page says it.
       unawaited(
         SemanticsService.sendAnnouncement(
@@ -479,26 +501,53 @@ class _SettingsPageViewState extends ConsumerState<SettingsPageView>
     }
     if (!identical(oldWidget.detail, widget.detail)) {
       // Text typed and not yet done stays in a field the update leaves as
-      // it was (another row filled in meanwhile, say): that field is kept,
-      // with what is in it. Every other field starts from the page.
+      // it was (another row filled in meanwhile, say), or as it was handed
+      // over (typed on after Done), or whose change still waits its turn: the
+      // page says nothing of it then. Every other field starts from the page.
+      final controller = ref.read(settingsControllerProvider);
+      _sentAs.removeWhere((_, number) => !controller.controlWaits(number));
+      String textOf(NativeSheetItemConfig item) =>
+          item.value is String ? item.value as String : '';
       final before = {
-        for (final item in _itemsOf(oldWidget.detail)) item.id: item.value,
+        for (final item in _itemsOf(oldWidget.detail)) item.id: textOf(item),
       };
-      final kept = {
-        for (final item in _itemsOf(widget.detail))
-          if (_pendingText[item.id] case final text?
-              when before.containsKey(item.id) && before[item.id] == item.value)
-            item.id: text,
-      };
+      final kept = <String, String>{};
+      // Nor does a field that shows the same as before start again: it would
+      // lose its focus, and the keyboard with it.
+      final same = <String>{};
+      for (final item in _itemsOf(widget.detail)) {
+        final was = before[item.id];
+        if (was == null) continue;
+        final value = textOf(item);
+        final given = _committedText[item.id];
+        final waits = _sentAs.containsKey(item.id);
+        if (_pendingText[item.id] case final text?
+            when waits || value == was || value == given) {
+          kept[item.id] = text;
+          same.add(item.id);
+        } else if (waits || value == (given ?? was)) {
+          same.add(item.id);
+        }
+      }
       _pendingText
         ..clear()
         ..addAll(kept);
-      _committedText.clear();
+      _committedText.removeWhere((id, _) => !_sentAs.containsKey(id));
       _chosen.clear();
       _order.clear();
       _generation++;
-      _textKeys.removeWhere((id, _) => !kept.containsKey(id));
+      _textKeys.removeWhere((id, _) => !same.contains(id));
     }
+  }
+
+  /// The notice that was too tall to lie over the page: it stays one of the
+  /// rows for as long as it is there.
+  String? _tallNotice;
+
+  /// What lies over the page.
+  NativeSheetItemConfig? get _notice {
+    final notice = widget.detail.notice;
+    return notice?.title == _tallNotice ? null : notice;
   }
 
   /// The key generation of each text field kept through an update.
@@ -514,10 +563,44 @@ class _SettingsPageViewState extends ConsumerState<SettingsPageView>
   /// The groups as the native sheet lays out a page: its own groups, or its
   /// rows with the subtitle as their footer and destructive rows apart.
   List<NativeSheetSectionConfig> get _sections {
+    final refused = {
+      for (final item in _itemsOf(widget.detail))
+        if (_textKinds.contains(item.kind) && _rewritten(item.id))
+          nativeSheetRefusalId(item.id),
+    };
+    return [
+      for (final section in _describedSections)
+        if (section.items.any((item) => refused.contains(item.id)))
+          NativeSheetSectionConfig(
+            title: section.title,
+            footer: section.footer,
+            reorderActionId: section.reorderActionId,
+            items: [
+              for (final item in section.items)
+                if (!refused.contains(item.id)) item,
+            ],
+          )
+        else
+          section,
+    ];
+  }
+
+  static const _textKinds = {
+    NativeSheetItemKind.textField,
+    NativeSheetItemKind.secureTextField,
+    NativeSheetItemKind.multilineTextField,
+  };
+
+  /// Whether field [id] holds a text the page has not judged yet. Blank, it is
+  /// what a required one was refused for.
+  bool _rewritten(String id) =>
+      (_pendingText[id] ?? _committedText[id] ?? '').trim().isNotEmpty;
+
+  List<NativeSheetSectionConfig> get _describedSections {
     final detail = widget.detail;
-    if (detail.sections.isNotEmpty) return detail.sections;
-    final plain = detail.items.where((item) => !item.destructive).toList();
-    final destructive = detail.items.where((item) => item.destructive).toList();
+    if (detail.sections.isNotEmpty) return detail.shownSections;
+    final plain = detail.shownItems.where((item) => !item.destructive).toList();
+    final destructive = detail.shownItems.where((item) => item.destructive).toList();
     return [
       if (plain.isNotEmpty)
         NativeSheetSectionConfig(footer: detail.subtitle, items: plain),
@@ -540,6 +623,14 @@ class _SettingsPageViewState extends ConsumerState<SettingsPageView>
           source: SettingsEventSource.flutter,
         );
   }
+
+  /// Row [id] asks before it acts.
+  void _asks(String id) => ref
+      .read(settingsControllerProvider)
+      .handle(
+        NativeSheetQuestionShown(id),
+        source: SettingsEventSource.flutter,
+      );
 
   void _changed(NativeSheetItemConfig item, Object? value) {
     // Text typed on the page goes first: the change can describe the page
@@ -581,6 +672,7 @@ class _SettingsPageViewState extends ConsumerState<SettingsPageView>
     });
     for (final MapEntry(:key, :value) in changes.entries) {
       _send(key, value);
+      _sentAs[key] = ref.read(settingsControllerProvider).controlsQueued;
     }
     return true;
   }
@@ -635,14 +727,22 @@ class _SettingsPageViewState extends ConsumerState<SettingsPageView>
     }
 
     if (item.id == 'sign-out') {
-      final keepServerDetails = await showSignOutOptionsDialog(context);
+      _asks(item.id);
+      final keepServerDetails = await showSignOutOptionsDialog(
+        context,
+        asksOfReply: false,
+      );
       if (keepServerDetails == null || !mounted) return;
       _send(item.id, keepServerDetails);
       return;
     }
 
+    final actionId = item.actionId?.isNotEmpty == true
+        ? item.actionId!
+        : item.id;
     final question = item.confirmMessage;
     if (question != null && question.isNotEmpty) {
+      _asks(actionId);
       final confirmed = await ThemedDialogs.confirm(
         context,
         title: item.title,
@@ -653,9 +753,6 @@ class _SettingsPageViewState extends ConsumerState<SettingsPageView>
       if (!confirmed || !mounted) return;
     }
 
-    final actionId = item.actionId?.isNotEmpty == true
-        ? item.actionId!
-        : item.id;
     final actionValue = item.actionValue ?? item.value ?? true;
     if (item.dismissOnSelect) {
       _send(actionId, actionValue);
@@ -670,6 +767,7 @@ class _SettingsPageViewState extends ConsumerState<SettingsPageView>
     if (item.destructive &&
         (item.id == 'memory-clear-all' ||
             item.id.startsWith('memory-delete:'))) {
+      _asks(item.id);
       final confirmed = await ThemedDialogs.confirm(
         context,
         title: item.title,
@@ -685,7 +783,7 @@ class _SettingsPageViewState extends ConsumerState<SettingsPageView>
     if (url != null) {
       final opened = await launchExternalLink(url, scope: 'settings/link');
       if (!opened && mounted) {
-        UiUtils.showMessage(context, l10n.errorMessage);
+        UiUtils.showMessage(context, l10n.errorMessage, isError: true);
       }
       return;
     }
@@ -720,9 +818,14 @@ class _SettingsPageViewState extends ConsumerState<SettingsPageView>
     final detail = widget.detail;
     if (detail.busy) {
       // Done is working: it turns until the page is described again.
-      return const SizedBox.square(
-        dimension: 22,
-        child: AdaptiveProgressIndicator(strokeWidth: 2),
+      return SizedBox.square(
+        dimension: conduitScaledControlExtent(context),
+        child: const Center(
+          child: SizedBox.square(
+            dimension: 22,
+            child: AdaptiveProgressIndicator(strokeWidth: 2),
+          ),
+        ),
       );
     }
     final confirm = detail.confirmActionId;
@@ -770,7 +873,7 @@ class _SettingsPageViewState extends ConsumerState<SettingsPageView>
     return null;
   }
 
-  Widget _row(NativeSheetItemConfig item) {
+  Widget _row(NativeSheetItemConfig item, {bool isWhole = false}) {
     final text =
         item.kind == NativeSheetItemKind.textField ||
         item.kind == NativeSheetItemKind.secureTextField ||
@@ -783,6 +886,7 @@ class _SettingsPageViewState extends ConsumerState<SettingsPageView>
             )
           : null,
       item: item,
+      isWhole: isWhole,
       leading: widget.leadingFor?.call(item),
       selected: item.id == widget.selectedId,
       navigable: _navigable(item),
@@ -883,6 +987,14 @@ class _SettingsPageViewState extends ConsumerState<SettingsPageView>
     final page = UtilityPageScaffold.settings(
       title: widget.detail.title,
       trailing: _barAction(context),
+      notice: switch (_notice) {
+        final notice? => InsetGroupedList(
+          children: [_row(notice, isWhole: true)],
+        ),
+        null => null,
+      },
+      onNoticeTooTall: () =>
+          setState(() => _tallNotice = widget.detail.notice?.title),
       children: [
         if (search != null) ...[
           SettingsSearchField(
@@ -893,6 +1005,16 @@ class _SettingsPageViewState extends ConsumerState<SettingsPageView>
           _sectionGap,
         ],
         ...widget.leading,
+        // Always there, or a field below would lose its focus as this comes.
+        Column(
+          children: [
+            if (widget.detail.notice case final tall?
+                when _notice == null) ...[
+              InsetGroupedList(children: [_row(tall, isWhole: true)]),
+              _sectionGap,
+            ],
+          ],
+        ),
         for (var index = 0; index < sections.length; index++) ...[
           if (index > 0 || widget.leading.isNotEmpty) _sectionGap,
           _section(sections[index]),

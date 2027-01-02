@@ -3,11 +3,11 @@
 //! ([`crate::stores::toasts`]), not from here.
 //!
 //! In a chat they dock above the composer, and under any other page of the
-//! main window in a strip of their own: in the layout, so a toast covers no
+//! main window, or the setup window's, in a strip of their own: in the layout, so a toast covers no
 //! text and no message box. Two exceptions, where they float over the
 //! bottom edge: a terminal's console, whose rows must not change, above its
-//! ports, and a page with an approval card up, above the card. Elsewhere (sign-in, onboarding) they
-//! float centred under the toolbar. A toast is as wide as its message
+//! ports, and a page with an approval card up, above the card. While the main window has no session to show
+//! they float centred under the toolbar. A toast is as wide as its message
 //! (at least [`TOAST_MIN_WIDTH`]) and wraps only past [`TOAST_WIDTH`]. An
 //! error whose change can be sent again offers "Try Again", with
 //! [`TOAST_ACTION_ROOM`] more for it.
@@ -24,6 +24,7 @@ use conduit_components::assets::{IconName, icon};
 use conduit_components::motion::{self, Reveal, specs};
 use conduit_components::theme::legible_text;
 use conduit_components::views::kit::{Button, IconButton};
+use conduit_components::views::overlays::card_marker;
 use conduit_protocol::NoticeLevel;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, ElementId, Entity, Role, Window, div, px, relative};
@@ -68,8 +69,8 @@ struct Drawn {
 impl Drawn {
     /// Takes in the store's toasts, each as it is now: gone ones stay in their
     /// place, leaving, and new ones join at the end. A new one about the same thing as one
-    /// that is leaving replaced it: it takes its slot, with no fade between,
-    /// unless that one only made room ([`ToastStore::pushed_out`]).
+    /// that is leaving, or in the same words, replaced it: it takes its slot, with
+    /// no fade between, unless that one only made room ([`ToastStore::pushed_out`]).
     fn sync(&mut self, live: &[Toast], pushed_out: &[u64]) {
         for drawn in &mut self.toasts {
             drawn.leaving = !live.iter().any(|t| t.id == drawn.toast.id);
@@ -82,8 +83,8 @@ impl Drawn {
             let replaced = self.toasts.iter_mut().find(|d| {
                 d.leaving
                     && !pushed_out.contains(&d.toast.id)
-                    && d.toast.about.is_some()
                     && d.toast.about == toast.about
+                    && (d.toast.about.is_some() || d.toast.message == toast.message)
             });
             match replaced {
                 Some(drawn) => {
@@ -260,6 +261,8 @@ fn toast_column(
                         .border(px(conduit_components::theme::HAIRLINE))
                         .border_color(glass.border)
                         .shadow(glass.shadow.clone())
+                        // Whole over the sidebar's faded list, too.
+                        .child(card_marker(px(12.)))
                         .child(icon(glyph, 15., tone))
                         .child(
                             // Sized by its text (not a 0 basis), so the toast
@@ -350,6 +353,7 @@ mod tests {
             action_label: None,
             about: about.map(Into::into),
             stays: false,
+            outlasts: false,
         }
     }
 
@@ -377,6 +381,11 @@ mod tests {
             shown(&drawn),
             [(1, 4, true), (2, 2, true), (5, 5, false), (6, 6, false)]
         );
+        // The same words again, about nothing.
+        let mut again = toast(8, None);
+        again.message = "Message 5".into();
+        drawn.sync(&[toast(6, Some("file")), again], &[]);
+        assert_eq!(shown(&drawn)[2..], [(5, 8, false), (6, 6, false)]);
         // Two about one thing at once (two notifications of one chat) are two.
         drawn.sync(&[toast(6, Some("file")), toast(7, Some("file"))], &[]);
         assert!(shown(&drawn).ends_with(&[(6, 6, false), (7, 7, false)]));

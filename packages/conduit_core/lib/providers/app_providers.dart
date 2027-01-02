@@ -17,6 +17,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
+import 'package:uuid/uuid.dart';
 import 'package:crypto/crypto.dart';
 import 'package:collection/collection.dart';
 import 'package:dio/dio.dart' show DioException;
@@ -24,6 +25,8 @@ import 'package:meta/meta.dart';
 import 'package:riverpod/riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import 'package:conduit_core/services/answer_copies.dart'
+    show storedAnswerShowsAnything;
 import 'package:conduit_core/services/api_service.dart';
 import 'package:conduit_core/services/chat_search.dart';
 
@@ -53,6 +56,7 @@ import 'package:conduit_core/models/server_config.dart';
 import 'package:conduit_core/models/shared_link_chat.dart';
 import 'package:conduit_core/models/unlisted_chat.dart';
 import 'package:conduit_core/models/user.dart';
+import 'package:conduit_core/models/demo_models.dart';
 import 'package:conduit_core/models/model.dart';
 import 'package:conduit_core/models/conversation.dart';
 import 'package:conduit_core/models/chat_message.dart';
@@ -60,6 +64,8 @@ import 'package:conduit_core/models/account_metadata.dart';
 import 'package:conduit_core/models/backend_config.dart';
 import 'package:conduit_core/models/browser_sign_in_config.dart';
 import 'package:conduit_core/models/folder.dart';
+import 'package:conduit_core/models/folder_icons.dart'
+    show normalizeFolderIconAlias;
 import 'package:conduit_core/models/file_info.dart';
 import 'package:conduit_core/models/server_about_info.dart';
 import 'package:conduit_core/models/server_memory.dart';
@@ -67,6 +73,7 @@ import 'package:conduit_core/models/server_names.dart';
 import 'package:conduit_core/models/server_user_settings.dart';
 import 'package:conduit_core/models/tool.dart';
 import 'package:conduit_core/models/user_settings.dart';
+import 'package:conduit_core/providers/unanswered_changes.dart';
 import 'package:conduit_core/models/knowledge_base.dart';
 
 import 'package:conduit_core/services/settings_service.dart';
@@ -80,6 +87,8 @@ import 'package:conduit_core/features/chat/services/openwebui_session_request.da
         OpenWebUiAccountHold,
         openWebUiAccountGone;
 import 'package:conduit_core/features/chat/providers/answer_requested_at.dart';
+import 'package:conduit_core/features/chat/providers/chat_connection_notes.dart'
+    show chatConnectionNotesProvider;
 import 'package:conduit_core/features/chat/providers/chat_handoff_providers.dart';
 import 'package:conduit_core/features/chat/providers/undecided_replies.dart';
 import 'package:conduit_core/features/chat/services/chat_model_service.dart';
@@ -102,19 +111,22 @@ import 'package:conduit_core/utils/debug_logger.dart';
 import 'package:conduit_core/utils/list_loads.dart';
 import 'package:conduit_core/utils/list_repeats.dart';
 
-import 'package:conduit_core/utils/read_settled.dart' show readFirstAnswer;
+import 'package:conduit_core/utils/read_settled.dart'
+    show readFirstAnswer, readSettled;
 import 'package:conduit_core/utils/server_version_compat.dart';
+import 'package:conduit_core/utils/user_avatar_utils.dart';
 
 import 'package:conduit_core/services/worker_manager.dart';
 
 import 'package:conduit_core/providers/account_change_chats.dart'
-    show keepAccountAnswered;
+    show AccountChange, accountChangeEndsChat, chatOwnerOf, keepAccountAnswered;
 import 'package:conduit_core/providers/chat_picks_session.dart';
+import 'package:conduit_core/features/notifications/services/notification_event_classifier.dart';
 import 'package:conduit_core/features/tether/tether_devices.dart';
 import 'package:conduit_core/features/tools/providers/tools_providers.dart';
 import 'package:conduit_core/features/terminal/models/terminal_agent_model.dart';
 import 'package:conduit_core/features/terminal/providers/terminal_providers.dart'
-    show FolderMachine, chatFolderMachineProvider;
+    show FolderMachine, chatFolderMachineProvider, chatOwnTerminalProvider;
 import 'package:conduit_core/features/navigation/providers/drawer_section_notifiers.dart'
     show expandedFoldersProvider;
 import 'package:conduit_core/features/chat/voice_mode/voice_call_account.dart'
@@ -124,11 +136,14 @@ import 'package:conduit_core/providers/openwebui_accounts_controller.dart'
 import 'package:conduit_core/providers/full_sign_outs.dart';
 import 'package:conduit_core/features/chat/providers/chat_providers.dart'
     show
+        ChatModelRead,
         ChatMutationOwnerToken,
         captureChatMutationOwner,
+        chatMessagesProvider,
         chatMutationTokenStillActive,
         chatOwnsSelection,
         folderModelLookupProvider,
+        folderBeforeDefault,
         chatSessionRegistryProvider,
         keepOpenWebUiUserSettings,
         openChatIsOn,
@@ -152,6 +167,15 @@ import 'package:conduit_core/features/hermes/models/hermes_config.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_providers.dart';
 import 'package:conduit_core/features/push/providers/push_providers.dart';
 import 'package:conduit_core/features/hermes/services/hermes_session_provenance.dart';
+import 'package:conduit_core/features/direct_connections/services/direct_chat_storage.dart'
+    show directAnswerIsCutOff;
+import 'package:conduit_core/features/chat/services/answer_failure_rules.dart'
+    show AnswerErrorCode, AnswerSource, answerErrorFor;
+import 'package:conduit_core/models/chat_comparison.dart'
+    show kSettledHereMetadataKey, kWrittenHereMetadataKey;
+import 'package:conduit_core/database/mappers/chat_blob_mapper.dart'
+    show MessageRowData;
+import 'package:conduit_core/sync/clock.dart';
 import 'package:conduit_core/features/direct_connections/direct_connections.dart';
 import 'package:conduit_core/features/direct_connections/providers/direct_mcp_providers.dart';
 import 'package:conduit_core/features/web_search/services/direct_web_search_mode.dart';
@@ -160,6 +184,7 @@ import 'package:conduit_core/providers/backend_mode_providers.dart';
 import 'package:conduit_core/providers/primary_account_providers.dart';
 
 import 'package:conduit_core/models/socket_transport_availability.dart';
+import 'package:conduit_core/models/rights_unread.dart';
 
 import 'package:conduit_core/providers/storage_providers.dart';
 
@@ -194,6 +219,7 @@ import 'package:conduit_core/features/notifications/services/notification_thread
     show clearReadChatThreads;
 import 'package:conduit_core/features/web_embed/web_embed_server_rule.dart'
     show webEmbedServerRuleWaitProvider;
+import 'package:uuid/uuid.dart' show Uuid;
 
 export 'package:conduit_core/providers/storage_providers.dart';
 
@@ -206,7 +232,10 @@ part 'app_providers_conversations.dart';
 part 'app_providers_current_user.dart';
 part 'app_providers_default_model.dart';
 part 'app_providers_feature_availability.dart';
+part 'app_providers_folder_changes.dart';
+part 'app_providers_folder_conversations.dart';
 part 'app_providers_mark_read.dart';
+part 'app_providers_known_default.dart';
 part 'app_providers_model_selection.dart';
 part 'app_providers_models.dart';
 part 'app_providers_new_chat_folder.dart';

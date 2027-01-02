@@ -37,7 +37,14 @@ impl NotePane {
         // This save is the retry any failed one waited for.
         self.retrying = false;
         if self.hold {
+            // A deleted note has nothing to save: whoever waits for it hears so.
+            if self.discarded {
+                self.settle(cx);
+            }
             return;
+        }
+        for recording in std::mem::take(&mut self.recordings_held) {
+            self.keep_recording(recording, cx);
         }
         // Opened under another account than the one active now: its text is
         // held, not sent, so it never reaches the other account (which may
@@ -58,6 +65,10 @@ impl NotePane {
             || !self.detail.as_ref().is_some_and(|d| d.summary.can_edit)
         {
             self.settle(cx);
+            return;
+        }
+        // What becomes of the words is said once the dictation has ended.
+        if self.refused_in_run.is_some() {
             return;
         }
         if self.saving_rev.is_some() {
@@ -107,13 +118,19 @@ impl NotePane {
         self.saving_rev = None;
         self.last_own_save = Some(cx.background_executor().now());
         match result {
-            Ok(detail) => {
+            Ok(mut detail) => {
                 self.saves_landed += 1;
                 if detail.recovered_from.is_some() {
                     self.recovered = true;
                 }
                 self.follow_id(&detail.summary.id, cx);
-                self.copy.named(&detail);
+                // With the title alone saved, the note's text is still the other one.
+                let title_alone = ops == self.saved_ops;
+                if self.copy.holds_shown && title_alone {
+                    self.copy.named_while_written(&detail, true);
+                } else {
+                    self.copy.named(&detail);
+                }
                 self.saved_ops = ops;
                 self.saved_title = title;
                 // Files the stored page gained meanwhile (a recording
@@ -132,6 +149,10 @@ impl NotePane {
                     .filter(|f| !sent.contains(&f.id))
                     .collect();
                 self.base_ops = with_files(&self.saved_ops, &gained);
+                // A text that came with the title was never shown here.
+                if title_alone && let Some(shown) = &self.detail {
+                    detail.markdown = shown.markdown.clone();
+                }
                 self.detail = Some(detail);
                 self.playable_changed(cx);
                 self.save = SaveState::Saved;
@@ -145,11 +166,7 @@ impl NotePane {
                 }
             }
             Err(e) if is_refusal(&e, "readOnly") => {
-                self.refused = Some(Refusal::ReadOnly);
-                self.refusal_offered = false;
-                self.editor.update(cx, |e, cx| e.set_read_only(true, cx));
-                self.save = SaveState::Failed;
-                self.save_again = false;
+                self.refuse(Refusal::ReadOnly, cx);
             }
             Err(e) if is_reason(&e, "account") => {
                 // Opened under an account no longer active: the text never
@@ -174,11 +191,7 @@ impl NotePane {
                 self.set_load(Load::Missing, cx);
             }
             Err(e) if is_refusal(&e, "page") => {
-                self.refused = Some(Refusal::PageMissing);
-                self.refusal_offered = false;
-                self.editor.update(cx, |e, cx| e.set_read_only(true, cx));
-                self.save = SaveState::Failed;
-                self.save_again = false;
+                self.refuse(Refusal::PageMissing, cx);
             }
             Err(e) => {
                 log::warn!("notes.save: {e}");
@@ -192,6 +205,34 @@ impl NotePane {
         } else {
             self.settle(cx);
         }
+    }
+
+    /// The words shown can't be saved where they are: what to do with them is offered.
+    fn refuse(&mut self, refusal: Refusal, cx: &mut Context<Self>) {
+        self.refused = Some(refusal);
+        self.refusal_offered = false;
+        self.editor.update(cx, |e, cx| e.set_read_only(true, cx));
+        self.save = SaveState::Failed;
+        self.save_again = false;
+    }
+
+    /// The account may not read the note any more: it closes, unless it holds words
+    /// that are saved nowhere.
+    pub(super) fn read_refused(&mut self, cx: &mut Context<Self>) {
+        if self.run.is_some() {
+            self.refused_in_run = Some(self.page_asked);
+            self.dictation.update(cx, |d, cx| d.stop(cx));
+            return;
+        }
+        if self.dirty(cx) {
+            self.refuse(Refusal::ReadOnly, cx);
+        } else {
+            self.set_load(Load::NoAccess, cx);
+        }
+        self._debounce = None;
+        self.retrying = false;
+        self.settle(cx);
+        cx.notify();
     }
 
     /// A failed save is tried again after a while (or on the next edit);
@@ -230,12 +271,19 @@ impl NotePane {
         }
         // A failed save still to be tried again keeps Quit waiting too
         // (within its wait).
-        if !self.audio_pending() && !self.retrying {
+        if !self.audio_pending(cx) && !self.retrying {
             for waiter in self.quit_waiters.drain(..) {
                 let _ = waiter.send(());
             }
         }
         cx.emit(PaneEvent::Settled);
+    }
+
+    /// The accounts were read: Quit waits no more for a recording of another one.
+    pub(super) fn settle_for_quit(&mut self, cx: &mut Context<Self>) {
+        if !self.quit_waiters.is_empty() {
+            self.settle(cx);
+        }
     }
 
     /// Resolves once the dictation run has ended (at once with none).
@@ -258,10 +306,14 @@ impl NotePane {
         }
     }
 
-    /// A recording or dictation still to come in, or a recording on its way
-    /// to conduitd.
-    pub(super) fn audio_pending(&self) -> bool {
-        self.recorder.is_some() || self.run.is_some() || self.recordings_out > 0
+    /// A recording or dictation still to come in, a recording on its way to
+    /// conduitd, or one that waits for the accounts to be read.
+    pub(super) fn audio_pending(&self, cx: &App) -> bool {
+        self.recorder.is_some()
+            || self.run.is_some()
+            || self.recordings_out > 0
+            || (!self.recordings_held.is_empty()
+                && self.stores.accounts.read(cx).known_scope().is_none())
     }
 
     /// Quit: the note is left (a recording and dictation end), what is
@@ -305,13 +357,15 @@ impl NotePane {
 
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         self.leaving = true;
+        self.page_change = None;
+        self.stop_enhancing(cx);
         // A pane whose save is still out stays alive a while after it is
         // left: its recording stops now, not when the pane goes.
         self.stop_audio(cx);
         // Before dictation is told to stop: how that ends is still said.
         self.unsay_microphone(cx);
         if self.dictation.read(cx).is_active() {
-            self.dictation.update(cx, |d, cx| d.stop(cx));
+            self.dictation.update(cx, |d, cx| d.finish(cx));
         }
         if let Some(recorder) = &self.recorder {
             recorder.update(cx, |r, cx| r.stop(cx));
@@ -333,6 +387,8 @@ impl NotePane {
         self._debounce = None;
         self.retrying = false;
         self.hold = true;
+        self.discarded = true;
+        self.recordings_held.clear();
         self.refused = None;
         self.saved_ops = self.editor.read(cx).ops();
         self.saved_title = self.resolved_title(cx);
@@ -370,6 +426,10 @@ impl NotePane {
                     this.refused = None;
                     this.saved_ops = this.editor.read(cx).ops();
                     this.settle(cx);
+                    // Another account doesn't have it.
+                    if this.is_anothers_turn(cx) {
+                        return;
+                    }
                     let id = detail.summary.id;
                     stores.navigation.update(cx, |n, cx| {
                         n.open_item(crate::stores::navigation::AreaItem::Note(id), cx)
@@ -384,10 +444,8 @@ impl NotePane {
                 }
                 Err(e) => {
                     log::warn!("notes.save (own note): {e}");
-                    let text = cx.l10n().error_message();
-                    stores
-                        .toasts
-                        .update(cx, |t, cx| t.show(NoticeLevel::Error, text, cx));
+                    let text = cx.l10n().desktop_note_create_failed();
+                    this.toast(NoticeLevel::Error, text, cx);
                 }
             });
         })
@@ -404,6 +462,8 @@ impl NotePane {
         let call = self.rpc.call::<methods::NotesDiscardDraft>(&NoteOpen {
             id: self.id.clone(),
             page_id: Some(self.page_id.clone()),
+            newest: false,
+            account_id: self.opened_under.clone(),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = call.await;
@@ -414,7 +474,7 @@ impl NotePane {
                         let l = cx.l10n();
                         let text = match e.code {
                             ErrorCode::Offline => l.desktop_couldnt_reach_server(),
-                            _ => l.error_message(),
+                            _ => l.named_action_failed(&l.desktop_discard()),
                         };
                         this.toast(NoticeLevel::Error, text, cx);
                         return;

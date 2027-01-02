@@ -6,6 +6,7 @@ use super::*;
 use crate::stores::accounts::AccountsStore;
 use crate::stores::files::save_marked;
 use crate::stores::rpc::file_needs_https;
+use crate::views::chat::composer_notices::attachment_failed_text;
 
 /// Whether `opened`, the account a file was uploaded for, is the one in use. A
 /// change of accounts under way is waited for: it can be about another one.
@@ -34,6 +35,40 @@ pub(super) async fn still_in_use(
 }
 
 impl NotePane {
+    /// Shows the files the stored page gained, as cards at the end, and leaves
+    /// the text shown as it is. Nothing is unsaved here, and nothing is after.
+    pub(super) fn take_files(&mut self, detail: NoteDetail, cx: &mut Context<Self>) {
+        let ids = |ops: &[Value]| -> Vec<String> {
+            Doc::from_ops(ops)
+                .blocks
+                .iter()
+                .filter_map(|b| b.file_link().map(|f| f.id))
+                .collect()
+        };
+        let known = [ids(&self.base_ops), ids(&self.saved_ops)].concat();
+        let gained: Vec<FileLink> = Doc::from_ops(&detail.ops)
+            .blocks
+            .iter()
+            .filter_map(|b| b.file_link())
+            .filter(|f| !known.contains(&f.id))
+            .collect();
+        let stored = Doc::from_ops(&detail.ops).to_ops();
+        let kept = Doc::from_ops(&with_files(&self.saved_ops, &gained)).to_ops();
+        self.copy.named_while_written(&detail, stored != kept);
+        cx.notify();
+        if gained.is_empty() {
+            return;
+        }
+        self.base_ops = with_files(&self.base_ops, &gained);
+        if let Some(shown) = &mut self.detail {
+            shown.files = detail.files;
+        }
+        self.editor.update(cx, |e, cx| e.append_cards(&gained, cx));
+        self.saved_ops = self.editor.read(cx).ops();
+        self.playable_changed(cx);
+        cx.notify();
+    }
+
     pub fn file_action_for_tests(
         &mut self,
         link: FileLink,
@@ -93,7 +128,8 @@ impl NotePane {
         let downloads = conduit_daemon::paths::downloads();
         let ask = cx.prompt_for_new_path(&downloads, Some(&name));
         let staged = stage_file(file, &name, cx);
-        let toasts = self.stores.toasts.clone();
+        let stores = self.stores.clone();
+        let asked = stores.accounts.read(cx).scope_key();
         cx.spawn(async move |_, cx: &mut AsyncApp| {
             let Ok(Ok(Some(target))) = ask.await else {
                 return;
@@ -111,8 +147,10 @@ impl NotePane {
             if let Err(e) = result {
                 log::warn!("downloading a note's file: {e}");
                 cx.update(|cx| {
-                    let text = cx.l10n().desktop_file_download_failed();
-                    toasts.update(cx, |t, cx| t.show(NoticeLevel::Error, text, cx));
+                    if !stores.accounts.read(cx).is_another(&asked) {
+                        let text = cx.l10n().desktop_file_download_failed();
+                        (stores.toasts).update(cx, |t, cx| t.show(NoticeLevel::Error, text, cx));
+                    }
                 });
             }
         })
@@ -127,7 +165,6 @@ impl NotePane {
             block: self.editor.read(cx).card_block(&link.id),
             page: self.page_asked,
         };
-        self.ai = None;
         let account = self.account_of_note(cx);
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let result: Result<String, RpcError> = async {
@@ -197,7 +234,7 @@ impl NotePane {
             l.cancel(),
         )
         .destructive();
-        let ask = present_sheet(window, spec, cx);
+        let ask = crate::views::sheet::ask_for_account(&self.stores, window, spec, cx);
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             if !ask.await {
                 return;
@@ -227,6 +264,7 @@ impl NotePane {
                 note_id: self.id.clone(),
                 file_id: link.id.clone(),
                 page_id: Some(self.page_id.clone()),
+                account_id: self.opened_under.clone(),
             };
             move || rpc.call::<methods::NotesDetach>(&request)
         };
@@ -296,7 +334,7 @@ impl NotePane {
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             flushed.await;
             let mut last: Option<NoteDetail> = None;
-            let mut failed = vec![];
+            let mut not_attached = vec![];
             // Said once, however many files it was for.
             let mut https_only = false;
             for path in paths {
@@ -311,14 +349,14 @@ impl NotePane {
                         log::warn!("uploading {name} for a note: {e}");
                         match file_needs_https(&e) {
                             true => https_only = true,
-                            false => failed.push(name),
+                            false => not_attached.push((name, Some(e))),
                         }
                         continue;
                     }
                 };
                 if !still_in_use(&accounts, opened.as_deref(), cx).await {
                     log::warn!("{name} not attached: the account changed");
-                    failed.push(name);
+                    not_attached.push((name, None));
                     continue;
                 }
                 match rpc
@@ -326,16 +364,18 @@ impl NotePane {
                         note_id: note_id.clone(),
                         file,
                         page_id: Some(page_id.clone()),
+                        account_id: opened.clone(),
                     })
                     .await
                 {
                     Ok(detail) => last = Some(detail),
                     Err(e) => {
                         log::warn!("notes.attach: {e}");
-                        failed.push(name);
+                        not_attached.push((name, Some(e)));
                     }
                 }
             }
+            let ours = still_in_use(&accounts, opened.as_deref(), cx).await;
             let _ = this.update(cx, |this, cx| {
                 // The cards belong to the page they were attached to: another
                 // page shown now keeps its own (that page shows them when it
@@ -353,14 +393,9 @@ impl NotePane {
                     this.editor.update(cx, |e, cx| e.append_cards(&links, cx));
                     this.playable_changed(cx);
                 }
-                for name in failed {
-                    let text = this.l(cx).desktop_attachment_failed(&name);
-                    this.toast(NoticeLevel::Error, text, cx);
-                }
-                // Last: only the newest notices stay when there are many.
-                if https_only {
-                    let text = this.l(cx).server_takes_files_https_only();
-                    this.toast(NoticeLevel::Error, text, cx);
+                // The next account is told nothing of the last one's files.
+                if ours {
+                    this.say_not_attached(not_attached, https_only, cx);
                 }
                 cx.notify();
             });
@@ -368,11 +403,35 @@ impl NotePane {
         .detach();
     }
 
+    /// The files that were not attached, by name, and why, where that is known;
+    /// `https_only`: some for the server's address.
+    pub(super) fn say_not_attached(
+        &mut self,
+        files: Vec<(String, Option<RpcError>)>,
+        https_only: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let l = self.l(cx);
+        // Opened under no account, it can't be told whose server refused them.
+        let known = self.opened_under.is_some();
+        for (name, why) in files {
+            let text = attachment_failed_text(&name, why.as_ref().filter(|_| known), &l);
+            self.toast(NoticeLevel::Error, text, cx);
+        }
+        // Last: only the newest notices stay when there are many.
+        if https_only {
+            self.toast(NoticeLevel::Error, l.server_takes_files_https_only(), cx);
+        }
+    }
+
     /// Runs a toolbar menu's command.
     pub fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         match command {
             Command::GenerateTitle => self.generate_title(window, cx),
             Command::Enhance => self.enhance(window, cx),
+            Command::StopEnhancing => {
+                self.stop_enhancing(cx);
+            }
             Command::ShowPage(page) => self.show_page(page, window, cx),
             Command::Style(kind) => self.editor.update(cx, |e, cx| e.toggle_kind(kind, cx)),
             Command::AttachFile => self.attach_files(cx),

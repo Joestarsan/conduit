@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:conduit_core/network/network_address.dart';
+import 'package:conduit_core/features/hermes/providers/hermes_is_here.dart';
 import 'package:conduit_core/features/hermes/models/hermes_capabilities.dart';
 import 'package:conduit_core/features/hermes/models/hermes_config.dart';
 import 'package:conduit_core/features/tailscale/models/tailscale_models.dart';
 import 'package:conduit_core/features/hermes/models/hermes_connection_contract.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_list_rows.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_providers.dart';
+import 'package:conduit_core/features/hermes/providers/hermes_thoughts_shown.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_read_state.dart'
     show HermesReadMarks, hermesReadMarksProvider;
 import 'package:conduit_core/features/hermes/providers/hermes_session_search_providers.dart'
@@ -41,8 +43,10 @@ import 'package:conduit_protocol/conduit_protocol.dart';
 import 'package:dio/dio.dart';
 import 'package:riverpod/riverpod.dart';
 
+import 'package:conduit_core/providers/demo_mode.dart';
 import 'event_bus.dart';
 import 'hermes_connection.dart';
+import 'hermes_list_news.dart';
 import 'hermes_rooms_service.dart' show HermesBotChats;
 import 'hermes_transcripts.dart';
 import 'hermes_checkpoint_restore.dart';
@@ -51,6 +55,7 @@ import 'settled.dart';
 part 'hermes_service_read_state.dart';
 part 'hermes_service_search.dart';
 part 'hermes_service_session_changes.dart';
+part 'hermes_service_view.dart';
 
 /// The chat id a Hermes session opens as, the same one mobile uses.
 String hermesChatId(String sessionId) => 'local:hermes_$sessionId';
@@ -108,6 +113,24 @@ final class HermesService {
             if (sessionId != null) unawaited(_announceRetitled(sessionId));
           },
         );
+    // A change is shown while Hermes is asked, and no longer once it refused.
+    _askedWatch = _container.listen<int>(
+      hermesSessionsShownOtherwiseProvider,
+      (_, _) => _announce(),
+    );
+    // The windows read their chats again, with their thoughts or without.
+    _thinkingWatch = _container.listen<int>(
+      hermesThinkingChangesProvider,
+      (_, _) => _events?.emit(ConduitEventSpecs.chatsChanged, const ChatsChanged()),
+    );
+    // So do they once its localhost is this computer's, or is no more.
+    _hereWatch = _container.listen<bool>(
+      hermesIsHereProvider,
+      (_, _) => _events?.emit(ConduitEventSpecs.chatsChanged, const ChatsChanged()),
+    );
+    _listNews = HermesListNews(_container, _announce,
+        begins: _listBegins, isRunning: _isRunning,
+        isArchived: (id) => _known[id]?.archived ?? false);
     // Show Scheduled Runs changes what the lists hold: the windows read
     // them again.
     _scheduledWatch = _container.listen<bool>(
@@ -115,6 +138,11 @@ final class HermesService {
       (previous, next) {
         if (previous != next) _announce();
       },
+    );
+    // Where the chats belong is known after the list, and may change without it.
+    _projectsWatch = _container.listen<HermesProjectsState>(
+      hermesProjectsProvider,
+      (_, _) => _announce(),
     );
   }
 
@@ -151,7 +179,13 @@ final class HermesService {
     _archivedFailed = null;
   }
 
+  late final HermesListNews<_ListBegan> _listNews;
+  void Function(String sessionId) get ranOut => _listNews.ranOut;
   ProviderSubscription<bool>? _scheduledWatch;
+  ProviderSubscription<HermesProjectsState>? _projectsWatch;
+  ProviderSubscription<int>? _askedWatch;
+  ProviderSubscription<int>? _thinkingWatch;
+  ProviderSubscription<bool>? _hereWatch;
   ProviderSubscription<AsyncValue<({String sessionId, String title})>>?
   _titleWatch;
 
@@ -176,7 +210,12 @@ final class HermesService {
     _serverWatch?.close();
     connection.dispose();
     _scheduledWatch?.close();
+    _projectsWatch?.close();
+    _askedWatch?.close();
+    _thinkingWatch?.close();
+    _hereWatch?.close();
     _titleWatch?.close();
+    _listNews.dispose();
   }
 
   void _announceChat(String sessionId) => _events?.emit(
@@ -259,6 +298,7 @@ final class HermesService {
         debugMessage: '${error.message}',
       );
     }
+    await endDemoForHermes(_container);
     _announce();
     return settings();
   }
@@ -464,6 +504,7 @@ final class HermesService {
         debugMessage: 'Hermes sign-in failed (${error.response?.statusCode})',
       );
     }
+    await endDemoForHermes(_container);
     _announce();
     return settings();
   }
@@ -493,8 +534,13 @@ final class HermesService {
       // Both lists are read from one connection: rows read before another
       // came into use are never kept, shown or read on for it.
       final generation = _generationNow;
-      final began = _listBegins();
-      final read = await _readLists();
+      // Hermes is still asked: the list it gave last, with that.
+      if (hermesIsChangingSessions(_container.read(hermesApiServiceProvider))) {
+        if (_lastListed() case final last?) return last;
+      }
+      final justRead = _listNews.takeRead();
+      final began = justRead ?? _listBegins();
+      final read = await _readLists(again: justRead == null);
       if (generation == _generationNow) return _listed(read, began);
       if (attempt == 2) {
         throw const RpcError(
@@ -513,10 +559,9 @@ final class HermesService {
       bool archivedFailed,
     })
   >
-  _readLists() async {
-    _container
-      ..invalidate(hermesSessionsProvider)
-      ..invalidate(hermesArchivedSessionsProvider);
+  _readLists({bool again = true}) async {
+    if (again) _container.invalidate(hermesSessionsProvider);
+    _container.invalidate(hermesArchivedSessionsProvider);
     final sessions = await readSettled(
       _container,
       hermesSessionsProvider.future,
@@ -538,64 +583,6 @@ final class HermesService {
     }
   }
 
-  /// The windows' lists of [sessions] and [archived], with the sessions
-  /// opened past the page ([_opened]) as [_known] has them now.
-  HermesSessions _view(
-    List<HermesSessionSummary> sessions,
-    List<HermesSessionSummary> archived, {
-    required bool archivedFailed,
-  }) {
-    final opened = [
-      for (final id in _opened)
-        if (_known[id] case final session? when !session.hidden) session,
-    ];
-    final active = [
-      ...sessions,
-      for (final session in opened)
-        if (!session.archived) session,
-    ];
-    final archivedRows = [
-      ...archived,
-      for (final session in opened)
-        if (session.archived) session,
-    ];
-    // Scheduled agents' runs are left out here, as the phone's list leaves
-    // them out, when a server could not leave them out itself; how many
-    // is said, so a list of only runs does not read as empty.
-    final showScheduled = _container
-        .read(appSettingsProvider)
-        .hermesShowScheduledSessions;
-    final listed = hermesListedSessions(active, showScheduled: showScheduled);
-    final archivedListed = hermesListedSessions(
-      archivedRows,
-      showScheduled: showScheduled,
-    );
-    // Read one after the other, a session archived in between is in both:
-    // the later read, the archive, has it.
-    final archivedIds = <String>{
-      for (final session in archivedRows) session.id,
-    };
-    final shown = listed.where((s) => !archivedIds.contains(s.id));
-    return HermesSessions(
-      sessions: <HermesSessionDto>[
-        // Pinned first, as the phone's list sections them.
-        for (final session in shown)
-          if (session.pinned) _sessionDto(session),
-        for (final session in shown)
-          if (!session.pinned) _sessionDto(session),
-      ],
-      archived: <HermesSessionDto>[
-        for (final session in archivedListed) _sessionDto(session),
-      ],
-      archivedFailed: archivedFailed,
-      hiddenScheduledRuns:
-          active.length -
-          listed.length +
-          archivedRows.length -
-          archivedListed.length,
-    );
-  }
-
   /// Tells the windows' sessions of [session], one no list shows (a
   /// scheduled agent's run), so it opens as any other: its owner decides
   /// whether it opens read-only.
@@ -614,7 +601,7 @@ final class HermesService {
         archived: session.archived,
         hidden: session.hidden,
         source: session.source,
-        running: _isRunning(session.id),
+        running: _listNews.tellsRunning(session.id),
         unread: session.unread == null
             ? null
             : session.unread! && !_readOnScreen(session),
@@ -922,31 +909,6 @@ final class HermesService {
       args: <String, String>{'sessionId': id},
       debugMessage: 'no such Hermes session',
     );
-  }
-
-  Future<HermesSessions> rename(HermesRename request) =>
-      _guard(() => _changingRow(request.id, () => _rename(request)));
-
-  Future<HermesSessions> _rename(HermesRename request) async {
-    final generation = _serverGeneration;
-    final title = hermesSessionRename(request.title);
-    if (title == null) {
-      throw const RpcError(
-        code: ConduitErrorCodes.invalidParams,
-        debugMessage: 'a session needs a title',
-      );
-    }
-    final deletes = _deletes;
-    await _sessions().rename(request.id, title);
-    _stillServer(generation);
-    // A session opened past the list keeps its row here.
-    if (_known[request.id] case final known?
-        when !_deletedSince(request.id, deletes)) {
-      _known[request.id] = known.copyWith(title: title);
-      _rowChanged(request.id);
-    }
-    _announce();
-    return _sessionsAfterChange(generation);
   }
 
   Future<HermesSessions> delete(String id) =>
@@ -1373,13 +1335,11 @@ final class HermesService {
     final List<Map<String, dynamic>> raw;
     HermesTranscriptPagingState? nextPaging;
     if (service is HermesDesktopApiService) {
-      final page = await _guard(
-        () => service.getSessionMessagesPage(sessionId),
+      final (page, undone) = await service.readShortened(
+        sessionId,
+        () => _guard(() => service.getSessionMessagesPage(sessionId)),
       );
-      final wasShortened = [
-        service.takeShortenedTranscript(sessionId),
-        service.takeCompactedTranscript(sessionId),
-      ].any((taken) => taken);
+      final compacted = service.takeCompactedTranscript(sessionId);
       final existing = _transcripts.find(sessionId)?.paging;
       final merged = mergeHermesTranscriptTailPage(
         existingRaw: existing?.loadedRaw ?? const [],
@@ -1387,7 +1347,7 @@ final class HermesService {
         existingHasOlder: existing?.hasOlder ?? false,
         existingNextOffset: existing?.nextOffset,
         existingNextCursor: existing?.nextCursor,
-        shortened: wasShortened,
+        shortened: undone || compacted,
       );
       raw = merged.raw;
       nextPaging = HermesTranscriptPagingState(

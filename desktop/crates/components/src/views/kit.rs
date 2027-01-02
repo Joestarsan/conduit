@@ -9,8 +9,8 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla, Role, SharedString,
-    Stateful, Toggled, Window, div, point, px, relative,
+    AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla, ImageSource, Img,
+    ObjectFit, Role, SharedString, Stateful, Toggled, Window, div, img, point, px, relative,
 };
 
 use crate::a11y::A11yDisabledExt as _;
@@ -255,6 +255,7 @@ pub struct Button {
     radius: Option<f32>,
     disabled: bool,
     on_click: Option<ClickHandler>,
+    shrinks: bool,
 }
 
 impl Button {
@@ -267,6 +268,7 @@ impl Button {
             leading: None,
             trailing_shortcut: None,
             full_width: false,
+            shrinks: false,
             large: false,
             radius: None,
             disabled: false,
@@ -308,6 +310,12 @@ impl Button {
     }
     pub fn full_width(mut self) -> Self {
         self.full_width = true;
+        self
+    }
+    /// Where there is no room for all of it, the shortcut goes first, and then the
+    /// end of the label; the button itself is never cut.
+    pub fn shrinks(mut self) -> Self {
+        self.shrinks = true;
         self
     }
     /// The taller onboarding size.
@@ -375,8 +383,10 @@ impl RenderOnce for Button {
             self.radius.unwrap_or(f32::from(t.control_radius()))
         };
         let disabled = self.disabled;
+        let (id, said, chord) = (self.id.clone(), self.id.clone(), self.id.clone());
         let el = div()
             .id(self.id)
+            .debug_selector(move || format!("{id}-button"))
             .role(Role::Button)
             .aria_label(self.name.unwrap_or_else(|| self.label.clone()))
             .when_some(self.trailing_shortcut.clone(), |d, k| {
@@ -415,9 +425,32 @@ impl RenderOnce for Button {
             })
             .text_color(fg)
             .when_some(self.leading, |d, i| d.child(icon(i, 15., fg)))
-            .child(self.label)
-            .when_some(self.trailing_shortcut, |d, k| {
-                d.child(shortcut(k, shortcut_color, size - 1.))
+            .map(|d| {
+                let keys = (self.trailing_shortcut).map(|k| {
+                    shortcut(k, shortcut_color, size - 1.)
+                        .debug_selector(move || format!("{chord}-keys"))
+                });
+                let label = div()
+                    .debug_selector(move || format!("{said}-label"))
+                    .child(self.label);
+                if !self.shrinks {
+                    return d.child(label).children(keys);
+                }
+                // One line of it shows: what wraps to the next is out of sight.
+                let line = px(18.);
+                d.flex_shrink_1().min_w_0().child(
+                    div()
+                        .min_w_0()
+                        .h(line)
+                        .line_height(line)
+                        .overflow_hidden()
+                        .flex()
+                        .flex_wrap()
+                        .justify_center()
+                        .gap_x(px(6.))
+                        .child(label.min_w_0().truncate())
+                        .children(keys),
+                )
             });
         // A disabled button runs nothing, whether clicked or pressed by
         // VoiceOver, and is no Tab stop.
@@ -546,8 +579,10 @@ impl RenderOnce for IconButton {
         };
         let tip = self.tooltip.clone().unwrap_or_else(|| self.label.clone());
         let disabled = self.disabled;
+        let id = self.id.clone();
         let el = div()
             .id(self.id)
+            .debug_selector(move || format!("{id}-button"))
             .role(Role::Button)
             .aria_label(self.label)
             .when_some(self.shortcut.clone(), |d, k| d.aria_keyshortcuts(k))
@@ -889,6 +924,18 @@ pub fn avatar(initials: &str, size: f32, bg: Hsla, fg: Hsla) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg)
         .child(SharedString::from(initials.to_string()))
+}
+
+/// Somebody's photo as a circle: it fills it, whatever its shape, and what stands over is
+/// cropped. GPUI gives a picture without a ratio its own one, over its height where the
+/// holder is no flex box.
+pub fn photo(source: impl Into<ImageSource>, size: f32) -> Img {
+    img(source)
+        .size(px(size))
+        .aspect_square()
+        .flex_none()
+        .rounded_full()
+        .object_fit(ObjectFit::Cover)
 }
 
 /// An icon on a rounded-square tile, for model avatars and option cards.

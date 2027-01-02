@@ -9,6 +9,9 @@ import 'package:conduit_core/database/database_provider.dart'
     show appDatabaseProvider, openWebUiCertifiedDatabaseServerProvider;
 import 'package:conduit_core/providers/app_providers.dart'
     show defaultModelProvider, modelsProvider;
+import 'package:conduit_core/sync/clock.dart' show syncClockProvider;
+import 'package:conduit_core/features/chat/providers/chat_providers.dart';
+import 'package:conduit_core/features/chat/voice_mode/chat_voice_send.dart';
 import 'package:conduit_protocol/conduit_protocol.dart';
 import 'package:conduit_services/conduit_services.dart';
 import 'package:conduit_services/src/queued_completions_service.dart';
@@ -17,6 +20,7 @@ import 'package:test/test.dart';
 import 'support/core.dart';
 import 'support/fake_owui_auth_server.dart';
 import 'support/online.dart';
+import 'support/step_clock.dart' show OutboxClock;
 
 /// When Stop comes: as the message fails, as the app sees that it is offline
 /// and the message only waits, once the windows show it as queued, and of a
@@ -37,7 +41,13 @@ void main() {
     addTearDown(() => temporary.deleteSync(recursive: true));
     runtime = await startTestCore(
       temporary,
-      overrides: [onlineIsTheTests],
+      overrides: [
+        onlineIsTheTests,
+        // Nothing is tried a second time. A message tried twice waits though the
+        // app is online, and one that comes to wait before its turn has begun has
+        // no turn to end: nothing says [ConduitEvents.turnFinished].
+        syncClockProvider.overrideWithValue(OutboxClock()),
+      ],
     );
     addTearDown(runtime.dispose);
     owui = await FakeOwuiAuthServer.start(
@@ -108,6 +118,48 @@ void main() {
     return sent;
   }
 
+  test('Stop in a call takes back a message that waits for the server, and '
+      'keeps its words', () async {
+    await modelsRead();
+    final first = await answered();
+    await turns.settled(first.chatId);
+    await turns.dispose();
+    final queued = QueuedCompletionsService(runtime.container, events);
+    addTearDown(queued.dispose);
+    turns = TurnsService(runtime.container, events, queued: queued);
+    addTearDown(turns.dispose);
+    chats.turns = turns;
+    final hold = await turns.holdForCall(
+      chatId: first.chatId,
+      model: 'kiln-model',
+    );
+    addTearDown(hold.release);
+    final scope = hold.scope.container;
+    await owui.close();
+    await runtime.container.setOnline(false);
+    ChatSendPlaceholderHandle? sent;
+    await scope.read(chatVoiceSendProvider)(
+      scope,
+      'Is the kettle hot?',
+      isVoiceMode: true,
+      onAssistantPlaceholderCreated: (handle) => sent = handle,
+    );
+    final outbox = runtime.container.read(appDatabaseProvider)!.outboxDao;
+    Future<bool> asks() async => (await outbox.activeForChat(
+      first.chatId,
+    )).any((op) => op.kind == 'requestCompletion');
+    check(await asks()).isTrue();
+
+    endCallAnswer(scope, sent);
+    await outbox
+        .watchQueuedCompletionsForChat(first.chatId)
+        .firstWhere((waiting) => waiting.isEmpty);
+    check(await asks()).isFalse();
+    check(
+      scope.read(chatMessagesProvider).map((message) => message.content),
+    ).contains('Is the kettle hot?');
+  });
+
   test('a chat not kept here says that the server was not reached', () async {
     await owui.close();
     await check(chats.get('made-elsewhere')).throws<RpcError>(
@@ -147,7 +199,17 @@ void main() {
         ..has((e) => e.args['failure'], 'failure').equals('httpsOnly')
         ..has((e) => e.args['inAnswer'], 'inAnswer').isNull(),
     );
-    await turns.settled(sent.chatId);
+    // It is stored until the chat is opened, which asks for the server's copy.
+    final messages = runtime.container.read(appDatabaseProvider)!.messagesDao;
+    Future<void> stored({required bool old}) => messages
+        .watchActiveBranchWindow(sent.chatId)
+        .firstWhere(
+          (chat) =>
+              (chat.primaryRows.last.id == sent.assistantMessageId) == old,
+        );
+    await stored(old: false);
+    await chats.get(sent.chatId);
+    await stored(old: true);
     final answer = (await chats.get(sent.chatId))!.messages.singleWhere(
       (m) => m.id == sent.assistantMessageId,
     );

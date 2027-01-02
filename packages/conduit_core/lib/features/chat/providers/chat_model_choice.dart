@@ -25,6 +25,7 @@ import 'package:conduit_core/features/chat/providers/chat_providers.dart'
         folderModelToCome,
         isChatStreamingProvider,
         maxModelQuestions,
+        noteModelPicked,
         offeredNow,
         savedModelOwner;
 import 'package:conduit_core/features/librechat/models/librechat_model.dart';
@@ -218,14 +219,19 @@ Future<ModelForSend> takeModelForSend(
 }) async {
   if (!chatSendOwnerIsCurrent(container, owner)) return ModelForSend.overtaken;
   if (chatOwnsSelection(container.read)) return ModelForSend.taken;
-  if (folderModelToCome(container.read) case final coming?) {
+  final coming = folderModelToCome(container.read);
+  if (coming != null) {
     await coming();
     if (!chatSendOwnerIsCurrent(container, owner) || !stillSends()) {
       return ModelForSend.overtaken;
     }
   }
   if (container.read(selectedModelProvider) != null) return ModelForSend.taken;
-  final fallback = await modelForUnpickedSend(container.read);
+  // Still none where the folder didn't say in time: the usual one that is known is
+  // not waited for as well, with the list that the folder's would be on.
+  final fallback =
+      (coming != null ? knownDefaultModel(container.read) : null) ??
+      await modelForUnpickedSend(container.read);
   if (!chatSendOwnerIsCurrent(container, owner) || !stillSends()) {
     return ModelForSend.overtaken;
   }
@@ -283,14 +289,16 @@ bool applyChatModelPick(
 /// list is stored with the local chat and sent as the chat's only changed
 /// key, which every supported server merges without touching the chat's
 /// date. Only a saved Open WebUI chat this account owns is changed, and only
-/// to a model of that server; a new or temporary chat, someone else's chat,
-/// and a Direct or Hermes model are left alone.
+/// to a model of that server; a new or temporary chat and someone else's chat
+/// are left alone. A Direct or Hermes model is only noted on this device
+/// ([ChatConnectionNote.onDevice]).
 ///
 /// [ref] is a `Ref` or `WidgetRef`, read only before the first await.
 /// Failures are logged and otherwise ignored: the pick still applies to what
 /// is sent next.
 Future<void> saveChatModelChoice(dynamic ref, Model model) async {
   final conversation = ref.read(activeConversationProvider) as Conversation?;
+  noteModelPicked(ref, conversation, model);
   if (conversation == null ||
       !chatModelPickPersists(
         conversation,

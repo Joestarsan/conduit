@@ -474,6 +474,15 @@ void main() {
     );
     check(refused.containsKey('httpsOnly')).isFalse();
 
+    // One that Open WebUI won't ever take is not tried a second time.
+    final asked = RequestOptions(path: '/api/v1/files/');
+    final tooLarge = DioException.badResponse(
+      statusCode: 413,
+      requestOptions: asked,
+      response: Response<void>(requestOptions: asked, statusCode: 413),
+    );
+    check(uploadRetryArgs(tooLarge, 1)['retry']).equals('exhausted');
+
     // Sent on from http to https, a file is not tried a second time.
     final sentOn = RequestOptions(path: 'http://chat.example/api/v1/files/');
     final needsHttps = DioException.badResponse(
@@ -853,6 +862,14 @@ void main() {
         () => settings.set(const AppSettingsPatch(voiceAutoSendFinal: false)),
       );
       await settings.set(const AppSettingsPatch(voiceAutoSendFinal: true));
+      expect(settings.get().voiceAutoSendFinal, isTrue);
+
+      expect(settings.get().voiceHoldToTalk, isFalse);
+      addTearDown(
+        () => settings.set(const AppSettingsPatch(voiceHoldToTalk: false)),
+      );
+      await settings.set(const AppSettingsPatch(voiceHoldToTalk: true));
+      expect(settings.get().voiceHoldToTalk, isTrue);
       expect(settings.get().voiceAutoSendFinal, isTrue);
     });
 

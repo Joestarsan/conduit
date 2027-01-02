@@ -379,25 +379,6 @@ NativeSheetDetailConfig buildDirectConnectionsPage(
           title: l10n.backendChooserAppleSectionTitle,
           items: apple,
         ),
-      if (contextModels.isNotEmpty)
-        NativeSheetSectionConfig(
-          title: l10n.directContextCompactionTitle,
-          footer: _contextLimitsFooter(l10n, contextModels),
-          items: contextModels.length > kDirectContextLimitsInlineLimit
-              ? [
-                  NativeSheetItemConfig(
-                    id: directContextLimitsPageId,
-                    title: l10n.directContextCompactionModelCount(
-                      contextModels.length,
-                    ),
-                    sfSymbol: 'gauge.with.dots.needle.67percent',
-                  ),
-                ]
-              : [
-                  for (final model in contextModels)
-                    _contextLimitRow(l10n, model, view.contextLengthOverrides),
-                ],
-        ),
       if (view.showHistorySync)
         NativeSheetSectionConfig(
           footer: view.syncWithOpenWebUi
@@ -410,53 +391,6 @@ NativeSheetDetailConfig buildDirectConnectionsPage(
               sfSymbol: 'arrow.triangle.2.circlepath',
               kind: NativeSheetItemKind.toggle,
               value: view.syncWithOpenWebUi,
-            ),
-          ],
-        ),
-      if (view.showOpenWebUi)
-        NativeSheetSectionConfig(
-          title: l10n.openWebUiDirectConnectionsSectionTitle,
-          footer: records.isEmpty && snapshot != null
-              ? l10n.openWebUiDirectProfilesEmptySubtitle
-              : null,
-          items: [
-            if (openWebUi.isLoading && snapshot == null)
-              buildNativeLoadingItem(l10n, id: '$pageId-openwebui-loading'),
-            for (final record in records)
-              _providerRow(
-                l10n,
-                record.profile,
-                DirectConnectionEditorSource.openWebUi,
-                compatible: record.isCompatible,
-              ),
-            if (openWebUi.hasError &&
-                (snapshot != null || !openWebUi.isLoading)) ...[
-              NativeSheetItemConfig(
-                id: '$pageId-openwebui-error',
-                title: l10n.openWebUiDirectConnectionsLoadFailed,
-                sfSymbol: 'exclamationmark.triangle',
-                kind: NativeSheetItemKind.info,
-              ),
-              _retryRow(directRowId('retry-openwebui'), l10n),
-            ],
-            _addRow(
-              directConnectionPageId(
-                DirectConnectionEditorSource.openWebUi,
-                null,
-              ),
-              l10n.addDirectConnection,
-            ),
-          ],
-        ),
-      if (!view.showOpenWebUi && view.movedToTether)
-        NativeSheetSectionConfig(
-          title: l10n.openWebUiDirectConnectionsSectionTitle,
-          items: [
-            NativeSheetItemConfig(
-              id: '$pageId-openwebui-moved',
-              title: l10n.openWebUiDirectConnectionsMovedToTether,
-              sfSymbol: 'info.circle',
-              kind: NativeSheetItemKind.info,
             ),
           ],
         ),
@@ -610,6 +544,74 @@ NativeSheetDetailConfig buildDirectConnectionsPage(
           ),
         ],
       ),
+      // Of models that a connection may still have to name.
+      if (contextModels.isNotEmpty)
+        NativeSheetSectionConfig(
+          title: l10n.directContextCompactionTitle,
+          footer: _contextLimitsFooter(l10n, contextModels),
+          items: contextModels.length > kDirectContextLimitsInlineLimit
+              ? [
+                  NativeSheetItemConfig(
+                    id: directContextLimitsPageId,
+                    title: l10n.directContextCompactionModelCount(
+                      contextModels.length,
+                    ),
+                    sfSymbol: 'gauge.with.dots.needle.67percent',
+                  ),
+                ]
+              : [
+                  for (final model in contextModels)
+                    _contextLimitRow(l10n, model, view.contextLengthOverrides),
+                ],
+        ),
+      // Read from the server, so it comes late: last, where it moves nothing.
+      if (view.showOpenWebUi)
+        NativeSheetSectionConfig(
+          title: l10n.openWebUiDirectConnectionsSectionTitle,
+          footer: records.isEmpty && snapshot != null
+              ? l10n.openWebUiDirectProfilesEmptySubtitle
+              : null,
+          items: [
+            if (openWebUi.isLoading && snapshot == null)
+              buildNativeLoadingItem(l10n, id: '$pageId-openwebui-loading'),
+            for (final record in records)
+              _providerRow(
+                l10n,
+                record.profile,
+                DirectConnectionEditorSource.openWebUi,
+                compatible: record.isCompatible,
+              ),
+            if (openWebUi.hasError &&
+                (snapshot != null || !openWebUi.isLoading)) ...[
+              NativeSheetItemConfig(
+                id: '$pageId-openwebui-error',
+                title: l10n.openWebUiDirectConnectionsLoadFailed,
+                sfSymbol: 'exclamationmark.triangle',
+                kind: NativeSheetItemKind.info,
+              ),
+              _retryRow(directRowId('retry-openwebui'), l10n),
+            ],
+            _addRow(
+              directConnectionPageId(
+                DirectConnectionEditorSource.openWebUi,
+                null,
+              ),
+              l10n.addDirectConnection,
+            ),
+          ],
+        ),
+      if (!view.showOpenWebUi && view.movedToTether)
+        NativeSheetSectionConfig(
+          title: l10n.openWebUiDirectConnectionsSectionTitle,
+          items: [
+            NativeSheetItemConfig(
+              id: '$pageId-openwebui-moved',
+              title: l10n.openWebUiDirectConnectionsMovedToTether,
+              sfSymbol: 'info.circle',
+              kind: NativeSheetItemKind.info,
+            ),
+          ],
+        ),
     ],
   );
 }

@@ -6,8 +6,8 @@ import 'composer.dart';
 part 'queue.freezed.dart';
 part 'queue.g.dart';
 
-/// Names a composer's draft: a stored chat's, or a new chat's (in a
-/// folder, or none). Params for `drafts.get`.
+/// Names a composer's draft: a stored chat's, a new chat's (in a folder, or
+/// none), or a channel's. Params for `drafts.get`.
 @freezed
 abstract class DraftRef with _$DraftRef {
   const factory DraftRef({
@@ -16,6 +16,16 @@ abstract class DraftRef with _$DraftRef {
 
     /// A new chat's folder ("New Chat in Folder"); ignored with a [chatId].
     String? folderId,
+
+    /// A channel's message box, and no chat's.
+    String? channelId,
+
+    /// The box of the thread of this message in [channelId].
+    String? threadId,
+
+    /// Of a channel: the account it is in. Refused (`auth.sessionExpired`) once
+    /// another one is in use.
+    String? account,
   }) = _DraftRef;
 
   factory DraftRef.fromJson(Map<String, dynamic> json) =>
@@ -23,7 +33,8 @@ abstract class DraftRef with _$DraftRef {
 }
 
 /// Params for `drafts.save`: what the composer holds now. What is null stays
-/// as it is stored.
+/// as it is stored, but for [DraftSave.mentions]
+/// and [DraftSave.answers], which go with the text.
 @freezed
 abstract class DraftSave with _$DraftSave {
   const factory DraftSave({
@@ -33,18 +44,38 @@ abstract class DraftSave with _$DraftSave {
     /// Empty: the draft has no words.
     String? text,
 
+    /// What was picked in [text] (`@`, `$`). It is written with that: null beside a
+    /// text clears what was stored, and without one it is not looked at. One counts
+    /// only while its name stands at its place.
+    List<ComposerMentionDto>? mentions,
+
     /// All that the message holds beside its words, in order.
     List<DraftItemDto>? items,
 
     /// The id of the model that somebody picked for this new chat, by hand, by a
     /// handoff or a link; empty where nobody did, on whatever model it stands.
-    /// Null for one that came with the draft and is not offered now
-    /// ([DraftModelDto.state]): sent as an id, it is picked anew.
+    /// Without [text] and [items] it is picked now: the one listed under that id.
+    /// With them it only goes along: one the draft has under that id already stays
+    /// the one it was, also while another service lists the id. Null leaves the
+    /// draft's as it is, as for words for two models that met.
     String? model,
 
     /// The account that had the chats as it was written, of either server:
     /// refused (`auth.sessionExpired`) once another one has them.
     String? account,
+
+    /// The messages of [Draft.returned] that the window has: what they brought is
+    /// the draft's from now on, and [text] and [items] take its place. Alone, that
+    /// is all it says. One that isn't named stays as it is, whatever is stored.
+    List<String>? returned,
+
+    /// As in [DraftRef]. Such a box keeps [text] with its [mentions], and [answers].
+    String? channelId,
+    String? threadId,
+
+    /// The message that [text] answers in a channel. As with [mentions], null beside
+    /// a text clears what was stored, and without one it is not looked at.
+    DraftAnswerDto? answers,
   }) = _DraftSave;
 
   factory DraftSave.fromJson(Map<String, dynamic> json) =>
@@ -58,6 +89,10 @@ abstract class Draft with _$Draft {
   const factory Draft({
     @Default('') String text,
 
+    /// What was picked in [text], where its name stands; null: nothing. The host's
+    /// own composer keeps its own.
+    List<ComposerMentionDto>? mentions,
+
     /// False where nothing is kept: a temporary or read-only chat, or no
     /// account database. The composer then holds the text only while open.
     @Default(true) bool stored,
@@ -70,9 +105,39 @@ abstract class Draft with _$Draft {
     /// `drafts.get`. Null where nobody did, or nothing is unsent: the usual one
     /// then.
     DraftModelDto? model,
+
+    /// Stands for the account's stored drafts, in the reply to `drafts.get`: the same
+    /// word for as long as they are there, and another once they were deleted. Null
+    /// where it can't be told, and from a host whose own composer keeps the drafts.
+    /// It means nothing else.
+    String? keptIn,
+
+    /// The messages that were not sent and are in this answer again, by their ids.
+    /// They are kept beside the draft until a save names them
+    /// ([DraftSave.returned]): this answer can be lost, or come too late.
+    List<String>? returned,
+
+    /// The message that [text] answers in a channel, as it was then. It can be gone
+    /// by now: the words go out as an ordinary message then.
+    DraftAnswerDto? answers,
   }) = _Draft;
 
   factory Draft.fromJson(Map<String, dynamic> json) => _$DraftFromJson(json);
+}
+
+/// A channel's message that unsent words answer.
+@freezed
+abstract class DraftAnswerDto with _$DraftAnswerDto {
+  const factory DraftAnswerDto({
+    required String id,
+
+    /// Who wrote it, and its text.
+    @Default('') String name,
+    @Default('') String text,
+  }) = _DraftAnswerDto;
+
+  factory DraftAnswerDto.fromJson(Map<String, dynamic> json) =>
+      _$DraftAnswerDtoFromJson(json);
 }
 
 /// The model that a new chat's unsent words are for. No other takes its place by
@@ -238,7 +303,7 @@ enum QueuePhase { idle, stopping, admitting }
 ///
 /// Every draft waiting when the answer finishes goes out as one message
 /// (the texts joined by a blank line, the files in order), as Open WebUI's
-/// own queue does. Queued drafts live in the daemon's memory only.
+/// own queue does.
 @freezed
 abstract class QueueState with _$QueueState {
   const factory QueueState({
@@ -277,8 +342,8 @@ abstract class QueueState with _$QueueState {
     @Default(false) bool sendNowOffered,
 
     /// A message typed now would be queued rather than sent: an answer is
-    /// running in a chat that takes queued turns, on every backend but a
-    /// Hermes Desktop Gateway ([hermes]).
+    /// running in a chat that takes queued turns. That is every chat but a
+    /// Hermes session's own on a Desktop Gateway ([hermes]).
     @Default(false) bool offer,
 
     /// A reply is being written in the chat: one streaming, or a Hermes
@@ -295,9 +360,14 @@ abstract class QueueState with _$QueueState {
     /// What a Hermes Desktop Gateway takes while it works.
     @Default(QueueHermes.none) QueueHermes hermes,
 
+    /// What is queued here is in the chat's message box again if Conduit ends
+    /// before it was sent. False in a chat that keeps no drafts, such as a
+    /// temporary one: it is lost then.
+    @Default(false) bool kept,
+
     /// Only on `queue.add`'s reply: the first message queued in the queue
     /// controller's life (the app's on a phone, each chat's on a daemon).
-    /// Queued messages are not kept across a restart, which is said once.
+    /// Only where they are not [kept], which is said once.
     @Default(false) bool firstInSession,
   }) = _QueueState;
 
@@ -318,6 +388,12 @@ abstract class QueueAdd with _$QueueAdd {
     /// server's files.
     @Default(<String>[]) List<String> fileIds,
     @Default(<ContextAttachmentDto>[]) List<ContextAttachmentDto> context,
+
+    /// The windows' message box queues what it holds: the draft stored for it
+    /// (`drafts.get`), words and files, is empty once the message is stored,
+    /// as with `turns.send`'s `fromDraft`. Nothing where it isn't stored
+    /// ([QueueState.kept]).
+    @Default(false) bool fromDraft,
 
     /// Queue in the app's open chat (`chats.open`), as `turns.send`'s
     /// `openChat`: [chatId] is that chat's. Refused (`rpc.unsupported`) by a

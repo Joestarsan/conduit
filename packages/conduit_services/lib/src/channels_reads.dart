@@ -83,6 +83,7 @@ extension on ChannelsService {
       channelId: channelId,
       messages: messages.map(_message).toList(growable: false),
       hasOlder: hasOlder,
+      unsent: query.older ? const [] : _unsent(channelId, null),
     );
   }
 
@@ -191,6 +192,7 @@ extension on ChannelsService {
       }
     }
     final hasOlder = list.hasMore();
+    messages = _allShown(messages);
     _snapshots[key] = messages;
     _pages[key] = list.pagesRead;
     // One just read may have been left meanwhile, and is heard again now.

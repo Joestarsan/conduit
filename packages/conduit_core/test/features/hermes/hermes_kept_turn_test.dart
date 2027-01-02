@@ -1,9 +1,14 @@
 import 'dart:convert';
 
 import 'package:checks/checks.dart';
+import 'package:conduit_core/features/chat/services/answer_failure_rules.dart';
+import 'package:conduit_core/features/hermes/models/hermes_inline_diff.dart';
+import 'package:conduit_core/features/hermes/services/hermes_desktop_api_service.dart'
+    show hermesNewestRowBefore;
 import 'package:conduit_core/features/hermes/services/hermes_history_edit.dart'
     show kHermesRowIdMeta;
 import 'package:conduit_core/features/hermes/services/hermes_kept_turn.dart';
+import 'package:conduit_core/features/hermes/services/hermes_message_mapper.dart';
 import 'package:conduit_core/features/hermes/services/hermes_tool_details.dart';
 import 'package:conduit_core/models/chat_message.dart';
 import 'package:test/test.dart';
@@ -281,6 +286,36 @@ void main() {
     }
   });
 
+  // Heard: two bells, with others between them that were missed.
+  for (final (what, stored, whole) in [
+    ('not at all', <String>[], false),
+    ('to the hole', ['Bell 1 rings.'], false),
+    ('into the hole', ['Bell 1 rings. Bell 2 rings. Be'], false),
+    ('whole', ['Bell 1 rings. Bell 2 rings. Bell 3 rings.'], true),
+    ('whole, in steps', ['Bell 1 rings.', 'Bell 2 rings. Bell 3 rings.'], true),
+    ('whole, cut in a word', ['Bell 1 rings. Bell 20 rings. Bell 3 rings.'], true),
+  ]) {
+    test('an answer with a hole stays until what is stored reaches as far: '
+        'stored $what', () {
+      const heard = 'Bell 1 rings. Bell 3 rings.';
+      final kept = HermesKeptTurn(
+        answer: _message('assistant', heard),
+        finished: true,
+        holes: const [14],
+        question: asked,
+      );
+      final joined = joinHermesKeptTurns([
+        asked,
+        for (final (index, row) in stored.indexed)
+          _message('assistant', row, row: index + 2),
+      ], [kept]);
+      check(joined.found[kept]!.whole).equals(whole);
+      check([
+        for (final message in joined.messages.skip(1)) message.content,
+      ]).deepEquals(whole ? stored : [heard]);
+    });
+  }
+
   test('a place without the words of a finished answer is another turn', () {
     // Less than ours, but an answer to its end: another client's.
     for (final other in ['Closed since noon.', 'It is.']) {
@@ -293,7 +328,260 @@ void main() {
     }
   });
 
+  // Such an answer can have holes: words that came while no socket was there.
+  test(
+    'an answer whose end was not heard gives way to the stored one, whatever '
+    'its words, once that has its end, where it is known what was there '
+    'before',
+    () {
+      const said = '| Day | | --- |\n| 1 | Old town walk |';
+      final whole = _message(
+        'assistant',
+        '| Day | Morning |\n| --- | --- |\n| 1 | Old town walk |',
+        row: 5,
+      );
+      final step = _message(
+        'assistant',
+        'I look it up.',
+        row: 5,
+        tools: [_tool('look_up')],
+      );
+      for (final (what, after, row, gives) in [
+        ('the whole answer', 3, whole, true),
+        ('a step, which more follows', 3, step, false),
+        ('an earlier answer to the same', 5, whole, false),
+      ]) {
+        for (final code in [
+          AnswerErrorCode.hermesUnsure,
+          AnswerErrorCode.cutOff,
+        ]) {
+          final kept = HermesKeptTurn(
+            answer: _message(
+              'assistant',
+              said,
+            ).copyWith(error: ChatMessageError(failure: AnswerFailure(code))),
+            finished: true,
+            question: asked,
+            sentAfter: after,
+          );
+          final joined = joinHermesKeptTurns(
+            [_message('user', asked.content, row: 4), row],
+            [kept],
+          );
+          final alone = gives && code == AnswerErrorCode.hermesUnsure;
+          check(
+            because: '$what, $code',
+            joined.found[kept]?.whole,
+          ).equals(alone ? true : null);
+          if (!alone) continue;
+          check(joined.messages).length.equals(2);
+          check(joined.messages.last.content).equals(whole.content);
+          check(joined.messages.last.error).isNull();
+        }
+      }
+    },
+  );
+
+  // An older gateway, the API server, or a read that failed: what was there
+  // before the turn isn't known, only what this chat had read (row 3).
+  for (final (what, shown, tools, answers, own) in [
+    (
+      'it goes on from the words shown',
+      'It is. Un',
+      false,
+      ['It is. Until ten.'],
+      0,
+    ),
+    (
+      'it says something else',
+      'It is. Un',
+      false,
+      ['Closed since noon.'],
+      null,
+    ),
+    ('it has a hole', 'It ten.', false, ['It is. Until ten.'], null),
+    (
+      'one of two goes on from them',
+      'It is. Un',
+      false,
+      ['Closed since noon.', 'It is. Until ten.'],
+      1,
+    ),
+    (
+      'both go on from them',
+      'It is.',
+      false,
+      ['It is. Until nine.', 'It is. Until ten.'],
+      null,
+    ),
+    ('nothing was shown yet', '', false, ['It is. Until ten.'], 0),
+    (
+      'nothing was shown yet, and there are two',
+      '',
+      false,
+      ['Closed since noon.', 'It is. Until ten.'],
+      null,
+    ),
+    (
+      'a tool was shown that it did not use',
+      '',
+      true,
+      ['It is. Until ten.'],
+      null,
+    ),
+  ]) {
+    test(
+      'an answer whose end was not heard gives way ${own == null ? 'to none' : 'to its own'} where nobody '
+      'knows what was there before: $what',
+      () {
+        final kept = HermesKeptTurn(
+          answer:
+              _message(
+                'assistant',
+                shown,
+                tools: [if (tools) _tool('look_up')],
+              ).copyWith(
+                error: ChatMessageError(
+                  failure: AnswerFailure(AnswerErrorCode.hermesUnsure),
+                ),
+              ),
+          finished: true,
+          question: asked,
+          after: 3,
+        );
+        final joined = joinHermesKeptTurns(
+          [
+            for (final (index, answer) in answers.indexed) ...[
+              _message('user', asked.content, row: 4 + 2 * index),
+              _message('assistant', answer, row: 5 + 2 * index),
+            ],
+          ],
+          [kept],
+        );
+        check(joined.found[kept]?.answer.content)
+            .equals(own == null ? null : answers[own]);
+        if (own == null) return;
+        check(joined.found[kept]!.whole).isTrue();
+        check(joined.found[kept]!.answer.error).isNull();
+      },
+    );
+  }
+
+  /// Another client asked the same after this chat was last read (row 3), and
+  /// before the turn was sent (row 5).
+  test('an answer whose end was not heard is not taken for the one another '
+      'client got to the same question', () {
+    final others = [
+      _message('user', asked.content, row: 4),
+      _message('assistant', 'Closed since noon.', row: 5),
+    ];
+    final own = [
+      _message('user', asked.content, row: 6),
+      _message('assistant', 'It is. Until ten.', row: 7),
+    ];
+    for (final (rows, shown) in [
+      (others, ['Closed since noon.']),
+      ([...others, ...own], ['Closed since noon.', 'It is. Until ten.']),
+    ]) {
+      final kept = HermesKeptTurn(
+        answer: _message('assistant', 'It Until').copyWith(
+          error: ChatMessageError(
+            failure: AnswerFailure(AnswerErrorCode.hermesUnsure),
+          ),
+        ),
+        finished: true,
+        question: asked,
+        after: 3,
+        sentAfter: 5,
+      );
+      final joined = joinHermesKeptTurns(rows, [kept]);
+      check(joined.found[kept]?.whole).equals(rows == others ? null : true);
+      check([
+        for (final message in joined.messages)
+          if (message.role == 'assistant') message.content,
+      ]).deepEquals(shown);
+    }
+  });
+
   // As with an older page of a long turn, put before what is on screen.
+  for (final (what, last, more, runs) in [
+    ('this turn', 5, const <ChatMessage>[], true),
+    (
+      'this turn, a step of it stored',
+      5,
+      [_message('assistant', 'I look it up.', row: 6, tools: [_tool('look_up')])],
+      true,
+    ),
+    (
+      'this turn, stored to its end',
+      5,
+      [
+        _message('assistant', 'I look it up.', row: 6, tools: [_tool('look_up')]),
+        _message('assistant', 'Yes, until ten.', row: 7),
+      ],
+      false,
+    ),
+    (
+      "another client's",
+      5,
+      [
+        _message('assistant', 'Yes, until ten.', row: 6),
+        _message('user', 'And tomorrow?', row: 7),
+      ],
+      false,
+    ),
+  ]) {
+    test('an answer whose end was not heard shows as being written while what runs '
+        'in the session is $what', () {
+      final kept = HermesKeptTurn(
+        answer: _message('assistant', 'Yes, un').copyWith(
+          error: answerErrorFor(
+            AnswerErrorCode.hermesUnsure,
+            const AnswerSource('Hermes'),
+          ),
+        ),
+        finished: true,
+        question: asked,
+        sentAfter: 4,
+      );
+      final question = _message('user', 'Is the harbour open?', row: last);
+      List<ChatMessage> read({required bool running}) =>
+          restoreHermesDesktopRunningMessage(
+            [question, ...more],
+            sessionId: 'session-1',
+            modelId: 'hermes',
+            isRunning: running,
+          );
+      final joined = joinHermesKeptTurns(read(running: true), [kept]);
+      if (runs) {
+        check(joined.messages.last)
+          ..has((it) => it.content, 'content').equals('Yes, un')
+          ..has((it) => it.error, 'error').isNull()
+          ..has((it) => it.isStreaming, 'isStreaming').isTrue()
+          ..has(isRestoredHermesDesktopRunningMessage, 'runs there').isTrue();
+        check(joined.found[kept]).isNotNull();
+        check(joined.messages.where((it) => it.isStreaming)).length.equals(1);
+        // Over there, and not to its end: the kept answer stays, with its note.
+        final after = joinHermesKeptTurns(read(running: false), [kept]);
+        check(after.messages.where((it) => it.isStreaming)).isEmpty();
+        check((after.found[kept]?.answer ?? kept.answer).error).isNotNull();
+      } else {
+        check(joined.messages.where((it) => it.content == 'Yes, un')
+            .every((it) => !it.isStreaming)).isTrue();
+        if (more.last.role == 'assistant') {
+          check(joined.found[kept]?.whole).equals(true);
+          check([
+            for (final message in joined.messages.skip(1)) message.content,
+          ]).deepEquals(['I look it up.', 'Yes, until ten.']);
+          check(joined.messages.last)
+            ..has((it) => it.error, 'error').isNull()
+            ..has((it) => it.isStreaming, 'isStreaming').isFalse()
+            ..has(isRestoredHermesDesktopRunningMessage, 'runs there').isFalse();
+        }
+      }
+    });
+  }
+
   test('an answer already shown is there once beside stored rows of its turn, '
       'with or without the last one', () {
     final tools = [
@@ -380,6 +668,51 @@ void main() {
     }
   });
 
+  test('the question itself is not what was there before it, with a picture or a '
+      'file too', () {
+    const picture = {
+      'type': 'input_image',
+      'image_url': 'https://harbour.example/pier.png',
+    };
+    const words = {'type': 'input_text', 'text': 'Is the harbour open?'};
+    const file = {
+      'type': 'input_file',
+      'filename': 'tides.txt',
+      'file_data': 'data:text/plain;base64,SGlnaA==',
+    };
+    // As a gateway stores them: what it added of the files follows the words.
+    const root = '/home/owl/.hermes';
+    const pictured = 'Is the harbour open?\n@image:$root/images/one.png';
+    const filed = 'Is the harbour open?\n@file:$root/attachments/tides.txt';
+    const read =
+        '$filed\n\n--- Attached Context ---\n\n📄 @file:$root/attachments/'
+        'tides.txt (1 tokens)\n```\nHigh\n```';
+    for (final (stored, question, before) in <(Object, Object, int)>[
+      ('Is the harbour open?', 'Is the harbour open? ', 6),
+      ('Until ten.', 'Is the harbour open?', 7),
+      (pictured, [words, picture], 6),
+      (filed, [words, file], 6),
+      (read, [words, file], 6),
+      ('@file:$root/attachments/tides.txt', [file], 6),
+      ('[User attached a file]\n@file:$root/attachments/tides.txt', [file], 6),
+      // The same words with other files, or none, are another question.
+      ('Is the harbour open?', [words, picture], 7),
+      ('Is the harbour open?', [words, file], 7),
+      (pictured, [words, file], 7),
+      (pictured, 'Is the harbour open?', 7),
+      (filed.replaceAll('tides', 'boats'), [words, file], 7),
+      ('$pictured\n@image:$root/images/two.png', [words, picture], 7),
+    ]) {
+      check(
+        hermesNewestRowBefore([
+          {'id': 3, 'role': 'assistant', 'content': 'It is.'},
+          {'id': 7, 'role': 'user', 'content': stored},
+        ], question),
+        because: '$stored for $question',
+      ).equals(before);
+    }
+  });
+
   test('a row is one turn\'s only', () {
     final turns = [for (var i = 0; i < 2; i++) turn('It is.', finished: true)];
     final joined = joinHermesKeptTurns([
@@ -454,5 +787,38 @@ void main() {
     check(whole.found[kept]!.whole).isTrue();
     check(whole.messages.map((m) => m.content))
         .deepEquals([asked.content, 'Let me look.', 'It is.']);
+  });
+
+  test('the lines of an edit that its stored row only names stay', () {
+    const lines = '--- a//srv/tides.md\n+++ b//srv/tides.md\n@@ -1 +1 @@\n-4\n+5\n';
+    ChatStatusUpdate write(ChatStatusItem edit) => ChatStatusUpdate(
+      action: 'hermes_tool_write_file',
+      description: 'write_file',
+      done: true,
+      items: [edit],
+    );
+    final named = write(hermesChangedPathsItem(['/srv/tides.md']));
+    for (final finished in [false, true]) {
+      final joined = joinHermesKeptTurns(
+        [
+          asked,
+          _message('assistant', 'Done.', row: 2, tools: [named]),
+        ],
+        [
+          turn(
+            'Done.',
+            finished: finished,
+            tools: [write(hermesInlineDiffItem(lines))],
+          ),
+        ],
+      );
+      final file = hermesChangedFiles(
+        joined.messages.expand((message) => message.statusHistory),
+      ).single;
+      check(
+        because: 'finished: $finished',
+        (file.added, file.removed),
+      ).equals((1, 1));
+    }
   });
 }

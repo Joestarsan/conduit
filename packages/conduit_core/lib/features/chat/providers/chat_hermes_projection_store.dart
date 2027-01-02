@@ -75,9 +75,56 @@ final class _HermesRunProjection {
 
   /// What finds the turn in a transcript ([HermesKeptTurn]).
   Set<int> turnRowIds = const <int>{};
+  List<int> holes = const [];
+
+  /// Words are missing after what there is now, or those last missed are back.
+  void wordsMissed(bool missed) {
+    if (missed) {
+      holes = [...holes, contentBuffer.length];
+    } else if (holes.isNotEmpty) {
+      holes = holes.sublist(0, holes.length - 1);
+    }
+  }
   ChatMessage? question;
   int lastRowBefore = 0;
   int askedSinceRow = 0;
+  int? sentAfterRow;
+
+  /// Keeps the turn over a restart, where a chat stores it.
+  _HermesOpenTurnKeeper? keeper;
+
+  void keepOpen(
+    dynamic ref,
+    _HermesConversationOwner owner,
+    _HermesRunProjectionStore store,
+    _HermesProjectionPersistenceContext? context,
+  ) {
+    final AppDatabase? database;
+    final DatabaseManager databaseManager;
+    if (context != null) {
+      database = requiresDurablePersistence
+          ? owner._mutationOwner.openWebUiDatabase
+          : null;
+      databaseManager = context.databaseManager;
+    } else {
+      // A gateway says itself what runs in a session.
+      if (ref.read(hermesApiServiceProvider) is! HermesApiService) return;
+      database = _deviceDatabaseOrNull(ref);
+      if (database == null) return;
+      databaseManager =
+          ref.read(directLocalDatabaseManagerProvider) as DatabaseManager;
+    }
+    if (database == null) return;
+    keeper = _HermesOpenTurnKeeper(
+      ref,
+      owner: owner,
+      store: store,
+      projection: this,
+      context: context,
+      databaseManager: databaseManager,
+      database: database,
+    )..begin();
+  }
 
   /// What is kept of the turn, for a transcript that has its answer [at] some
   /// place. One [takenOff] the chat is not to be found again by its question; a
@@ -86,12 +133,40 @@ final class _HermesRunProjection {
       HermesKeptTurn(
         answer: message,
         finished: finalized,
+        holes: holes,
         rows: turnRowIds,
         question: finalized && takenOff ? null : question,
         after: lastRowBefore,
         askedSince: askedSinceRow,
+        sentAfter: sentAfterRow,
         at: at,
       );
+
+  /// Notes the row that the started [turn] comes after.
+  Future<HermesResponseStream> started(
+    Future<HermesResponseStream> turn, {
+    required CancelToken stop,
+    required void Function() onStopFailed,
+  }) async {
+    // Before it has begun, too: its prompt can be on its way as it is stopped.
+    unawaited(
+      hermesStopUnheard(stop).then((_) {
+        try {
+          onStopFailed();
+        } catch (_) {
+          // Its chat is closed by now: nobody is left to tell.
+        }
+      }),
+    );
+    final stream = await turn;
+    unawaited(
+      stream.newestRowBefore?.then((row) {
+        sentAfterRow = row;
+        keeper?.look();
+      }),
+    );
+    return stream;
+  }
 
   /// Notes the turn's [rows], which find it without its question: that may hold
   /// pictures, and is let go.
@@ -169,7 +244,48 @@ final class _HermesProjectionPersistenceContext {
   final bool databaseRequiresLifetimeLease;
 }
 
+List<_HermesRunProjection> _hermesAnswersWithHoles(ProviderContainer container) {
+  final shown = {
+    for (final message in container.read(chatMessagesProvider)) message.id,
+  };
+  return [
+    for (final projection
+        in container.read(_hermesRunProjectionStoreProvider)._finalized)
+      if (projection.holes.isNotEmpty &&
+          !projection.recoveryDelivered &&
+          shown.contains(projection.message.id))
+        projection,
+  ];
+}
+
+/// Whether one of the answers that [container]'s chat shows lacks words that Hermes
+/// stores: nobody has read them there yet.
+bool hermesAnswersHaveHoles(ProviderContainer container) =>
+    _hermesAnswersWithHoles(container).isNotEmpty;
+
+/// Whether [rows], the chat's session as it is stored, have all of those answers as far
+/// as they came here.
+bool hermesHolesAreFilledBy(ProviderContainer container, List<ChatMessage> rows) {
+  final turns = [
+    for (final projection in _hermesAnswersWithHoles(container))
+      projection.keptTurn(at: null, takenOff: false),
+  ];
+  final found = joinHermesKeptTurns(rows, turns).found;
+  return turns.every((turn) => found[turn]?.whole ?? false);
+}
+
+/// Whether answer [answerId] of chat [chatId] is being written here.
+bool _writesHermesAnswer(Ref ref, String chatId, String answerId) => ref
+    .read(_hermesRunProjectionStoreProvider)
+    .writes(answerId, chat: {chatId});
+
 final class _HermesRunProjectionStore {
+  /// The turns in chats of Hermes's own that were left at a gateway since the start, by
+  /// their connections and sessions, with what they answer. Nothing of them is kept:
+  /// Hermes has the chat.
+  final leftAtGateways =
+      <(String, String), ({_OpenHermesTurn turn, ChatMessage? question})>{};
+
   _HermesRunProjectionStore({
     this.maxRetainedProjections = _maxRetainedHermesProjections,
     this.maxRetainedBytes = _maxRetainedHermesProjectionBytes,
@@ -182,7 +298,14 @@ final class _HermesRunProjectionStore {
   final void Function()? debugOnContentMaterialized;
   final Map<HermesRunKey, _HermesRunProjection> _byKey = {};
   final LinkedHashSet<_HermesRunProjection> _finalized = LinkedHashSet();
+  final Map<String, int> _asks = {};
   int _retainedBytes = 0;
+
+  /// How many questions were asked from here in the chat of [ownerConversationId].
+  int asksIn(String ownerConversationId) => _asks[ownerConversationId] ?? 0;
+
+  int asks(String ownerConversationId) =>
+      _asks[ownerConversationId] = asksIn(ownerConversationId) + 1;
 
   _HermesRunProjection begin(
     HermesRunKey key, {
@@ -202,6 +325,7 @@ final class _HermesRunProjectionStore {
       requiresDurablePersistence: requiresDurablePersistence,
     );
     _byKey[key] = projection;
+    asks(key.ownerConversationId);
     return projection;
   }
 
@@ -232,7 +356,46 @@ final class _HermesRunProjectionStore {
     final updated = updater(current);
     _replaceProjectionMessage(projection, current: current, updated: updated);
     projection.persistenceRevision += 1;
+    projection.keeper?.look();
     return true;
+  }
+
+  /// [projection]'s answer as it is now, also while it is written.
+  ChatMessage read(_HermesRunProjection projection) =>
+      _materializeContent(projection);
+
+  /// Whether answer [messageId] is being written here, in the chat that goes by the ids
+  /// [chat]. A copy of the chat has an answer of the same id.
+  bool writes(String messageId, {required Set<String> chat}) {
+    final owners = {
+      for (final id in chat) ...[
+        openWebUiChatMutationOwnerScope(id),
+        hermesChatMutationOwnerScope(id),
+      ],
+    };
+    return _byKey.values.any(
+      (projection) =>
+          !projection.finalized &&
+          projection.message.id == messageId &&
+          owners.contains(projection.key.ownerConversationId),
+    );
+  }
+
+  /// Stores what each running answer has by now, of a chat that isn't shown, too:
+  /// the app may be ended before one does.
+  Future<void> storeRunning() => Future.wait([
+    for (final projection in _byKey.values)
+      if (!projection.finalized) ?projection.keeper?.storeWords(),
+  ]);
+
+  /// Nothing is written of the running [answers] any more. Gives what cancels them.
+  List<CancelToken> leave(Set<String> answers) {
+    final left = [
+      for (final projection in _byKey.values)
+        if (!projection.finalized && answers.contains(projection.message.id))
+          projection,
+    ]..forEach(discard);
+    return [for (final projection in left) projection.cancelToken];
   }
 
   bool appendContent(_HermesRunProjection projection, String content) {
@@ -256,6 +419,7 @@ final class _HermesRunProjectionStore {
     final updated = updater(current);
     _replaceProjectionMessage(projection, current: current, updated: updated);
     projection.persistenceRevision += 1;
+    projection.keeper?.look();
     return true;
   }
 
@@ -266,6 +430,7 @@ final class _HermesRunProjectionStore {
     required String approvalId,
     required String expectedState,
     required String nextState,
+    String? given,
   }) {
     final projection = _byKey.values
         .where((candidate) => identical(candidate.cancelToken, cancelToken))
@@ -280,6 +445,7 @@ final class _HermesRunProjectionStore {
       approvalId: approvalId,
       expectedState: expectedState,
       nextState: nextState,
+      given: given,
     );
     if (updated == null) {
       return (found: true, changed: false, key: projection.key);

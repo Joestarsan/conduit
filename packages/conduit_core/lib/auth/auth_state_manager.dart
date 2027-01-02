@@ -24,7 +24,7 @@ import 'package:conduit_core/services/chat_completion_transport.dart'
 import 'package:conduit_core/services/optimized_storage_service.dart';
 import 'package:conduit_core/services/worker_manager.dart';
 import 'package:conduit_core/auth/api_auth_interceptor.dart'
-    show AuthFailureKind;
+    show ApiAuthSnapshot, AuthFailureKind;
 import 'package:conduit_core/auth/auth_state.dart';
 import 'package:conduit_core/auth/auth_types.dart';
 import 'package:conduit_core/auth/browser_sign_in/browser_sign_in_failure.dart';
@@ -65,6 +65,7 @@ export 'package:conduit_core/auth/browser_sign_in/browser_sign_in_service.dart'
 part 'auth_state_manager.g.dart';
 part 'auth_state_manager_client_token.dart';
 part 'auth_state_manager_refused_session.dart';
+part 'auth_state_manager_saved_profile.dart';
 part 'auth_state_manager_sessions.dart';
 part 'auth_state_manager_sign_out.dart';
 part 'auth_state_manager_web_sign_in_answers.dart';
@@ -1458,10 +1459,7 @@ class AuthStateManager extends _$AuthStateManager {
 
           final authSnapshot = api.captureAuthSnapshot();
           try {
-            final user = await api.getCurrentUser(
-              suppressAuthFailureNotification: true,
-              authSnapshot: authSnapshot,
-            );
+            final user = await _askUser(api, authSnapshot: authSnapshot);
             if (!stillOwnsValidation()) {
               DebugLogger.auth(
                 'Background auth validation ignored stale token result',
@@ -1479,7 +1477,7 @@ class AuthStateManager extends _$AuthStateManager {
             _update(
               (current) => current.copyWith(
                 status: AuthStatus.authenticated,
-                user: user,
+                user: _answered(user),
                 isLoading: false,
                 clearError: true,
               ),
@@ -1493,7 +1491,7 @@ class AuthStateManager extends _$AuthStateManager {
                 await _refusalEndsValidatedSession(token, stillOwnsValidation)) {
               DebugLogger.auth('Stored token rejected during background check');
               clearUnpromotedInheritedOwnership();
-              await onTokenInvalidated();
+              await _answerRefusalOf(token);
               return;
             }
             lastTransientError = error;
@@ -1516,9 +1514,6 @@ class AuthStateManager extends _$AuthStateManager {
       }),
     );
   }
-
-  Future<User?> _readCachedUserWithAvatar(OptimizedStorageService storage) =>
-      storage.getLocalUserWithAvatar();
 
   /// Perform login with JWT token.
   ///
@@ -2287,7 +2282,7 @@ class AuthStateManager extends _$AuthStateManager {
   /// Returns whether it was left.
   Future<bool> abandonPendingAccount(
     String accountId, {
-    required String thenActivate,
+    required String? thenActivate,
   }) async {
     final storage = ref.read(optimizedStorageServiceProvider);
     // As for a sign-out, recorded before the account goes; when it cannot
@@ -3612,10 +3607,7 @@ class AuthStateManager extends _$AuthStateManager {
     bool proxyPageForNow = false,
   }) async {
     try {
-      final user = await api.getCurrentUser(
-        suppressAuthFailureNotification: true,
-        candidateAuthToken: token,
-      );
+      final user = await _askUser(api, candidateAuthToken: token);
       _recordValidatedIdentity(token, user);
       return user;
     } catch (error, stackTrace) {
@@ -4354,7 +4346,7 @@ class AuthStateManager extends _$AuthStateManager {
               status: AuthStatus.authenticated,
               token: token,
               account: account,
-              user: user,
+              user: renewal ? _answered(user) : user,
               isLoading: false,
               clearError: true,
             ),
@@ -4720,7 +4712,7 @@ class AuthStateManager extends _$AuthStateManager {
     // An answer for another user keeps the issue, with the session.
     if (refused != null || error == null) return;
     if (isConfirmedAuthFailure(error)) {
-      await onTokenInvalidated();
+      await _answerRefusalOf(token);
       return;
     }
     if (error is DioException &&
@@ -4761,8 +4753,8 @@ class AuthStateManager extends _$AuthStateManager {
       final api = ref.read(apiServiceProvider);
       if (api == null || api.authToken != token) return notAsked;
       asked = api;
-      final accepted = await api.getCurrentUser(
-        suppressAuthFailureNotification: true,
+      final accepted = await _askUser(
+        api,
         authSnapshot: api.captureAuthSnapshot(),
       );
       // An address moved to meanwhile has not been asked: the answer speaks
@@ -4777,7 +4769,7 @@ class AuthStateManager extends _$AuthStateManager {
       _update(
         (current) => current.copyWith(
           status: AuthStatus.authenticated,
-          user: accepted,
+          user: _answered(accepted),
           isLoading: false,
           clearError: true,
         ),
@@ -4794,6 +4786,9 @@ class AuthStateManager extends _$AuthStateManager {
       return (accepted: false, answered: true, error: error);
     }
   }
+
+  /// Open WebUI refused [token], as it was asked about it. Whether that was renewed.
+  Future<bool> answerRefusedSession(String token) => _answerRefused(token);
 
   /// Handle token invalidation (called by API service for explicit token expiry)
   /// This is only used when we need to clear the token for re-login attempts
@@ -4816,7 +4811,7 @@ class AuthStateManager extends _$AuthStateManager {
     if (rejectedToken != null && rejectedToken.isNotEmpty) {
       _publishTokenlessAuthRejection(
         status: AuthStatus.tokenExpired,
-        error: 'Session expired - please sign in again',
+        error: sessionExpiredMessage,
         isLoading: false,
       );
     }
@@ -4927,7 +4922,7 @@ class AuthStateManager extends _$AuthStateManager {
         status: maxRetriesReached ? AuthStatus.error : AuthStatus.tokenExpired,
         error: maxRetriesReached
             ? 'Connection issue - please retry manually'
-            : 'Session expired - please sign in again',
+            : sessionExpiredMessage,
         clearToken: true,
         clearUser: true,
         isLoading: false,
@@ -5097,6 +5092,10 @@ class AuthStateManager extends _$AuthStateManager {
     // and tokenless route publication below waits for it to complete.
     final cookieJar = ref.read(cookieJarProvider);
     final webViewDataClear = cookieJar.clearAll();
+    // Kept before anything goes: a sign-in that overtakes this takes the
+    // marker off while the store may still be being cleared.
+    final webStoreMarked = _clearWebStoreBeforeNextSignIn(everything: true);
+    webViewDataClear.ignore();
 
     var durableAuthDataCleared = false;
     var suppressionMarkerPersisted = false;
@@ -5270,6 +5269,7 @@ class AuthStateManager extends _$AuthStateManager {
         if (!suppressionMarkerPersisted) {
           throw StateError('Incomplete logout fence could not be persisted.');
         }
+        await webStoreMarked;
       } catch (error, stackTrace) {
         _logAuthenticationFailure('logout-fence-persist-failed', error);
         Error.throwWithStackTrace(error, stackTrace);
@@ -5344,7 +5344,13 @@ class AuthStateManager extends _$AuthStateManager {
       // trivially clean; only a real surface can fail to purge.
       var webViewDataCleared = !cookieJar.isSupported;
       try {
-        final clearResult = await webViewDataClear;
+        // Marked, it is the next sign-in page's to clear, and may take long.
+        final clearResult =
+            await webStoreMarked ||
+            await webViewDataClear.timeout(
+              OptimizedStorageService.signOutWebViewPurgeLimit,
+              onTimeout: () => false,
+            );
         webViewDataCleared = !cookieJar.isSupported || clearResult;
         if (!webViewDataCleared) {
           terminalFailure ??= StateError(
@@ -5393,6 +5399,11 @@ class AuthStateManager extends _$AuthStateManager {
       } else if (newerCommitted) {
         finalizationYieldedOwnership = true;
         DebugLogger.auth('Logout finalization yielded to a newer auth attempt');
+      } else if (superseded &&
+          durableAuthDataCleared &&
+          (_replacingAttempt == _authAttemptRevision ||
+              _browserSignInsUnderWay > 0)) {
+        _endWipeUnderSignIn();
       } else if (superseded) {
         // A newer attempt failed after the old logout was durably fenced. Do
         // not overwrite its error state, but finish revoking the old live
@@ -5403,7 +5414,7 @@ class AuthStateManager extends _$AuthStateManager {
           if (current.isAuthenticated) {
             return current.copyWith(
               status: AuthStatus.tokenExpired,
-              error: 'Session expired - please sign in again',
+              error: sessionExpiredMessage,
               clearToken: true,
               clearUser: true,
               isLoading: false,
@@ -5488,7 +5499,7 @@ class AuthStateManager extends _$AuthStateManager {
     _update(
       (current) => current.copyWith(
         status: AuthStatus.tokenExpired,
-        error: 'Session expired - please sign in again',
+        error: sessionExpiredMessage,
         clearToken: true,
         clearUser: true,
         isLoading: false,

@@ -6,6 +6,7 @@
 import 'package:riverpod/misc.dart' show ProviderListenable;
 import 'package:riverpod/riverpod.dart';
 
+import 'package:conduit_core/features/chat/composer/composer_mentions.dart';
 import 'package:conduit_core/features/chat/providers/chat_providers.dart';
 import 'package:conduit_core/features/direct_connections/providers/direct_connection_providers.dart'
     show directModelDiscoveryProvider;
@@ -16,6 +17,8 @@ import 'package:conduit_core/features/hermes/models/hermes_config.dart';
 import 'package:conduit_core/features/hermes/models/hermes_model.dart';
 import 'package:conduit_core/features/hermes/providers/hermes_providers.dart';
 import 'package:conduit_core/features/hermes/services/hermes_desktop_api_service.dart';
+import 'package:conduit_core/features/hermes/services/hermes_session_provenance.dart'
+    show isNativeHermesConversation;
 import 'package:conduit_core/features/librechat/models/librechat_model.dart'
     show isLibreChatModel;
 import 'package:conduit_core/models/conversation.dart';
@@ -108,7 +111,7 @@ ComposerAttachmentKinds composerAttachmentKindsBeforeModel(
     file: waits,
     serverFile: false,
     image: waits,
-    web: webPagesAllowedFor(read, null),
+    web: webPagesAllowedFor(read, null) && !demoIsOn(read),
     mcpContent: false,
   );
 }
@@ -167,6 +170,16 @@ bool mentionsGoAsMarkup(Model? model) =>
         !isLibreChatModel(model) &&
         !isLocallyMintedDirectModel(model));
 
+/// The skills among [mentions], by name, that do nothing in a message to [model]: it
+/// is sent their names as plain text ([mentionsGoAsMarkup]), which the box says.
+List<String> skillsLeftOut(Iterable<ComposerMention> mentions, Model? model) =>
+    mentionsGoAsMarkup(model)
+    ? const []
+    : [
+        for (final mention in mentions)
+          if (mention.kind == ComposerMentionKind.skill) mention.label,
+      ];
+
 /// Whether `#` lists context for [model]: Open WebUI notes, knowledge and
 /// files, which a Hermes or LibreChat turn cannot resolve, and an account may
 /// have switched off ([attachingAllowedFor]).
@@ -176,8 +189,19 @@ bool composerContextAvailable(ComposerAvailabilityRead read, Model? model) =>
         !isLibreChatModel(model) &&
         attachingAllowedFor(read, model));
 
-/// Whether [model] sends to a Hermes Desktop Gateway, which takes a busy
-/// turn's messages itself: to steer it, or as the next message.
+/// Whether a Hermes Desktop Gateway takes the messages typed in [chat] while
+/// [model] answers there, to steer the turn or as the next one: in a chat
+/// Hermes keeps, or a new one ([chat] null). A turn it starts by itself has no
+/// place in a chat kept elsewhere: that one queues them here.
+bool hermesTakesBusyMessages(
+  ComposerAvailabilityRead read,
+  Model? model,
+  Conversation? chat,
+) =>
+    isHermesDesktopComposer(read, model) &&
+    (chat == null || isNativeHermesConversation(chat));
+
+/// Whether [model] sends to a Hermes Desktop Gateway.
 bool isHermesDesktopComposer(ComposerAvailabilityRead read, Model? model) =>
     model != null &&
     isHermesModel(model) &&
@@ -186,8 +210,12 @@ bool isHermesDesktopComposer(ComposerAvailabilityRead read, Model? model) =>
 /// Whether a running turn of [model] can be redirected, keeping its work so
 /// far (Hermes Desktop's Redirect): a Desktop Gateway that serves
 /// `session.redirect`, which it says once a chat is open on it.
-bool composerRedirectAvailable(ComposerAvailabilityRead read, Model? model) {
-  if (!isHermesDesktopComposer(read, model)) return false;
+bool composerRedirectAvailable(
+  ComposerAvailabilityRead read,
+  Model? model,
+  Conversation? chat,
+) {
+  if (!hermesTakesBusyMessages(read, model, chat)) return false;
   // Read so that a host recomputes once the gateway's contract is known.
   read(hermesDesktopContractProvider);
   final service = read(hermesApiServiceProvider);

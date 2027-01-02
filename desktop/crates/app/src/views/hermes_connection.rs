@@ -42,7 +42,7 @@ use crate::l10n::{ActiveL10n as _, L10n};
 use crate::shell::sheet::{SheetSpec, present_sheet};
 use crate::shell::sso::attempt::{Attempt, InCharge};
 use crate::stores::Stores;
-use crate::stores::hermes_admin;
+use crate::stores::hermes_admin::{self, follow::tell};
 use crate::views::forms::{self, HeaderRow};
 use crate::views::hermes::{is_plain_http, plain_http_question};
 use crate::views::hermes_sign_in;
@@ -813,6 +813,7 @@ impl HermesConnectionSheet {
     }
 
     pub fn test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::views::sheet::asked(cx);
         let Some(edit) = self.edit(cx) else {
             forms::focus_invalid(&self.invalid_field(), window, cx);
             return;
@@ -903,6 +904,7 @@ impl HermesConnectionSheet {
         cx: &mut Context<Self>,
         done: fn(&mut Self, HermesConnections, &mut Window, &mut Context<Self>),
     ) {
+        crate::views::sheet::asked(cx);
         let Some(edit) = self.edit(cx) else {
             forms::focus_invalid(&self.invalid_field(), window, cx);
             return;
@@ -1193,11 +1195,12 @@ impl HermesConnectionSheet {
             .call::<methods::HermesSignOut>(&NoParams);
         let admin = self.stores.hermes_admin.downgrade();
         let failure = cx.l10n().hermes_sign_out_failed();
-        let toasts = self.stores.toasts.downgrade();
+        let opened = self.stores.hermes_admin.read(cx).opened();
+        let stores = self.stores.clone();
         let hint = cx.l10n().hermes_legacy_session_token_hint();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             if call.await.is_err() {
-                let _ = toasts.update(cx, |t, cx| t.show(NoticeLevel::Error, failure, cx));
+                cx.update(|cx| tell(&stores, &opened, NoticeLevel::Error, failure, cx));
             } else {
                 let _ = this.update(cx, |s, cx| s.signed_out(hint, cx));
             }
@@ -1211,11 +1214,7 @@ impl HermesConnectionSheet {
         let Some(c) = self.existing.clone() else {
             return;
         };
-        hermes_admin::activate(&self.stores, &c.id, cx);
-        let text = cx.l10n().desktop_hermes_using_connection(&c.name);
-        self.stores
-            .toasts
-            .update(cx, |t, cx| t.show(NoticeLevel::Success, text, cx));
+        hermes_admin::use_connection(&self.stores, &c.id, &c.name, cx);
         sheet::dismiss(cx);
     }
 
@@ -1897,7 +1896,7 @@ impl Render for HermesConnectionSheet {
                 d.child(forms::form_error("hermes-connection-error", e, cx))
             })
             .when_some(note, |d, (text, ok)| {
-                d.child(forms::form_note(text, ok, cx))
+                d.child(forms::form_note_answered(text, ok, 0, cx))
             })
     }
 }

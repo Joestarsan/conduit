@@ -22,6 +22,7 @@ import android.view.Menu
 import android.view.RoundedCorner
 import android.view.View
 import android.view.WindowInsets
+import android.view.accessibility.AccessibilityManager
 import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
 import androidx.core.app.ActivityCompat
@@ -245,6 +246,7 @@ internal fun cleanupInterruptedShareImportFiles(
 class MainActivity : FlutterFragmentActivity() {
     private lateinit var backgroundStreamingHandler: BackgroundStreamingHandler
     private lateinit var nativeSttBridge: NativeSttBridge
+    private lateinit var voiceRouteBridge: VoiceRouteBridge
     private lateinit var nativeTtsBridge: NativeTtsBridge
     private lateinit var realtimeAudioBridge: RealtimeAudioBridge
     private lateinit var imageGalleryBridge: ImageGalleryBridge
@@ -329,6 +331,10 @@ class MainActivity : FlutterFragmentActivity() {
     private val sharedTexts = SharedTexts()
     private val keyboardShortcuts = KeyboardShortcuts()
     private var environmentChannel: MethodChannel? = null
+    private val touchExplorationListener =
+        AccessibilityManager.TouchExplorationStateChangeListener { on ->
+            environmentChannel?.invokeMethod("touchExplorationChanged", on)
+        }
     private var shareChannel: MethodChannel? = null
     private var pendingStagedShareInProgress: Boolean
         get() = PendingShareImportRuntime.isImportInProgress
@@ -372,6 +378,8 @@ class MainActivity : FlutterFragmentActivity() {
         backgroundStreamingHandler.setup(flutterEngine.dartExecutor.binaryMessenger)
         nativeSttBridge = NativeSttBridge(this)
         nativeSttBridge.setup(flutterEngine)
+        voiceRouteBridge = VoiceRouteBridge(this)
+        voiceRouteBridge.setup(flutterEngine.dartExecutor.binaryMessenger)
         nativeTtsBridge = NativeTtsBridge(this)
         nativeTtsBridge.setup(flutterEngine)
         realtimeAudioBridge = RealtimeAudioBridge()
@@ -455,11 +463,15 @@ class MainActivity : FlutterFragmentActivity() {
             PLATFORM_ENVIRONMENT_CHANNEL
         )
         environmentChannel = environment
+        val accessibility = getSystemService(AccessibilityManager::class.java)
+        accessibility.addTouchExplorationStateChangeListener(touchExplorationListener)
         environment.setMethodCallHandler { call, result ->
             when (call.method) {
                 "displayCornerRadius" -> result.success(displayCornerRadius())
                 "sdkInt" -> result.success(Build.VERSION.SDK_INT)
                 "deviceColors" -> result.success(deviceColors(this))
+                "touchExploration" -> result.success(accessibility.isTouchExplorationEnabled)
+                "noticeTime" -> result.success(noticeTime(accessibility))
                 else -> result.notImplemented()
             }
         }
@@ -1566,8 +1578,13 @@ class MainActivity : FlutterFragmentActivity() {
     }
     
     override fun onDestroy() {
+        getSystemService(AccessibilityManager::class.java)
+            .removeTouchExplorationStateChangeListener(touchExplorationListener)
         if (::nativeSttBridge.isInitialized) {
             nativeSttBridge.dispose()
+        }
+        if (::voiceRouteBridge.isInitialized) {
+            voiceRouteBridge.dispose()
         }
         if (::nativeTtsBridge.isInitialized) {
             nativeTtsBridge.dispose()

@@ -3,15 +3,22 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:checks/checks.dart';
 import 'package:conduit_core/conduit_core.dart';
 import 'package:conduit_core/database/app_database.dart';
 import 'package:conduit_core/database/daos/sent_words.dart';
 import 'package:conduit_core/database/database_provider.dart';
+import 'package:conduit_core/features/chat/attachments/other_model_files.dart'
+    show answerGoesAgain;
 import 'package:conduit_core/features/chat/composer/composer_draft_context.dart';
 import 'package:conduit_core/features/chat/composer/composer_draft_store.dart';
+import 'package:conduit_core/features/chat/composer/sent_messages.dart';
 import 'package:conduit_core/features/chat/composer/left_in_box.dart';
+import 'package:conduit_core/features/chat/composer/stored_composer_item.dart';
+import 'package:conduit_core/features/chat/providers/attached_files_provider.dart';
 import 'package:conduit_core/features/chat/providers/chat_providers.dart';
 import 'package:conduit_core/features/chat/services/chat_draft_queue.dart';
 import 'package:conduit_core/features/chat/services/chat_message_actions.dart';
@@ -31,6 +38,8 @@ import 'package:conduit_core/features/hermes/services/hermes_session_open.dart';
 import 'package:conduit_core/models/model.dart';
 import 'package:conduit_core/persistence/preferences_store.dart';
 import 'package:conduit_core/providers/app_providers.dart';
+import 'package:conduit_core/services/share_staging_cleanup.dart' show keptFile;
+import 'package:conduit_core/services/stored_file_names.dart';
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
@@ -54,9 +63,12 @@ const _connections = [
   ),
 ];
 
+/// What the connection says it is.
+var _mode = HermesBackendMode.responsesApi;
+
 final class _Config extends HermesConfigController {
   @override
-  HermesConfig build() => _harbour;
+  HermesConfig build() => _harbour.copyWith(mode: _mode);
 
   @override
   List<HermesConnectionProfile> get connections => _connections;
@@ -105,7 +117,10 @@ abstract base class _Hermes extends HermesApiService {
   final stored = <String, List<Map<String, dynamic>>>{};
   var _sessions = 0;
 
+  bool refusesSessions = false;
+
   String newSession() {
+    if (refusesSessions) throw StateError('No session.');
     final id = 'session-${++_sessions}';
     stored[id] = [];
     return id;
@@ -157,6 +172,29 @@ final class _ApiServer extends _Hermes {
     HermesTokenDelta('Low at six.'),
     HermesRunDone(),
   ]);
+
+  /// A question with pictures, which makes a session of its own.
+  @override
+  Future<HermesResponseStream> streamResponseWithReasoning(
+    HermesChatInput input, {
+    String? instructions,
+    String? sessionId,
+    String? conversation,
+    String? previousResponseId,
+    List<Map<String, dynamic>>? conversationHistory,
+    String? reasoningEffort,
+    CancelToken? cancelToken,
+  }) async {
+    final session = newSession();
+    await take('', session);
+    return HermesResponseStream(
+      sessionId: session,
+      events: Stream.fromIterable(const [
+        HermesTokenDelta('Low at six.'),
+        HermesRunDone(),
+      ]),
+    );
+  }
 }
 
 /// Over the Desktop Gateway.
@@ -208,6 +246,15 @@ final class _OpenAccess extends OpenWebUiDatabaseAccessNotifier {
   OpenWebUiDatabaseAccessPhase build() => OpenWebUiDatabaseAccessPhase.open;
 }
 
+final class _Storage extends NoNativeShareStaging {
+  _Storage(this.kept);
+
+  final Directory kept;
+
+  @override
+  Future<Directory?> keptRoot() async => kept;
+}
+
 final class _Off extends WebSearchEnabledNotifier {
   @override
   bool build() => false;
@@ -236,6 +283,12 @@ void main() {
       late _Hermes hermes;
       late ProviderContainer app;
 
+      /// The files that a draft or a message names.
+      Future<List<String>> named() async => [
+        for (final item in await onDevice.composerItemsDao.everyPayload())
+          ...StoredComposerItem.fileNames(item),
+      ];
+
       void start() {
         app = ProviderContainer(
           overrides: [
@@ -253,6 +306,9 @@ void main() {
             webSearchEnabledProvider.overrideWith(_Off.new),
             imageGenerationEnabledProvider.overrideWith(_NoImages.new),
             codeInterpreterEnabledProvider.overrideWith(_NoCode.new),
+            storedFileNamesProvider.overrideWithValue(
+              () async => {...await named()},
+            ),
           ],
         )
           ..read(hermesConfigProvider)
@@ -289,6 +345,66 @@ void main() {
         check(await draft()).contains('When is the tide low?');
         check(hermes.said).length.equals(1);
       });
+
+      test('so are those of a message whose send had not begun', () async {
+        pressMessage(app, 'When is the tide low?');
+        await box().store!.save(box().scope, box().chatId, '');
+        app.dispose();
+        start();
+        check(await draft()).contains('When is the tide low?');
+      });
+
+      for (final whole in [true, false]) {
+        test('a message that failed before its run '
+            '${whole ? 'stands in its chat alone' : 'is the message box\'s again '
+                      'where only that has its file'}', () async {
+          final folder = await Directory.systemTemp.createTemp('tides');
+          addTearDown(() => folder.delete(recursive: true));
+          final file = await File('${folder.path}/tides.txt').writeAsString('Low.');
+          final state = FileUploadState(
+            file: file,
+            fileName: 'tides.txt',
+            fileSize: 4,
+            progress: 1,
+            status: FileUploadStatus.completed,
+            fileId: '${kHermesLocalDocumentIdPrefix}tides',
+          );
+          if (hermes is _Gateway) {
+            app.dispose();
+            _mode = HermesBackendMode.desktopGateway;
+            addTearDown(() => _mode = HermesBackendMode.responsesApi);
+            start();
+          }
+          hermes
+            ..refusesSessions = true
+            ..answer.future.ignore()
+            ..answer.completeError(StateError('Signed out.'));
+          ChatSendPlaceholderHandle? handle;
+          await pressMessage(app, 'What does it say?')
+              .during(
+                () => durableSend(
+                  app,
+                  'What does it say?',
+                  whole ? null : [state.fileId!],
+                  attachmentStates: [if (!whole) state],
+                  onAssistantPlaceholderCreated: (placed) => handle = placed,
+                ),
+              )
+              .then((_) {}, onError: (Object _) {});
+          check(app.read(chatMessagesProvider).last.error).isNotNull();
+
+          // Over the API server a text goes along with its message.
+          final back = !whole && hermes is _Gateway;
+          check(handle!.backInBox).equals(back);
+          check(handle!.isInChat).equals(!back);
+          check(answerGoesAgain(app.read(chatMessagesProvider), 1)).equals(!back);
+          await box().store!.flush();
+          app.dispose();
+          start();
+          // Nothing had stored it in its box again when the app ended.
+          check('What does it say?'.allMatches(await draft())).length.equals(1);
+        });
+      }
 
       test('but not once Hermes had them', () async {
         final from = box();
@@ -345,14 +461,20 @@ void main() {
           hermes
             ..asked = Completer<void>()
             ..answer = Completer<void>();
+          final failed = app.read(chatMessagesProvider).last;
+          check(failed.error).isNotNull();
           final stopped = again().catchError((Object _) {});
           await hermes.asked.future;
+          check(app.read(chatMessagesProvider).last.error).isNull();
           await app.read(stopGenerationSettledProvider)();
           hermes.answer.completeError(StateError('Stopped.'));
           await stopped;
-          check(app.read(chatMessagesProvider).last)
-            ..has((message) => message.isStreaming, 'streaming').isFalse()
-            ..has((message) => message.error, 'error').isNull();
+          final left = app.read(chatMessagesProvider).last;
+          check(left.isStreaming).isFalse();
+          // Only a gateway says that it never got it: what was there is back then.
+          kind == 'the Desktop Gateway'
+              ? check(left).equals(failed)
+              : check(left.error).isNull();
           check(takes, because: 'stopped before its first word').equals(0);
           if (edited) {
             await from.store!.save(from.scope, from.chatId, 'And high?');
@@ -386,7 +508,11 @@ void main() {
         return box();
       }
 
-      Future<void> edit(String text, {bool Function()? isCancelled}) {
+      Future<void> edit(
+        String text, {
+        bool Function()? isCancelled,
+        void Function(String question, String answer)? onShown,
+      }) {
         hermes
           ..asked = Completer<void>()
           ..answer = Completer<void>();
@@ -395,8 +521,24 @@ void main() {
           messageId: app.read(chatMessagesProvider).first.id,
           newText: text,
           isCancelled: isCancelled,
+          onShown: onShown,
         ).then<void>((_) {}, onError: (Object _) {});
       }
+
+      test('an edit says so once it and its answer are shown', () async {
+        await asked();
+        final shown = <String>[];
+        edit(
+          'And when is it high?',
+          onShown: (question, answer) {
+            shown.addAll([question, answer]);
+            check([for (final it in app.read(chatMessagesProvider)) it.id])
+                .deepEquals(shown);
+          },
+        ).ignore();
+        await hermes.asked.future;
+        check(shown).length.equals(2);
+      });
 
       test('an edit that Hermes has not got is behind what is in the message box',
           () async {
@@ -412,6 +554,86 @@ void main() {
 
         final draft = check(await draftAfterRestart(from)).isNotNull();
         draft.contains(r'Pack the kite.\n\nAnd when is it high?');
+      });
+
+      Future<void> storesIn(Directory folder) async {
+        final host = ShareStagingPort.hostDefault;
+        ShareStagingPort.hostDefault = _Storage(folder);
+        addTearDown(() async {
+          ShareStagingPort.hostDefault = host;
+          await folder.delete(recursive: true);
+        });
+      }
+
+      // More than is read at a time.
+      final tide = List.generate(400000, (i) => i % 251);
+      final picture = {
+        'type': 'image',
+        'name': 'tide.png',
+        'url': 'data:image/png;base64,${base64.encode(tide)}',
+      };
+
+      test('an edit that Hermes has not got has its question\'s pictures in the '
+          'message box, and nothing else of it', () async {
+        await storesIn(await Directory.systemTemp.createTemp('conduit_support_'));
+        final from = await asked();
+        final question = app.read(chatMessagesProvider).first.copyWith(
+          files: [
+            picture,
+            {'type': 'image', 'url': 'data:image/jpeg;base64,AQID'},
+            {'type': 'image', 'url': 'https://hermes.example/moon.png'},
+            {'type': 'image', 'url': 'data:image/png,broken'},
+            {'type': 'file', 'source': 'hermes_local', 'name': 'log.pdf'},
+          ],
+        );
+        final kept = keepEditedMessage(app, 'And high?', question: question)!
+          ..goesOut(question.id, const EditPlace.inside(row: 999, seen: 1000));
+        await kept.told;
+
+        check(await draftAfterRestart(from)).isNotNull().contains('And high?');
+        final files = [
+          for (final item in await ComposerDraftStore(
+            onDevice,
+          ).readItems(from.scope, from.chatId))
+            StoredComposerItem.decode(item)! as StoredComposerFile,
+        ];
+        check([
+          for (final file in files) (file.name, file.size, file.isImage),
+        ]).deepEquals([('tide.png', tide.length, true), ('image-2.jpg', 3, true)]);
+        final List<int> stored = await (await keptFile(
+          files.first.kept!,
+        ))!.readAsBytes();
+        check(stored).deepEquals(tide);
+      });
+
+      test('an edit goes out once the pictures of its question are kept, and '
+          'nothing is once it is answered', () async {
+        final folder = await Directory.systemTemp.createTemp('conduit_support_');
+        await storesIn(folder);
+        final from = await asked();
+        List<String> files() => [
+          for (final file in folder.listSync(recursive: true).whereType<File>())
+            file.uri.pathSegments.last,
+        ];
+        app
+            .read(chatMessagesProvider.notifier)
+            .updateMessageById(
+              app.read(chatMessagesProvider).first.id,
+              (question) => question.copyWith(files: [picture]),
+            );
+        final editing = edit('And when is it high?');
+        await hermes.asked.future;
+        check(await named()).length.equals(1);
+        check(files()).deepEquals(await named());
+        final kept = app
+            .read(sentMessagesProvider)
+            .of(app.read(chatMessagesProvider).first.id)!;
+        hermes.answer.complete();
+        await editing;
+        await from.store!.flush();
+        check(await named()).isEmpty();
+        await kept.safe();
+        check(files()).isEmpty();
       });
 
       test('nor is it lost when its chat cannot be read yet', () async {
@@ -511,8 +733,15 @@ void main() {
         });
       }
 
-      // Refused, it stands in its chat as failed, and has a Retry there.
-      for (final how in ['taken', 'refused', 'sent again', 'cancelled']) {
+      // Refused, its editor has the words, but only until the app ends. The API
+      // server may have it all the same: it stands in its chat then, with a Retry.
+      for (final how in [
+        'taken',
+        'refused',
+        'refused and given up',
+        'sent again',
+        'cancelled',
+      ]) {
         test('an edit that was $how is ${how == 'refused' ? 'there again' : 'not '
                       'there'}', () async {
           final from = await asked();
@@ -524,17 +753,29 @@ void main() {
           );
           if (how != 'cancelled') await hermes.asked.future;
           if (how == 'taken') hermes.answer.complete();
-          if (how == 'refused' || how == 'sent again') {
+          if (how.startsWith('refused') || how == 'sent again') {
             hermes.answer.completeError(StateError('Signed out.'));
           }
           await editing;
-          if (how == 'sent again') {
+          final last = app.read(chatMessagesProvider).last;
+          if (how == 'sent again' && last.error != null) {
             hermes
               ..asked = Completer<void>()
               ..answer = (Completer<void>()..complete());
-            await regenerateHistoricalMessageById(
+            await regenerateHistoricalMessageById(app, last.id);
+          } else if (how == 'sent again') {
+            final again = edit('And when is it high?');
+            await hermes.asked.future;
+            hermes.answer.complete();
+            await again;
+          }
+          if (how == 'refused and given up') {
+            giveUpRefusedEdit(
               app,
-              app.read(chatMessagesProvider).last.id,
+              app
+                  .read(chatMessagesProvider)
+                  .lastWhere((message) => message.role == 'user')
+                  .id,
             );
           }
           await from.store!.flush();

@@ -3,7 +3,6 @@ import '../../chat/services/voice_input_service.dart'
 import '../../chat/providers/composer_draft_provider.dart';
 
 import 'dart:async';
-import 'dart:developer' as developer;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -14,31 +13,38 @@ import 'package:conduit_core/models/channel_message.dart';
 import 'package:conduit_core/providers/app_providers.dart';
 import 'package:conduit_core/services/api_service.dart';
 import 'package:conduit_core/services/connectivity_service.dart';
+import 'package:conduit_core/utils/debug_logger.dart';
 
 import '../../../core/utils/model_icon_utils.dart';
 
 import '../../../shared/theme/theme_extensions.dart';
+import '../../../shared/utils/conversation_context_menu.dart';
 import '../../../shared/widgets/chrome_gradient_fade.dart';
 import '../../../shared/widgets/conduit_components.dart';
 import '../../../shared/widgets/measure_size.dart';
 import '../../../shared/widgets/model_avatar.dart';
 import '../../../shared/widgets/sidebar_layout_contract.dart';
+import '../../../shared/widgets/still_list.dart';
 import '../../../shared/widgets/user_avatar.dart';
 import '../../chat/widgets/modern_chat_input.dart';
 
 import 'package:conduit_core/features/channels/providers/channel_app_replies.dart';
-import 'package:conduit_core/features/channels/providers/channel_posts.dart';
+import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
+import 'package:conduit_core/features/channels/providers/channel_changes.dart';
 import 'package:conduit_core/features/channels/providers/channel_providers.dart';
+import 'package:conduit_core/features/channels/providers/channel_sends.dart';
 import 'package:conduit_core/features/channels/utils/channel_refusal.dart';
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 
-import '../utils/channel_request_owner.dart';
 import '../utils/mention_utils.dart';
 import 'channel_app_content.dart';
 import 'channel_composer.dart';
 import 'channel_message_content.dart';
 import 'channel_message_reactions.dart';
 import 'channel_read_state.dart';
+import 'channel_sender_line.dart';
+import '../../../shared/widgets/unsent_message.dart';
+import 'channel_send_state.dart';
 
 /// Side panel (tablet) or bottom sheet (mobile) for
 /// viewing and replying to a message thread.
@@ -75,95 +81,98 @@ class ThreadPanel extends ConsumerStatefulWidget {
 
 class _ThreadPanelState extends ConsumerState<ThreadPanel> {
   double _composerHeight = 0;
-  bool _isSending = false;
+  final _scrollController = StillListScrollController();
 
-  /// Whether the server has the reply: until then the composer keeps it.
+  /// The thread whose older replies are on their way.
+  String? _loadsOlderOf;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_onScroll);
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    final position = _scrollController.position;
+    if (position.pixels >= position.maxScrollExtent - 200) {
+      unawaited(_loadOlder());
+    }
+  }
+
+  Future<void> _loadOlder() async {
+    final parentId = widget.parentMessage.id;
+    if (_loadsOlderOf == parentId) return;
+    final thread = ref.read(
+      threadMessagesProvider(widget.channelId, parentId).notifier,
+    );
+    if (!thread.hasMore()) return;
+    setState(() => _loadsOlderOf = parentId);
+    try {
+      await thread.loadMore();
+    } catch (error) {
+      // Those shown stay, and scrolling up asks again.
+      DebugLogger.error(
+        'older-failed',
+        scope: 'channels/thread',
+        data: {'errorType': error.runtimeType.toString()},
+      );
+    } finally {
+      if (mounted && _loadsOlderOf == parentId) {
+        setState(() => _loadsOlderOf = null);
+      }
+    }
+  }
+
+  /// Whether it is on its way: the composer keeps the words otherwise.
   Future<bool> _sendReply(String text) async {
     final content = text.trim();
-    if (content.isEmpty || _isSending) return false;
-
-    final api = ref.read(apiServiceProvider);
-    final posts = ref.read(channelPostsProvider);
-    if (api == null || posts == null) return false;
-    final authSessionEpoch = ref.read(openWebUiAuthSessionEpochProvider);
-    final channelId = widget.channelId;
-    final parentMessageId = widget.parentMessage.id;
-
-    setState(() => _isSending = true);
-    try {
-      final posted = await posts.post(
-        channelId,
-        content: content,
-        parentId: parentMessageId,
-      );
-      if (!mounted ||
-          !isChannelRequestOwnerCurrent(
-            ref: ref,
-            api: api,
-            authSessionEpoch: authSessionEpoch,
-          ) ||
-          widget.channelId != channelId ||
-          widget.parentMessage.id != parentMessageId) {
-        // Taken all the same: its draft goes, with nothing here to show it in.
-        return true;
-      }
-      final me = ref.read(currentUserProvider).value;
-      final replies = ref.read(
-        threadMessagesProvider(channelId, parentMessageId).notifier,
-      );
-      replies.prependMessage(
-        me == null ? posted : posted.withSenderIfMissing(me),
-      );
-      if (me == null) {
-        // The user is still loading. Do not hold the reply back for it.
-        unawaited(
-          ref.read(currentUserProvider.future).then<void>((user) {
-            if (user == null ||
-                !mounted ||
-                !isChannelRequestOwnerCurrent(
-                  ref: ref,
-                  api: api,
-                  authSessionEpoch: authSessionEpoch,
-                ) ||
-                widget.channelId != channelId ||
-                widget.parentMessage.id != parentMessageId) {
-              return;
-            }
-            try {
-              replies.fillSender(posted.id, user);
-            } on StateError {
-              // The thread was disposed while the user loaded.
-            }
-          }, onError: (_) {}),
+    if (content.isEmpty || ref.read(apiServiceProvider) == null) return false;
+    final sending = ref
+        .read(channelSendsProvider.notifier)
+        .send(
+          widget.channelId,
+          content: content,
+          parentId: widget.parentMessage.id,
         );
-      }
-      return true;
-    } catch (e, st) {
-      developer.log(
-        'Failed to send thread reply',
-        name: 'ThreadPanel',
-        error: e,
-        stackTrace: st,
-      );
-      if (mounted &&
-          isChannelRequestOwnerCurrent(
-            ref: ref,
-            api: api,
-            authSessionEpoch: authSessionEpoch,
-          ) &&
-          widget.channelId == channelId &&
-          widget.parentMessage.id == parentMessageId) {
-        final l10n = AppLocalizations.of(context)!;
-        AdaptiveSnackBar.show(
-          context,
-          message: channelFailureText(ref, l10n, e, l10n.channelSendError),
-          type: AdaptiveSnackBarType.error,
-        );
-      }
-      return false;
-    } finally {
-      if (mounted) setState(() => _isSending = false);
-    }
+    _follow(sending.sent);
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+    return true;
+  }
+
+  void _sendAgain(ChannelSend send) =>
+      _follow(ref.read(channelSendsProvider.notifier).again(send.id));
+
+  void _follow(Future<void> sent) {
+    final parentId = widget.parentMessage.id;
+    unawaited(
+      followChannelSend(
+        ref,
+        sent,
+        shown: () => mounted && widget.parentMessage.id == parentId,
+        say: (error) {
+          final l10n = AppLocalizations.of(context)!;
+          final why = channelFailureText(
+            ref,
+            l10n,
+            error,
+            l10n.channelSendError,
+          );
+          // No more than the reply says itself.
+          if (why == l10n.channelSendError) return;
+          AdaptiveSnackBar.show(
+            context,
+            message: why,
+            type: AdaptiveSnackBarType.error,
+          );
+        },
+      ),
+    );
   }
 
   @override
@@ -179,7 +188,25 @@ class _ThreadPanelState extends ConsumerState<ThreadPanel> {
     );
     final threadAsync = ref.watch(thread);
     final refused = ref.watch(channelRefusedProvider(widget.channelId));
+    final parentId = widget.parentMessage.id;
     final own = !refused && ref.read(thread.notifier).holdsOwnMessages;
+    final changes = ref.watch(channelChangesProvider);
+    final sends = {
+      for (final send in ref.watch(channelSendsProvider))
+        if (send.channelId == widget.channelId && send.parentId == parentId)
+          send.id: send,
+    };
+    final me = ref.watch(currentUserProvider2);
+    final page = channelMessagesProvider(widget.channelId);
+    final onPage = ref.watch(page).value;
+    // As it is now: it was opened with what it was then. Until the server took
+    // its deletion, the thread still hangs off it.
+    final parent =
+        [
+          if (ref.read(page.notifier).holdsOwnMessages) ...?onPage,
+          if (own) ...?threadAsync.value,
+        ].where((m) => m.id == parentId).firstOrNull ??
+        widget.parentMessage;
     ref.listen(isOnlineProvider, (_, online) {
       if (online && !(threadAsync.isRead && own)) ref.invalidate(thread);
     });
@@ -199,6 +226,73 @@ class _ThreadPanelState extends ConsumerState<ThreadPanel> {
       onDismiss: ref.read(appRepliesProvider.notifier).dismiss,
     );
 
+    // Newest first.
+    List<ChannelMessage> shown(List<ChannelMessage> messages) =>
+        withChannelSends(
+          shownChannelMessages(
+            messages,
+            changes,
+            me,
+          ).where((m) => m.id != parentId).toList(),
+          sends.values,
+        );
+    _ThreadReplies replies(List<ChannelMessage> messages) => _ThreadReplies(
+      messages: messages,
+      sends: sends,
+      onRetry: _sendAgain,
+      onDrop: (send) => dropChannelSend(context, ref, send),
+      api: api,
+      theme: theme,
+      currentUserId: ref.watch(currentUserProvider).value?.id,
+      onReactionTap: widget.onReactionTap,
+      appReplies: appReplyActions,
+      bottomPadding: repliesBottomPadding,
+    );
+
+    final read = own && threadAsync.hasValue
+        ? shown(threadAsync.requireValue)
+        : const <ChannelMessage>[];
+    final indexById = {
+      for (final (index, message) in read.indexed) message.id: index,
+    };
+    _scrollController.indexOf = (id) => indexById[id];
+    final above = [
+      if (!refused)
+        SliverToBoxAdapter(
+          child: _ParentMessageTile(
+            message: changes[parentId]?.over(parent, me) ?? parent,
+            api: api,
+            theme: theme,
+            appReplies: appReplyActions,
+          ),
+        ),
+      const SliverToBoxAdapter(child: Divider(height: 1)),
+    ];
+    // Where no reply was read: why, or that there is none.
+    final state = ChannelReadState(
+      read: threadAsync,
+      own: own,
+      refused: refused,
+      empty: true,
+      onRetry: () => ref.invalidate(thread),
+      loading: _ThreadStatus(
+        bottomPadding: repliesBottomPadding,
+        child: const AdaptiveProgressIndicator(),
+      ),
+      failed: (reason) => refused || sends.isEmpty
+          ? SliverPadding(
+              padding: EdgeInsets.only(bottom: repliesBottomPadding),
+              sliver: SliverToBoxAdapter(child: reason),
+            )
+          : SliverMainAxisGroup(
+              slivers: [
+                SliverToBoxAdapter(child: reason),
+                replies(shown(const []).reversed.toList()),
+              ],
+            ),
+      data: (_) => replies(const []),
+    );
+
     // The phone sheet can be a native one with no Material behind it, and the
     // reaction chips need one.
     return Material(
@@ -211,132 +305,114 @@ class _ThreadPanelState extends ConsumerState<ThreadPanel> {
               ? Border(left: BorderSide(color: theme.dividerColor))
               : null,
         ),
-        child: Column(
-          children: [
-            _ThreadHeader(theme: theme, onClose: widget.onClose),
-            const Divider(height: 1),
-            Expanded(
-              child: Stack(
-                children: [
-                  // The parent scrolls with the replies: a long one held in
-                  // place above them pushed them off the screen. Another
-                  // thread opened in this panel starts at its top.
-                  Positioned.fill(
-                    child: CustomScrollView(
-                      key: ValueKey<String>(widget.parentMessage.id),
-                      slivers: [
-                        if (!refused)
-                          SliverToBoxAdapter(
-                            child: _ParentMessageTile(
-                              message: widget.parentMessage,
-                              api: api,
-                              theme: theme,
-                              appReplies: appReplyActions,
-                            ),
-                          ),
-                        const SliverToBoxAdapter(child: Divider(height: 1)),
-                        ChannelReadState(
-                          read: threadAsync,
-                          own: own,
-                          refused: refused,
-                          empty: !(threadAsync.value ?? const []).any(
-                            (m) => m.id != widget.parentMessage.id,
-                          ),
-                          onRetry: () => ref.invalidate(thread),
-                          loading: _ThreadStatus(
-                            bottomPadding: repliesBottomPadding,
-                            child: const AdaptiveProgressIndicator(),
-                          ),
-                          failed: (reason) => SliverPadding(
-                            padding: EdgeInsets.only(
-                              bottom: repliesBottomPadding,
-                            ),
-                            sliver: SliverToBoxAdapter(child: reason),
-                          ),
-                          data: (messages) => _ThreadReplies(
-                            messages: messages
-                                .where((m) => m.id != widget.parentMessage.id)
-                                .toList(),
-                            api: api,
-                            theme: theme,
-                            currentUserId: ref
-                                .watch(currentUserProvider)
-                                .value
-                                ?.id,
-                            onReactionTap: widget.onReactionTap,
-                            appReplies: appReplyActions,
-                            bottomPadding: repliesBottomPadding,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: bottomInset,
-                    child: ConduitChromeGradientFade.bottom(
-                      contentHeight: (_composerHeight - Spacing.xl).clamp(
-                        0.0,
-                        double.infinity,
-                      ),
-                      fadeHeight: Spacing.md,
-                    ),
-                  ),
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: bottomInset,
-                    child: RepaintBoundary(
-                      child: MeasureSize(
-                        onChange: (size) {
-                          if (!mounted) return;
-                          setState(() => _composerHeight = size.height);
-                        },
-                        child: SafeArea(
-                          top: false,
-                          left: false,
-                          right: false,
-                          minimum: const EdgeInsets.only(bottom: Spacing.sm),
-                          child: ChannelReadOnlyGate(
-                            accepts: accepts,
-                            input: (onHasWords) => ProviderScope(
-                              overrides: [
-                                ...accountComposerSpeech(ref),
-                                composerDraftContextProvider.overrideWithValue(
-                                  ephemeralComposerDraftContext(
-                                    scope: 'thread:${widget.channelId}',
-                                    chatId: widget.parentMessage.id,
-                                    session: (
-                                      ref.watch(apiServiceProvider),
-                                      ref.watch(
-                                        openWebUiAuthSessionEpochProvider,
+        // On its own in a phone's sheet, too.
+        child: SafeArea(
+          top: false,
+          bottom: false,
+          child: Column(
+            children: [
+              _ThreadHeader(theme: theme, onClose: widget.onClose),
+              const Divider(height: 1),
+              Expanded(
+                child: Stack(
+                  children: [
+                    // The parent scrolls with the replies: a long one held in
+                    // place above them pushed them off the screen.
+                    Positioned.fill(
+                      child: read.isEmpty
+                          ? CustomScrollView(
+                              // Another thread opened here starts at its top.
+                              key: ValueKey<String>('no-reply:$parentId'),
+                              slivers: [...above, state],
+                            )
+                          // The oldest reply first, and the page at the newest
+                          // one. A short thread stands at the top all the same.
+                          : Align(
+                              alignment: Alignment.topCenter,
+                              child: CustomScrollView(
+                                key: ValueKey<String>(parentId),
+                                controller: _scrollController,
+                                reverse: true,
+                                shrinkWrap: true,
+                                slivers: [
+                                  replies(read),
+                                  if (_loadsOlderOf == parentId)
+                                    const SliverToBoxAdapter(
+                                      child: Padding(
+                                        padding: EdgeInsets.all(Spacing.md),
+                                        child: Center(
+                                          child: AdaptiveProgressIndicator(),
+                                        ),
                                       ),
                                     ),
-                                  ),
+                                  ...above.reversed,
+                                ],
+                              ),
+                            ),
+                    ),
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: bottomInset,
+                      child: ConduitChromeGradientFade.bottom(
+                        contentHeight: (_composerHeight - Spacing.xl).clamp(
+                          0.0,
+                          double.infinity,
+                        ),
+                        fadeHeight: Spacing.md,
+                      ),
+                    ),
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: bottomInset,
+                      child: RepaintBoundary(
+                        child: MeasureSize(
+                          onChange: (size) {
+                            if (!mounted) return;
+                            setState(() => _composerHeight = size.height);
+                          },
+                          child: SafeArea(
+                            top: false,
+                            left: false,
+                            right: false,
+                            minimum: const EdgeInsets.only(bottom: Spacing.sm),
+                            child: ChannelReadOnlyGate(
+                              accepts: accepts,
+                              input: (onHasWords) => ProviderScope(
+                                overrides: [
+                                  ...accountComposerSpeech(ref),
+                                  composerDraftContextProvider
+                                      .overrideWithValue(
+                                        channelDraftContext(
+                                          ref.watch,
+                                          channelId: widget.channelId,
+                                          threadId: widget.parentMessage.id,
+                                        ),
+                                      ),
+                                ],
+                                child: ModernChatInput(
+                                  onSendMessage: _sendReply,
+                                  onPostDraft: _sendReply,
+                                  onHasWords: onHasWords,
+                                  placeholder: l10n.replyInputPlaceholder,
+                                  overflowButtonBuilder: accepts == false
+                                      ? noComposerOverflowButton
+                                      : widget.overflowButtonBuilder,
+                                  bottomPadding: 0,
+                                  canSend: accepts != false,
                                 ),
-                              ],
-                              child: ModernChatInput(
-                                onSendMessage: _sendReply,
-                                onPostDraft: _sendReply,
-                                onHasWords: onHasWords,
-                                placeholder: l10n.replyInputPlaceholder,
-                                overflowButtonBuilder: accepts == false
-                                    ? noComposerOverflowButton
-                                    : widget.overflowButtonBuilder,
-                                bottomPadding: 0,
-                                canSend: accepts != false,
                               ),
                             ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -405,26 +481,6 @@ Widget _senderAvatar(ApiService? api, ChannelMessage message, double size) {
   );
 }
 
-/// The sender's name, with the "App" label for an app.
-Widget _senderName(ConduitThemeExtension theme, ChannelMessage message) {
-  final name = Text(
-    messageDisplayName(message),
-    style: AppTypography.bodySmallStyle.copyWith(
-      color: theme.textSecondary,
-      fontWeight: FontWeight.w500,
-      letterSpacing: 0.1,
-    ),
-  );
-  if (!message.isAppMessage) return name;
-  return Row(
-    children: [
-      Flexible(child: name),
-      const SizedBox(width: Spacing.xs),
-      const ChannelAppBadge(),
-    ],
-  );
-}
-
 /// Header row with "Thread" title and a close button.
 class _ThreadHeader extends StatelessWidget {
   const _ThreadHeader({required this.theme, required this.onClose});
@@ -487,7 +543,7 @@ class _ParentMessageTile extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _senderName(theme, message),
+                ChannelSenderLine(message),
                 const SizedBox(height: Spacing.xxs),
                 ChannelMessageContent(
                   content: message.content,
@@ -522,7 +578,7 @@ class _ThreadStatus extends StatelessWidget {
     return SliverFillRemaining(
       hasScrollBody: false,
       child: Padding(
-        padding: EdgeInsets.only(bottom: bottomPadding),
+        padding: EdgeInsets.fromLTRB(Spacing.lg, 0, Spacing.lg, bottomPadding),
         child: Center(child: child),
       ),
     );
@@ -533,6 +589,9 @@ class _ThreadStatus extends StatelessWidget {
 class _ThreadReplies extends StatelessWidget {
   const _ThreadReplies({
     required this.messages,
+    required this.sends,
+    required this.onRetry,
+    required this.onDrop,
     this.api,
     required this.theme,
     required this.currentUserId,
@@ -542,6 +601,11 @@ class _ThreadReplies extends StatelessWidget {
   });
 
   final List<ChannelMessage> messages;
+
+  /// Those of [messages] the server doesn't have, by id.
+  final Map<String, ChannelSend> sends;
+  final ValueChanged<ChannelSend> onRetry;
+  final ValueChanged<ChannelSend> onDrop;
   final ApiService? api;
   final ConduitThemeExtension theme;
   final String? currentUserId;
@@ -556,6 +620,7 @@ class _ThreadReplies extends StatelessWidget {
         bottomPadding: bottomPadding,
         child: Text(
           AppLocalizations.of(context)!.channelNoReplies,
+          textAlign: TextAlign.center,
           style: AppTypography.bodyMediumStyle.copyWith(
             color: theme.textSecondary,
           ),
@@ -579,6 +644,18 @@ class _ThreadReplies extends StatelessWidget {
             key is ValueKey<String> ? indexById[key.value] : null,
         itemBuilder: (context, index) {
           final message = messages[index];
+          final send = sends[message.id];
+          final content = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ChannelMessageContent(
+                content: message.content,
+                stateScopeId: 'channel-thread:${message.id}',
+              ),
+              ChannelMessageAttachments(files: message.data?['files']),
+              appReplies.cardsOf(message),
+            ],
+          );
           final row = Padding(
             padding: const EdgeInsets.symmetric(
               horizontal: Spacing.md,
@@ -593,14 +670,16 @@ class _ThreadReplies extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _senderName(theme, message),
+                      ChannelSenderLine(message),
                       const SizedBox(height: 2),
-                      ChannelMessageContent(
-                        content: message.content,
-                        stateScopeId: 'channel-thread:${message.id}',
-                      ),
-                      ChannelMessageAttachments(files: message.data?['files']),
-                      appReplies.cardsOf(message),
+                      if (send != null)
+                        UnsentMessage(
+                          failed: send.failed,
+                          onRetry: () => onRetry(send),
+                          child: content,
+                        )
+                      else
+                        content,
                       if (message.reactions.isNotEmpty)
                         ChannelMessageReactions(
                           reactions: message.reactions,
@@ -617,12 +696,26 @@ class _ThreadReplies extends StatelessWidget {
           final replies = appReplies.repliesTo(message, avatarSize: 24);
           return KeyedSubtree(
             key: ValueKey<String>(message.id),
-            child: replies.isEmpty
-                ? row
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [row, ...replies],
-                  ),
+            child: StillListRow(
+              id: message.id,
+              child: send != null
+                  ? ConduitContextMenu(
+                      actions: unsentMessageActions(
+                        AppLocalizations.of(context)!,
+                        failed: send.failed,
+                        text: stripMentions(send.message.content),
+                        onRetry: () => onRetry(send),
+                        onDrop: () => onDrop(send),
+                      ),
+                      child: row,
+                    )
+                  : replies.isEmpty
+                  ? row
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [row, ...replies],
+                    ),
+            ),
           );
         },
       ),

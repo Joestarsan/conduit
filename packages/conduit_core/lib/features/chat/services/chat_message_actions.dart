@@ -8,6 +8,7 @@ library;
 
 import 'dart:async';
 
+import 'package:conduit_core/features/direct_connections/providers/direct_mcp_rest.dart';
 import 'package:conduit_core/auth/messages_on_their_way.dart';
 import 'package:conduit_core/database/chat_database_repository.dart'
     show ChatStorageKind;
@@ -15,6 +16,7 @@ import 'package:conduit_core/features/chat/attachments/other_model_files.dart';
 import 'package:conduit_core/features/chat/services/chat_send_route.dart'
     show chatSendTakesContext;
 import 'package:conduit_core/features/chat/composer/sent_messages.dart';
+import 'package:conduit_core/features/chat/providers/open_edits.dart';
 import 'package:conduit_core/features/chat/providers/chat_providers.dart';
 import 'package:conduit_core/features/chat/services/chat_turn_gate.dart';
 import 'package:conduit_core/features/chat/utils/file_utils.dart';
@@ -33,7 +35,6 @@ import 'package:conduit_core/features/chat/providers/attached_files_provider.dar
 import 'package:conduit_core/features/hermes/models/hermes_files_rule.dart';
 import 'package:conduit_core/features/hermes/models/hermes_model.dart';
 import 'package:conduit_core/features/hermes/services/hermes_session_provenance.dart';
-import 'package:conduit_core/features/tools/providers/tools_providers.dart';
 import 'package:conduit_core/models/chat_message.dart';
 import 'package:conduit_core/models/conversation.dart';
 import 'package:conduit_core/providers/app_providers.dart';
@@ -52,6 +53,23 @@ Set<String> chatMessageIdsRemovedByDelete(
   List<ChatMessage> messages,
   List<String> messageIds,
 ) => _deletePlan(messages, messageIds).removed;
+
+/// How many messages a person sees go as [messageIds] are deleted: the notice
+/// under one that may have been sent is none.
+int messagesSeenToGo(List<ChatMessage> messages, List<String> messageIds) {
+  final removed = _deletePlan(messages, messageIds).removed;
+  return removed.length -
+      messages
+          .where(
+            (message) =>
+                message.role == 'assistant' &&
+                removed.contains(message.id) &&
+                removed.length > 1 &&
+                message.content.isEmpty &&
+                message.error?.failure?.known == AnswerErrorCode.maybeSent,
+          )
+          .length;
+}
 
 /// Deleting [messageIds] from [messages] as [deleteChatMessageGroup] does:
 /// the later first, each from the tree the one before it left, so each
@@ -123,17 +141,19 @@ Future<ChatMessageDeleteOutcome> deleteChatMessageGroup(
   dynamic ref,
   List<String> messageIds, {
   bool Function()? isStillCurrent,
-}) {
-  if (messageIds.isEmpty) {
-    return Future.value(ChatMessageDeleteOutcome.nothingToDelete);
-  }
+}) async {
+  if (messageIds.isEmpty) return ChatMessageDeleteOutcome.nothingToDelete;
   if (putAwayUndecidedReply(ref, messageIds.first)) {
-    return Future.value(ChatMessageDeleteOutcome.deleted);
+    return ChatMessageDeleteOutcome.deleted;
   }
-  return (ref.read(chatTurnHoldsProvider.notifier) as ChatTurnHolds).holding(
+  final forgetEdits = forgetsEditsOf(ref, messageIds);
+  final holds = ref.read(chatTurnHoldsProvider.notifier) as ChatTurnHolds;
+  final outcome = await holds.holding(
     (ref.read(activeConversationProvider) as Conversation?)?.id,
     () => _deleteChatMessageGroup(ref, messageIds, isStillCurrent),
   );
+  if (outcome == ChatMessageDeleteOutcome.deleted) forgetEdits();
+  return outcome;
 }
 
 Future<ChatMessageDeleteOutcome> _deleteChatMessageGroup(
@@ -334,11 +354,14 @@ List<String>? editedMessageAttachmentIds(ChatMessage message) {
 /// question that has its answer, or the message is gone). A failed send rethrows, so the host can report it.
 ///
 /// [onTaken] runs once when the edit is the chat's for good: the send says so
-/// itself ([ChatSendPlaceholderHandle.accepted]) or its run has started, or,
-/// in a chat kept nowhere but on its page, it is shown. Until then the words
+/// itself ([ChatSendPlaceholderHandle.accepted]), its run has started, or Hermes
+/// may have it in a chat of its own, or, in a chat kept nowhere but on its page,
+/// it is shown. Until then the words
 /// are only the host's, which keeps them. A send that ends without that has
 /// failed and leaves the chat as it was; a failure after it is the answer's.
-/// A native Hermes chat's edit is reported once its send ends.
+///
+/// [onShown] is told the ids of the edited question and its answer, once both
+/// are in the transcript.
 ///
 /// [isStillCurrent] is checked once the backend is ready, before the
 /// transcript is cut: a view no longer current is neither read nor written,
@@ -346,8 +369,8 @@ List<String>? editedMessageAttachmentIds(ChatMessage message) {
 ///
 /// [isCancelled] says whether the user gave the edit up (Cancel, Stop). It is
 /// asked at that moment too ([ChatEditCancelledException]), in a native Hermes
-/// chat again before its answer shows, and not after: a send that is under way
-/// ends as a stopped one does.
+/// chat again before its run is made ready, and not after: a send that is under
+/// way ends as a stopped one does.
 Future<bool> resendEditedUserMessage(
   dynamic ref, {
   required String messageId,
@@ -355,6 +378,7 @@ Future<bool> resendEditedUserMessage(
   bool Function()? isStillCurrent,
   bool Function()? isCancelled,
   void Function()? onTaken,
+  void Function(String question, String answer)? onShown,
   void Function(ChatSendPlaceholderHandle handle)?
   onAssistantPlaceholderCreated,
 
@@ -367,7 +391,13 @@ Future<bool> resendEditedUserMessage(
 }) => onItsWay(ref, () async {
   if (_changesNothing(ref, messageId, newText)) return false;
   // If the app ends before the chat has it, its words are in the chat's draft.
-  final kept = keepEditedMessage(ref, newText.trim());
+  final kept = keepEditedMessage(
+    ref,
+    newText.trim(),
+    question: (ref.read(chatMessagesProvider) as List<ChatMessage>)
+        .where((message) => message.id == messageId)
+        .firstOrNull,
+  );
   // Its editor has the words again, unless that was closed with the chat.
   void notSent() => isStillCurrent?.call() ?? true
       ? kept?.refused()
@@ -381,6 +411,7 @@ Future<bool> resendEditedUserMessage(
       isStillCurrent: isStillCurrent,
       isCancelled: isCancelled,
       onTaken: onTaken,
+      onShown: onShown,
       onAssistantPlaceholderCreated: onAssistantPlaceholderCreated,
       agreed: agreed,
       model: model,
@@ -389,11 +420,19 @@ Future<bool> resendEditedUserMessage(
     // the app quits: the edit stands in its chat then, and nobody has it.
     sent && kept != null ? standsUntaken(ref, kept) : notSent();
     return sent;
-  } catch (_) {
-    notSent();
+  } catch (error) {
+    // One that Hermes didn't take stays kept: its editor has the words only until
+    // the app ends. Saved once more, or cancelled there, it is let go.
+    final keeps =
+        error is HermesTurnRefused && (isStillCurrent?.call() ?? true);
+    if (!keeps) notSent();
     rethrow;
   }
 });
+
+/// The user gave up the edit of question [messageId] that Hermes refused.
+void giveUpRefusedEdit(dynamic ref, String messageId) =>
+    (ref.read(sentMessagesProvider) as SentMessages).safe(messageId);
 
 bool _changesNothing(dynamic ref, String messageId, String newText) {
   final messages = ref.read(chatMessagesProvider) as List<ChatMessage>;
@@ -413,6 +452,7 @@ Future<bool> _resendEdited(
   required bool Function()? isStillCurrent,
   required bool Function()? isCancelled,
   required void Function()? onTaken,
+  required void Function(String question, String answer)? onShown,
   required void Function(ChatSendPlaceholderHandle handle)?
   onAssistantPlaceholderCreated,
   required EarlierMessagesYes? agreed,
@@ -493,9 +533,11 @@ Future<bool> _resendEdited(
         messageId: messageId,
         content: text,
         kept: kept,
-        // Once more before its answer shows: finding the cut can wait.
+        // Once more once the cut is found, which can wait.
         requireWanted: requireWanted,
         question: asked.question,
+        onShown: (answer) => onShown?.call(messageId, answer),
+        onTaken: taken,
       );
       taken();
       return true;
@@ -555,7 +597,7 @@ Future<bool> _resendEdited(
         .setMessages(keep);
     cut = ref.read(chatMessagesProvider) as List<ChatMessage>;
     cutFor = captureChatSendOwner(ref);
-    final toolIds = ref.read(selectedToolIdsProvider) as List<String>;
+    final toolIds = ref.read(toolIdsInUseProvider) as List<String>;
     await durableSend(
       ref,
       text,
@@ -568,6 +610,7 @@ Future<bool> _resendEdited(
         (ref.read(chatMessagesProvider.notifier) as ChatMessagesNotifier)
             .storeOnlyOnceAccepted(handle);
         onAssistantPlaceholderCreated?.call(handle);
+        onShown?.call(handle.userMessageId!, handle.assistantMessageId);
       },
       // A Direct or Hermes answer is stored by then, and runs on.
       onTurnStarted: taken,
@@ -802,6 +845,8 @@ Future<bool> _undoLastHermesTurn(
     for (final message in shown())
       if (!undone.contains(message.id)) message,
   ]);
+  // The words of an edit that is undone are let go with it.
+  (ref.read(sentMessagesProvider) as SentMessages).safe(messages[lastUser].id);
   (ref.read(chatMessagesProvider.notifier) as ChatMessagesNotifier)
       .setMessages(kept);
   _shiftHermesPagingAfterUndo(ref, sessionId, transcript, row);

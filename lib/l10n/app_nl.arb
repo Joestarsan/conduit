@@ -50,6 +50,7 @@
   "searchModels": "Modellen zoeken...",
   "searchFiles": "Bestanden zoeken...",
   "errorMessage": "Er is iets misgegaan. Probeer het opnieuw.",
+  "namedActionFailed": "“{action}” is niet gelukt. Probeer het opnieuw.",
   "closeButtonSemantic": "Sluiten",
   "loadingContent": "Inhoud laden",
   "noItems": "Geen items",
@@ -1328,6 +1329,16 @@
   "@terminalNoServersConfigured": {
     "description": "Empty state shown when there are no terminal servers configured."
   },
+  "agentMachineOnly": "Deze agent draait op {machine}",
+  "@agentMachineOnly": {
+    "description": "Shown in the terminal lists of a chat with a coding agent (such as Codex or Claude Code), which runs on a terminal of its own: no other can be chosen there.",
+    "placeholders": {
+      "machine": {
+        "type": "String",
+        "example": "Build box"
+      }
+    }
+  },
   "folderMachineOnly": "In deze map kan alleen {machine} worden gebruikt",
   "@folderMachineOnly": {
     "description": "Shown in the terminal lists for a chat in an Open WebUI folder that fixes the machine its chats run on: no other terminal can be chosen there, and when the account cannot use that machine, the chat runs on none.",
@@ -1360,6 +1371,7 @@
   },
   "terminalShells": "Shells",
   "terminalShellsNote": "Een shell blijft op de server actief totdat je hem beëindigt, ook als de pagina gesloten is.",
+  "terminalShellsNoteDirect": "Alleen de shells die Conduit op dit apparaat heeft gestart, staan in de lijst.",
   "terminalShellsNone": "Er zijn geen actieve shells voor deze pagina.",
   "terminalShellsOtherChats": "In andere chats",
   "terminalShellAnotherChat": "Een andere chat",
@@ -1461,6 +1473,9 @@
   "channelJoin": "Kanaal deelnemen",
   "channelLeave": "Kanaal verlaten",
   "channelDelete": "Kanaal verwijderen",
+  "channelLeaveRefused": "Conduit kon “{channel}” niet verlaten. Probeer het opnieuw.",
+  "deleteRefused": "Conduit kon “{name}” niet verwijderen. Probeer het opnieuw.",
+  "channelDeleteRefused": "Conduit kon “{channel}” niet verwijderen. Probeer het opnieuw.",
   "channelEdit": "Kanaal bewerken",
   "channelDeleteConfirm": "Dit kanaal verwijderen? Dit kan niet ongedaan worden gemaakt.",
   "channelLeaveConfirm": "Dit kanaal verlaten?",
@@ -1476,6 +1491,10 @@
   "channelMessageReact": "Reageren",
   "channelMessageEdit": "Bewerken",
   "channelMessageDelete": "Verwijderen",
+  "channelMessageDeleteTitle": "Dit bericht verwijderen?",
+  "channelMessageDeleteConfirm": "Het wordt voor iedereen in het kanaal verwijderd.",
+  "channelMessageDeleteConfirmThread": "Het wordt voor iedereen in het kanaal verwijderd, samen met de thread.",
+  "channelMessageDeleted": "Bericht verwijderd",
   "channelLoadError": "Kanalen konden niet worden geladen",
   "channelSendError": "Bericht kon niet worden verzonden",
   "channelDeleted": "Dit kanaal is verwijderd",
@@ -1566,6 +1585,7 @@
   "globalSystemPromptEditorDescription": "Opgeslagen in je Open WebUI-gebruikersinstellingen en gebruikt als standaard systeemprompt voor chats.",
   "modelNoEditableServerRecord": "Dit model heeft geen bewerkbare serverrecord.",
   "modelSystemPromptTitle": "Systeemprompt voor {modelName}",
+  "wordsNotSaved": "“{title}” is niet bewaard. Je tekst staat er nog.",
   "modelSystemPromptEditorDescription": "Opgeslagen in Open WebUI-model params.system.",
   "modelNoWriteAccessDescription": "Je hebt geen schrijftoegang tot dit model.",
   "unableToLoadFolder": "Kan deze map niet laden.",
@@ -1587,7 +1607,7 @@
   "memoryDisabledDescription": "Opgeslagen herinneringen blijven op de server, maar worden niet in chats ingevoegd.",
   "manageMemories": "Herinneringen beheren",
   "manageMemoriesDescription": "Voeg feiten toe, bewerk en verwijder ze die de server over jou onthoudt.",
-  "savedMemoriesCount": "{count} opgeslagen herinneringen",
+  "savedMemoriesCount": "{count, plural, =1{1 opgeslagen herinnering} other{{count} opgeslagen herinneringen}}",
   "memoryEditorDescription": "Houd herinneringen kort en specifiek zodat de server ze consistent kan toepassen.",
   "memoryHint": "Voorbeeld: ik geef de voorkeur aan beknopte antwoorden met codevoorbeelden.",
   "memoryTypeLabel": "Type",
@@ -1727,6 +1747,7 @@
   "@scrollToBottom": {
     "description": "Tooltip for the button that scrolls a chat to the newest message."
   },
+  "folderNameTaken": "De naam ‘{name}’ is al in gebruik.",
   "editFolder": "Map bewerken",
   "@editFolder": {
     "description": "Title and menu label for editing a folder."
@@ -2021,6 +2042,8 @@
   "@editPhoto": {
     "description": "Action to edit the profile photo."
   },
+  "replyMessageDeleted": "Het bericht waarop je antwoordt, is verwijderd",
+  "replySentAlone": "Het bericht waarop je antwoordde, is verwijderd. Dat van jou is als los bericht verzonden.",
   "replyingToUser": "Antwoorden op {name}",
   "@replyingToUser": {
     "description": "Label shown above the channel composer when replying to a user.",
@@ -2275,10 +2298,6 @@
   "slidingSidebarDescription": "Toont Notities, Terminal en Kanalen boven je chats in plaats van als tabbladen, en houdt op een telefoon een deel van de chat in beeld.",
   "settingsPrivacy": "Privacy",
   "settingsData": "Gegevens en verbinding",
-  "settingsAccessibility": "Toegankelijkheid",
-  "settingsReduceMotion": "Verminder beweging",
-  "settingsAnimationSpeed": "Animatiesnelheid",
-  "settingsHighContrast": "Hoog contrast",
   "settingsTransportSignIn": "Meld je aan bij Open WebUI om de verbindingsmodus te wijzigen.",
   "settingsAppearance": "Weergave",
   "settingsAppearanceSubtitle": "Thema, kleurenpalet en taal",
@@ -2295,6 +2314,10 @@
   "workspaceDenied": "Je hebt geen toestemming om dit onderdeel van de werkruimte te beheren.",
   "workspaceUnsupported": "Deze server ondersteunt geen werkruimtebeheer.",
   "workspaceLoadFailed": "Kan de werkruimte niet laden.",
+  "workspaceModelKnowledgeUnread": "Kan kennis niet laden.",
+  "workspaceModelSkillsUnread": "Kan vaardigheden niet laden.",
+  "workspaceModelFiltersUnread": "Kan filters niet laden.",
+  "workspaceModelActionsUnread": "Kan acties niet laden.",
   "workspaceRetry": "Opnieuw proberen",
   "workspaceSearchHint": "Bronnen in de werkruimte zoeken",
   "workspaceLoadMore": "Meer laden",
@@ -2577,10 +2600,6 @@
   "@workspaceModelSaveFailed": {
     "description": "Error when saving the model fails."
   },
-  "workspaceModelDeleted": "Model verwijderd.",
-  "@workspaceModelDeleted": {
-    "description": "Confirmation that the model was deleted."
-  },
   "workspaceKnowledgeCreateTitle": "Nieuwe kennisbank",
   "@workspaceKnowledgeCreateTitle": {
     "description": "Title of the create form for a new knowledge base."
@@ -2604,10 +2623,6 @@
   "workspaceKnowledgeSaveFailed": "De kennisbank kon niet worden opgeslagen.",
   "@workspaceKnowledgeSaveFailed": {
     "description": "Error when saving a knowledge base fails."
-  },
-  "workspaceKnowledgeDeleted": "Kennisbank verwijderd.",
-  "@workspaceKnowledgeDeleted": {
-    "description": "Confirmation that the knowledge base was deleted."
   },
   "workspaceKnowledgeDelete": "Kennisbank verwijderen",
   "@workspaceKnowledgeDelete": {
@@ -2742,7 +2757,11 @@
   },
   "workspaceKnowledgeFolderCreateFailed": "De map kon niet worden gemaakt.",
   "@workspaceKnowledgeFolderCreateFailed": {
-    "description": "Error when creating or renaming a knowledge base folder fails."
+    "description": "Error when creating a knowledge base folder fails."
+  },
+  "workspaceKnowledgeFolderRenameFailed": "De map kon niet worden hernoemd.",
+  "@workspaceKnowledgeFolderRenameFailed": {
+    "description": "Error when renaming a knowledge base folder fails."
   },
   "workspaceKnowledgeRenameFolder": "Map hernoemen",
   "@workspaceKnowledgeRenameFolder": {
@@ -2943,10 +2962,6 @@
       }
     }
   },
-  "workspacePromptDeleted": "Prompt verwijderd",
-  "@workspacePromptDeleted": {
-    "description": "Confirmation that a prompt was deleted."
-  },
   "workspacePromptSaved": "Prompt opgeslagen",
   "@workspacePromptSaved": {
     "description": "Confirmation that a prompt was saved."
@@ -3030,10 +3045,6 @@
   "workspacePromptHistoryDeleteConfirmMessage": "Deze momentopname van de versie wordt verwijderd. Dit kan niet ongedaan worden gemaakt.",
   "@workspacePromptHistoryDeleteConfirmMessage": {
     "description": "Confirmation dialog body for deleting a prompt version."
-  },
-  "workspacePromptHistoryDeleted": "Versie verwijderd",
-  "@workspacePromptHistoryDeleted": {
-    "description": "Confirmation that a prompt version was deleted."
   },
   "workspacePromptHistoryDeleteProduction": "De live productieversie kan niet worden verwijderd.",
   "@workspacePromptHistoryDeleteProduction": {
@@ -3136,10 +3147,6 @@
       }
     }
   },
-  "workspaceSkillDeleted": "Vaardigheid verwijderd",
-  "@workspaceSkillDeleted": {
-    "description": "Confirmation that a skill was deleted."
-  },
   "workspaceSkillImport": "Vaardigheden importeren",
   "@workspaceSkillImport": {
     "description": "Title of the JSON skill import sheet."
@@ -3180,7 +3187,6 @@
   "workspaceToolContentRequired": "Voeg Python-broncode toe voordat je opslaat.",
   "workspaceToolWarning": "Tools voeren willekeurige Python-code uit op de server. Voeg alleen code toe uit bronnen die je vertrouwt.",
   "workspaceToolSaved": "Tool opgeslagen",
-  "workspaceToolDeleted": "Tool verwijderd",
   "workspaceToolSaveFailed": "Kan de tool niet opslaan.",
   "workspaceToolManageAccess": "Toegang beheren",
   "workspaceToolClone": "Dupliceren",
@@ -3221,6 +3227,9 @@
   "workspaceValveEnabled": "Ingeschakeld",
   "workspaceValveDisabled": "Uitgeschakeld",
   "noteConflictCopyBadge": "Conflictkopie",
+  "noteShownInCopy": "De tekst die je hier ziet, staat in een conflictkopie. De notitie zelf heeft de andere versie.",
+  "noteCopyKept": "Deze notitie is op twee plaatsen gewijzigd. De andere versie staat in een conflictkopie.",
+  "noteOpenCopy": "Kopie openen",
   "noteConflictCopySuffix": " (conflictkopie)",
   "notificationChannelDescription": "Melden wanneer iemand een bericht stuurt in een kanaal of DM.",
   "notificationChannelMessagesDescription": "Antwoorden, kanaalberichten en voltooide reacties",
@@ -3294,6 +3303,8 @@
   "notificationDeviceChatGone": "Deze chat staat niet meer op dit apparaat.",
   "notificationTemporaryChatGone": "Deze chat was tijdelijk en is niet meer beschikbaar.",
   "notificationsEnabledDescription": "Ontvang meldingen wanneer de app op de achtergrond draait en in de app.",
+  "notificationOtherChatsTitle": "Andere chats op dit apparaat",
+  "notificationOtherChatsDescription": "Meldingen van chats die niet in Open WebUI staan.",
   "notificationsEnabledTitle": "Meldingen inschakelen",
   "notificationsPermissionDenied": "Meldingen zijn uitgeschakeld in de systeeminstellingen.",
   "notificationsSubtitle": "Meldingen voor antwoorden, berichten en voltooide reacties",
@@ -3637,7 +3648,6 @@
   "hermesRoomRefreshFailed": "Kan de ruimte niet vernieuwen.",
   "hermesRoomGone": "Deze ruimte is niet meer beschikbaar.",
   "hermesRoomNotRunning": "Hermes voert deze ruimte nu niet uit, dus er kunnen geen berichten in.",
-  "hermesRoomSendUnclear": "Hermes heeft het bericht niet bevestigd. Stuur het opnieuw; het wordt niet dubbel geplaatst.",
   "hermesRoomStoppedCount": "{count, plural, =0{Er liep niets} =1{1 taak gestopt} other{{count} taken gestopt}}",
   "@hermesRoomStoppedCount": {"placeholders": {"count": {"type": "int", "example": "2"}}},
   "hermesRoomRefused": "Hermes weigerde: {reason}",
@@ -3672,6 +3682,8 @@
   "hermesApprovalAlwaysSiteNote": "‘Altijd toestaan’ voegt deze site toe aan de toegestane sites van het profiel. Hermes vraagt er in geen enkele chat meer om.",
   "hermesApprovalAccessReadOnly": "Alleen lezen",
   "hermesApprovalAccessReadWrite": "Lezen en schrijven",
+  "hermesApprovalRestNotShown": "{count, plural, =1{Ongeveer 1 teken meer wordt hier niet getoond.} other{Ongeveer {count} tekens meer worden hier niet getoond.}}",
+  "hermesApprovalPartHidden": "Een deel is verborgen, omdat er een wachtwoord of sleutel in kan staan.",
   "hermesClarificationTitle": "Hermes heeft verduidelijking nodig",
   "hermesSudoTitle": "Hermes heeft sudo-toegang nodig",
   "hermesSecretTitle": "Hermes heeft een geheim nodig",
@@ -3708,10 +3720,14 @@
   "markdownShowMoreLines": "{count, plural, =1{Toon nog 1 regel} other{Toon nog {count} regels}}",
   "@markdownShowMoreLines": {"placeholders":{"count":{"type":"int"}}},
   "markdownShowLess": "Toon minder",
+  "assistantCallEndsAfterAnswer": "Gesprek beëindigen na het antwoord",
+  "assistantCallEndsAfterAnswerAndroid": "Een gesprek dat je met de Android-assistent start, eindigt zodra je antwoord hebt gekregen. Als het antwoord je iets vraagt, gaat het gesprek door.",
+  "assistantCallEndsAfterAnswerSiri": "Een gesprek dat je met Siri of Opdrachten start, eindigt zodra je antwoord hebt gekregen. Als het antwoord je iets vraagt, gaat het gesprek door.",
   "voiceHoldToTalkDescription": "Houd de microfoonknop ingedrukt terwijl je praat. Standaard-gesprekken beginnen gedempt. Kort tikken zet de microfoon nog steeds aan of uit.",
   "voiceCallHoldRelease": "Laat los om te verzenden",
   "voiceHoldRelease": "Laat los om te stoppen",
   "voiceHoldBeside": "Laat los om te verwijderen",
+  "voiceCallChatWaits": "Kijk even in de chat: daar is iets om goed te keuren of te beantwoorden. Ik wacht.",
   "voiceCallNoticeNothingHeard": "Er zijn geen woorden gehoord, dus er is niets verzonden.",
   "voiceCallNoticeHoldTooLong": "Langer kun je niet vasthouden.",
   "voiceBargeIn": "Onderbreken",
@@ -3748,8 +3764,6 @@
   "hermesJobUpdated": "Geplande taak bijgewerkt.",
   "hermesJobDeleteTitle": "Taak verwijderen",
   "hermesJobDeleteMessage": "Deze geplande taak verwijderen? Dit kan niet ongedaan worden gemaakt.",
-  "hermesJobDeleteFailed": "De geplande taak kon niet worden verwijderd.",
-  "hermesJobDeleted": "Geplande taak verwijderd.",
   "hermesJobEditorEditTitle": "Taak bewerken",
   "hermesJobNameHint": "Dagelijks overzicht",
   "hermesJobPromptLabel": "Prompt",
@@ -3828,6 +3842,7 @@
   ,"directMcpContentRequestFailed": "Kan deze MCP-inhoud niet laden. Probeer het opnieuw."
   ,"directMcpContentUnsupported": "Dit item is binair of wordt niet ondersteund. Kies een tekstprompt of tekstbron."
   ,"directMcpContentChanged": "Dit item is op de server gewijzigd. Vernieuw en kies het opnieuw."
+  ,"directMcpContentPromptRenewed": "Deze prompt is op de server gewijzigd. Controleer hem en ga verder."
   ,"directMcpContentTooLarge": "Deze inhoud is te groot om in te voegen."
   ,"directMcpContentComposerTooLarge": "Het concept en deze inhoud overschrijden samen de berichtlimiet van 256 KiB. Maak het concept of de inhoud korter en probeer het opnieuw."
   ,"directMcpContentLoading": "MCP-inhoud laden…"
@@ -4008,9 +4023,12 @@
   "personalToolSettingsOwnerChanged": "Het ingelogde account is gewijzigd, dus er is niets opgeslagen. Open de instellingen opnieuw om door te gaan.",
   "personalToolSettingsInvalid": "De server heeft deze waarden niet geaccepteerd.",
   "noteReadOnlyNotice": "Deze notitie is alleen-lezen. Je kunt de notitie lezen, maar niet wijzigen.",
+  "folderChangeRefused": "Je server heeft de wijziging van de map “{folder}” niet geaccepteerd, dus die is daar niet bewaard.",
   "chatChangeRefused": "Je server heeft de wijziging van “{title}” niet geaccepteerd, dus die is daar niet bewaard.",
   "chatMoveRefused": "Je server heeft “{title}” niet verplaatst. De chat staat weer waar hij stond.",
+  "chatDeleteRefused": "Je server heeft “{title}” niet verwijderd. De chat staat weer bij je chats.",
   "chatGoneFromServer": "“{title}” staat niet meer op je server, dus de wijziging is daar niet bewaard.",
+  "folderChangesRefused": "Je server heeft wijzigingen van meerdere mappen niet geaccepteerd.",
   "chatChangesRefused": "Je server heeft wijzigingen van meerdere chats niet geaccepteerd.",
   "noteDeleteRefused": "Conduit kon “{title}” niet verwijderen. Alleen wie de notitie mag bewerken, kan haar verwijderen.",
   "notePages": "Pagina's",
@@ -4093,14 +4111,17 @@
   "chatBranchMessageMissing": "Die versie is niet meer beschikbaar.",
   "chatForkOffline": "Ga online om deze chat te vertakken.",
   "chatForkForbidden": "Je account kan geen chats vertakken.",
+  "chatDuplicateForbidden": "Je account kan geen chats dupliceren.",
   "chatForkSourceMissing": "De server heeft deze chat niet meer.",
   "chatForkUnsupported": "Deze server kan geen chats vertakken.",
   "chatForkFailed": "Kon deze chat niet vertakken. Probeer het opnieuw.",
   "codeInterpreter": "Code-interpreter",
   "codeInterpreterDescription": "Voer code uit op de server om gegevens te analyseren en bestanden te maken.",
   "codeInterpreterBrowserEngine": "Deze server voert code uit in de webbrowser, wat Conduit nog niet kan.",
+  "codeInterpreterTerminalOn": "Schakel eerst de terminal uit",
+  "offWhileFeatureOn": "Uit zolang {feature} aan staat",
   "codeInterpreterUnavailable": "Niet beschikbaar voor deze server, dit account of dit model.",
-  "folderProjectSettings": "Projectinstellingen",
+  "folderProjectSettings": "Mapinstellingen",
   "folderProjectSettingsDescription": "Standaardwaarden voor nieuwe chats in deze map. De server past de kennis en het systeemprompt toe op elke chat erin.",
   "folderProjectModels": "Standaardmodellen",
   "folderProjectModelsHint": "Een nieuwe chat begint met de eerste beschikbare hiervan.",
@@ -4115,8 +4136,8 @@
   "folderProjectKindCollection": "Kennisbank",
   "folderProjectKindFile": "Bestand",
   "folderProjectKindNote": "Notitie",
-  "folderProjectOwnerChanged": "Het ingelogde account is gewijzigd, dus er is niets opgeslagen. Open de projectinstellingen opnieuw om verder te gaan.",
-  "folderProjectReadOnly": "Deze gedeelde map is alleen-lezen, dus de projectinstellingen kunnen niet worden gewijzigd.",
+  "folderProjectOwnerChanged": "Het ingelogde account is gewijzigd, dus er is niets opgeslagen. Open de mapinstellingen opnieuw om verder te gaan.",
+  "folderProjectReadOnly": "Deze gedeelde map is alleen-lezen, dus de instellingen kunnen niet worden gewijzigd.",
   "folderProjectGone": "Deze map is niet meer beschikbaar.",
   "folderProjectModelFallbackNotice": "Het standaardmodel van deze map is niet beschikbaar, dus je standaardmodel wordt gebruikt.",
   "@folderProjectMoveUp": {"placeholders": {"name": {"type": "String"}}},
@@ -4246,6 +4267,7 @@
   "calendarRsvpDeclined": "Ik kom niet",
   "calendarRsvpPending": "Nog geen antwoord",
   "calendarRsvpFailed": "Je antwoord kon niet worden verzonden.",
+  "calendarRsvpRefused": "Conduit kon je antwoord op “{name}” niet verzenden. Probeer het opnieuw.",
   "calendarEventEdit": "Bewerken",
   "calendarEventEditSeries": "Reeks bewerken",
   "calendarEventDelete": "Verwijderen",
@@ -4563,7 +4585,7 @@
   "chatMergeErrorOwnerChanged": "Het account of de chat is gewijzigd, dus het samenvoegen is gestopt.",
   "chatComparisonStopAnswerAction": "Deze reactie stoppen",
   "chatMergeChooseDescription": "Kies de reacties die je wilt samenvoegen. Kies er minstens twee; de originelen blijven zoals ze zijn.",
-  "folderProjectComparisonFallbackNotice": "Niet alle opgeslagen modellen van dit project kunnen worden gebruikt, dus de chat begint met minder. Een vergelijking gebruikt er precies twee.",
+  "folderProjectComparisonFallbackNotice": "Niet alle opgeslagen modellen van deze map kunnen worden gebruikt, dus de chat begint met minder. Een vergelijking gebruikt er precies twee.",
   "advancedFeaturesFooter": "Voegt modelvergelijking, instellingen per chat, toolinstellingen, geplande taken, persoonlijke verbindingen, webhooks en gegevensbeheer toe. Uitschakelen verbergt ze alleen; wat al is ingesteld, blijft werken.",
   "profileAdvancedFooter": "Getoond omdat Geavanceerd aan staat in Chats.",
   "advancedRequiredTitle": "Onderdeel van Geavanceerd",
@@ -4898,6 +4920,10 @@
   "libreChatMcpConnect": "Verbinden in LibreChat",
   "libreChatApprovalRun": "{tool} laten uitvoeren?",
   "libreChatQuestionProgress": "Vraag {current} van {total}",
+  "promptAnswerSending": "Je antwoord wordt verzonden…",
+  "promptAnswerUnsure": "Er kwam geen bevestiging terug. Je antwoord is misschien wel of misschien niet aangekomen.",
+  "promptAnswerCountsOnce": "Je kunt hetzelfde antwoord opnieuw versturen. Het telt maar één keer.",
+  "promptAnswerSendAgain": "Opnieuw versturen",
   "libreChatAnswerFailed": "Je antwoord kon niet worden verstuurd. Probeer het opnieuw.",
   "libreChatApprovalRespond": "Beantwoorden",
   "libreChatApprovalArguments": "Argumenten (JSON)",
@@ -4914,6 +4940,7 @@
   "libreChatChangeServer": "Andere server gebruiken",
   "libreChatSessionEnded": "Je sessie op {server} is beëindigd. Log opnieuw in.",
   "libreChatDuplicateChat": "Chat dupliceren",
+  "chatCopying": "Wordt gedupliceerd…",
   "libreChatCopyFailed": "De chat kon niet worden gekopieerd. Controleer je verbinding en probeer het opnieuw.",
   "libreChatMemoryKeyLabel": "Sleutel",
   "libreChatMemoryKeyHint": "bijv. voorkeuren",
@@ -4938,6 +4965,7 @@
   "hermesBranchFromHere": "Vanaf hier vertakken",
   "hermesBranchFailed": "Deze chat kon niet worden vertakt. Probeer het opnieuw.",
   "hermesUndoLastTurn": "Laatste beurt ongedaan maken",
+  "hermesUndoingLastTurn": "Wordt ongedaan gemaakt…",
   "hermesUndoLastTurnDone": "Laatste beurt ongedaan gemaakt.",
   "hermesUndoLastTurnFailed": "De laatste beurt kon niet ongedaan worden gemaakt. Probeer het opnieuw.",
   "hermesArchivedLoadError": "Gearchiveerde chats konden niet worden geladen.",
@@ -4956,6 +4984,8 @@
   "@hermesChangedFiles": {"placeholders": {"count": {"type": "int"}}},
   "hermesChangedFilesMore": "{count, plural, one{Nog 1 bestand} other{Nog {count} bestanden}}",
   "@hermesChangedFilesMore": {"placeholders": {"count": {"type": "int"}}},
+  "hermesWantedToShow": "Hermes wilde laten zien",
+  "hermesShownOnItsComputer": "Op de computer van Hermes, dus hier niet te openen",
   "hermesDiffUnnamedFile": "Gewijzigd bestand",
   "hermesDiffLineCounts": "Regels toegevoegd: {added}, verwijderd: {removed}",
   "@hermesDiffLineCounts": {"placeholders": {"added": {"type": "int"}, "removed": {"type": "int"}}},
@@ -5194,6 +5224,7 @@
     }
   },
   "hermesMcpActionFailed": "De MCP-actie van Hermes is mislukt.",
+  "hermesMcpNotReloaded": "Opgeslagen. Open Hermes-chats hebben de wijziging mogelijk nog niet.",
   "hermesMcpKeepsValues": "Hermes bewaart elke waarde voor {name}.",
   "@hermesMcpKeepsValues": {
     "placeholders": {
@@ -5498,6 +5529,8 @@
   "pushExplainSettingUp": "Conduit registreert dit apparaat bij de server.",
   "pushExplainVerifying": "De server stuurt een testmelding naar dit apparaat.",
   "pushExplainNotificationsOff": "Push is ingesteld, maar meldingen staan uit voor dit account, dus ze worden niet getoond.",
+  "pushStatusOtherChatsOff": "Aan · Meldingen staan uit op dit apparaat",
+  "pushExplainOtherChatsOff": "Push is ingesteld, maar meldingen van Hermes staan uit op dit apparaat, dus ze worden niet getoond.",
   "pushExplainNeedsAdminSetup": "Push heeft de opensource-functie Conduit Push op deze server nodig, en alleen een beheerder kan die installeren. Stuur je beheerder de instellink.",
   "pushExplainCanInstall": "Push heeft de opensource-functie Conduit Push op deze server nodig. Je bent beheerder, dus je kunt hem nu installeren.",
   "pushExplainUpdateAvailable": "Push werkt. Deze app bevat een nieuwere versie van de functie Conduit Push.",
@@ -5612,6 +5645,11 @@
     }
   },
   "hermesShowScheduledRunsAction": "Tonen",
+  "hermesGroupByProject": "Groeperen op project",
+  "hermesGroupByProjectDescription": "Je Hermes-chats staan onder het project waar ze bij horen.",
+  "hermesGroupByProjectNeedsGateway": "Vereist een Desktop Gateway-verbinding.",
+  "hermesNoProject": "Geen project",
+  "hermesProjectsTooOld": "Werk Hermes bij om chats op project te groeperen.",
   "voiceCallLibreChatUnavailable": "Spraakoproepen zijn niet beschikbaar in LibreChat-chats.",
   "voiceCallModelRequired": "Kies een model voordat je een spraakoproep start.",
   "@voiceCallModelRequired": {"description": "Why a voice call can't start: no model is chosen."},
@@ -5919,6 +5957,25 @@
   "artifactNoChanges": "Wijzigingen hier worden niet opgeslagen en de pagina kan je tools niet gebruiken. Open de pagina daarvoor in een browser.",
   "artifactMissingFiles": "Sommige bestanden van deze pagina konden hier niet worden geladen, dus er kunnen delen ontbreken.",
   "artifactLeft": "Deze pagina probeerde naar een ander adres te gaan, wat hier niet kan. Open de pagina daarvoor in een browser.",
+  "sidebarLibraryTab": "Bibliotheek",
+  "artifacts": "Artefacten",
+  "artifactsSearch": "Artefacten zoeken",
+  "artifactsAll": "Alle",
+  "artifactsMine": "Van mij",
+  "artifactsShared": "Met mij gedeeld",
+  "artifactsEmpty": "Nog geen artefacten",
+  "artifactsEmptyHint": "Als een model in een chat een pagina voor je maakt, zoals een overzicht of een spel, bewaart je server die en staat die hier.",
+  "artifactsNoMatch": "Geen artefacten gevonden.",
+  "artifactsShowAll": "Alle artefacten tonen",
+  "artifactsLoadFailed": "Je artefacten konden niet worden geladen.",
+  "artifactsOffline": "Je artefacten staan op je server, die nu niet bereikbaar is.",
+  "artifactsSignedOut": "Log opnieuw in om je artefacten te zien.",
+  "artifactsNotAllowed": "Dit account mag op deze server geen artefacten gebruiken.",
+  "artifactDeleteTitle": "‘{title}’ verwijderen?",
+  "artifactDeleteMessage": "Het wordt verwijderd voor iedereen met wie het is gedeeld, samen met alles wat erin is opgeslagen. Dit kan niet ongedaan worden gemaakt.",
+  "artifactNotDeleted": "Het artefact is niet verwijderd.",
+  "artifactDeleteOffline": "Je server is niet bereikbaar, dus het artefact is misschien niet verwijderd.",
+  "artifactOpen": "Openen",
   "artifactUntitled": "Pagina zonder titel",
   "artifactOffline": "Deze pagina staat op je server, die nu niet bereikbaar is.",
   "artifactSignedOut": "Log opnieuw in om deze pagina te openen.",
@@ -5976,6 +6033,7 @@
   "nativeChatPageSelectText": "Tekst selecteren",
   "nativeChatPageFormula": "Formule",
   "nativeChatPageDiagram": "Diagram",
+  "pluginDrawingNotShown": "Een plug-in heeft hier een tekening gemaakt. Conduit kan deze niet tonen.",
   "contextCompacted": "Context gecomprimeerd",
   "compactingContext": "Context wordt gecomprimeerd…",
   "contextCompactionFailed": "Comprimeren van context mislukt",
@@ -6069,6 +6127,7 @@
   "chatShareUnavailableHermes": "Hermes-chats hebben geen links om te delen.",
   "chatShareUnavailableReadOnly": "Deze chat is van iemand anders, dus je kunt hem niet delen.",
   "chatShareUnavailableUnsent": "Deze chat staat nog niet op je server. Je kunt hem delen zodra hij daar staat.",
+  "composerSkillsLeftOut": "Dit model kan geen vaardigheden uit Open WebUI gebruiken, dus deze worden als gewone tekst verzonden: {names}",
   "chatContextNotTaken": "Dit model kan geen notities, kennis of webpagina's gebruiken. Verwijder ze om te verzenden.",
   "visualizationFallbackTitle": "Visualisatie",
   "visualizationDrawingPreview": "Voorbeeld tekenen…",
@@ -6091,6 +6150,7 @@
   "serverTakesHttpsOnly": "Deze server neemt berichten alleen aan op zijn https-adres. Wijzig het adres in Instellingen › Accounts › Adressen.",
   "tailscaleAlwaysNotInBuild": "Deze server is ingesteld om altijd Tailscale te gebruiken, dat niet in deze build zit.",
   "tailscaleAlwaysNoRoute": "Deze server is ingesteld om altijd Tailscale te gebruiken, maar Tailscale heeft geen route naar het adres.",
+  "tailscaleNotAllowed": "Conduit mag deze server niet bereiken via je tailnet. Controleer de toegangsregels van het tailnet.",
   "savedServersUnread": "Conduit kan geen verbinding maken omdat de lijst met opgeslagen servers niet kon worden gelezen: start Conduit opnieuw of zet de Tailscale-routering van deze server op Alleen direct.",
   "webPageServersUnread": "Deze pagina kan niet worden getoond omdat Conduit de lijst met opgeslagen servers niet kon lezen. Start Conduit opnieuw.",
   "tailscaleAlwaysNotSavedNotConnected": "Niet gewijzigd: Altijd heeft Tailscale nodig, en Tailscale is niet verbonden.",
@@ -6099,6 +6159,7 @@
   "tailscaleAlwaysNote": "Conduit maakt alleen via Tailscale verbinding met deze server. Zolang Tailscale niet verbonden is, maakt het helemaal geen verbinding. Sommige livevideo’s in webpagina’s van deze server werken niet.",
   "toolSignInNotSetUp": "Het inloggen bij dit hulpmiddel is niet goed ingesteld op de server. Vraag een beheerder om hulp.",
   "toolSignInMessageSentWithout": "Voor {tool} moet je inloggen, dus je bericht is zonder dit hulpmiddel verzonden.",
+  "toolMessageSentWithout": "Je bericht is zonder {tool} verzonden.",
   "toolSignInsTitle": "Aanmeldingen bij hulpmiddelen",
   "toolSignInsDescription": "Hulpmiddelen op deze server waarbij je zelf bent ingelogd",
   "toolSignInsNone": "Je bent bij geen enkel hulpmiddel ingelogd.",
@@ -6146,5 +6207,13 @@
   "answerErrorLibreChatHttpsOnly": "Deze server neemt berichten, wijzigingen en bestanden alleen aan op zijn https-adres. Log daar opnieuw in via Instellingen › Accounts › Account toevoegen.",
   "serverTakesFilesHttpsOnly": "Deze server neemt bestanden alleen aan op zijn https-adres. Wijzig het adres in Instellingen › Accounts › Adressen.",
   "shortcutFocusMessageBox": "Naar het berichtvak",
-  "shortcutDictate": "Dicteren starten of stoppen"
+  "shortcutDictate": "Dicteren starten of stoppen",
+  "libreChatToolSignIn": "Meld je aan bij {server} in LibreChat op het web",
+  "@libreChatToolSignIn": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  }
 }

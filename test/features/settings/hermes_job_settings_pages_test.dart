@@ -123,9 +123,13 @@ final class _Jobs extends HermesJobsController {
     return run.future;
   }
 
+  /// Holds the answers to a switch, when set.
+  Completer<void>? switching;
+
   @override
-  Future<void> setEnabled(String id, bool enabled) async {
+  Future<bool> setEnabled(String id, bool enabled) async {
     toggled.add((id, enabled));
+    await switching?.future;
     jobs = [
       for (final job in jobs)
         HermesJob(
@@ -137,6 +141,7 @@ final class _Jobs extends HermesJobsController {
         ),
     ];
     state = AsyncData(jobs);
+    return true;
   }
 
   /// Whether a created job comes back with its id, as a server names it.
@@ -185,6 +190,22 @@ final class _Jobs extends HermesJobsController {
     return fresh;
   }
 
+  /// Holds the answer to a delete, when set.
+  Completer<void>? deleting;
+
+  @override
+  Future<void> delete(String id) async {
+    final before = jobs;
+    publish([...jobs]..removeWhere((job) => job.id == id));
+    try {
+      await deleting?.future;
+    } catch (_) {
+      publish(before);
+      rethrow;
+    }
+  }
+
+  @override
   void publish(List<HermesJob> next) {
     jobs = next;
     state = AsyncData(next);
@@ -990,6 +1011,34 @@ void main() {
     await rig.change(action(_l10n.hermesJobResume)!.id);
     check(jobs.toggled).deepEquals([('job-1', false), ('job-1', true)]);
     check(rig.notice).equals(_l10n.hermesJobResumed);
+
+    // One on its way holds nothing back.
+    jobs.toggled.clear();
+    final held = jobs.switching = Completer<void>();
+    await rig.change(hermesJobRowId('enabled', 'job-1', 'off'));
+    await rig.change(hermesJobRowId('enabled', 'job-1', 'on'));
+    check(rig.listRow.pending).isNull();
+    held.complete();
+    await rig.frames();
+    check(jobs.toggled).deepEquals([('job-1', false), ('job-1', true)]);
+    rig.leave();
+  });
+
+  testWidgets('a job deleted on its page leaves it at once, and is said by '
+      'name when that is refused', (tester) async {
+    final jobs = _Jobs([_job()])..deleting = Completer<void>();
+    final rig = await _pump(tester, jobs);
+    await rig.open(hermesJobPageId('job-1'));
+    await rig.change('hermes-job.delete:job-1');
+    check(
+      rig.container.read(settingsPagesProvider).closeRequests.keys,
+    ).contains(hermesJobPageId('job-1'));
+    check(rig.row(hermesJobsPageId, hermesJobPageId('job-1'))).isNull();
+
+    jobs.deleting!.completeError(Exception('refused'));
+    await rig.frames();
+    check(rig.listRow).isNotNull();
+    check(rig.notice).equals(_l10n.deleteRefused(_job().displayName));
     rig.leave();
   });
 
@@ -1051,12 +1100,17 @@ void main() {
 
       await rig.change(field('save'));
       check(jobs.created).isEmpty();
-      check(rig.row(editor, field('name'))!.subtitle)
-          .equals(_l10n.requiredFieldHelper);
-
+      List<String> refused() => [
+        for (final row in rig.rows(editor))
+          if (row.id.endsWith('-error') && row.destructive) row.title,
+      ];
+      check(refused()).deepEquals(List.filled(3, _l10n.requiredFieldHelper));
       await rig.change(field('name'), 'Evening review');
       await rig.change(field('prompt'), 'List what changed today');
+      await rig.change(field('schedule'), 'whenever');
+      check(refused()).deepEquals([_l10n.hermesJobScheduleInvalid]);
       await rig.change(field('schedule'), '0 18 * * *');
+      check(refused()).isEmpty();
       await rig.open('$hermesJobDeliveryPagePrefix$key');
       await rig.change(hermesJobRowId('deliver', key, 'telegram'), true);
       check(rig.page(editor).edited).isTrue();
@@ -1320,19 +1374,19 @@ void main() {
     rig.leave();
   });
 
-  testWidgets('an editor set back to what it opened with no longer holds an '
-      'edit', (tester) async {
-    final jobs = _Jobs([_job()]);
-    final rig = await _pump(tester, jobs);
+  testWidgets('an editor draws each change, and set back holds no edit', (tester) async {
     final editor = hermesJobEditorPageId('job-1');
+    final rig = await _pump(tester, _Jobs([_job()]));
     await rig.open(editor);
-    final opened = rig.row(editor, hermesJobRowId('name', 'job-1'))!.value;
-
-    await rig.change(hermesJobRowId('name', 'job-1'), 'Renamed');
-    check(rig.page(editor).edited).isTrue();
-    await rig.change(hermesJobRowId('name', 'job-1'), opened);
-
-    check(rig.page(editor).edited).isFalse();
+    Object? shown(String id) => rig.row(editor, hermesJobRowId(id, 'job-1'))!.value;
+    final opened = {for (final id in ['name', 'prompt', 'schedule']) id: shown(id)};
+    for (final text in [{...opened, 'name': 'Renamed', 'prompt': 'Again'}, opened]) {
+      for (final id in text.keys) {
+        await rig.change(hermesJobRowId(id, 'job-1'), text[id]);
+        check(shown(id)).equals(text[id]);
+      }
+      check(rig.page(editor).edited).equals(text != opened);
+    }
     rig.leave();
   });
 

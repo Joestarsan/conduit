@@ -470,8 +470,7 @@ class PlatformNativeSheetItem {
   /// Draws the row in the accent color, as an action.
   bool? accent;
 
-  /// Draws the row as the sheet's profile summary: its large avatar beside
-  /// the row's own title and subtitle.
+  /// The sheet's profile summary: a large avatar beside title and subtitle.
   bool? usesProfileAvatar;
 
   String? filterAllLabel;
@@ -646,6 +645,7 @@ class PlatformNativeSheetDetail {
     this.discardCancelLabel,
     this.busy,
     this.announcement,
+    this.notice,
     this.edited,
     this.search,
     this.calendar,
@@ -664,8 +664,7 @@ class PlatformNativeSheetDetail {
   String? trailingActionId;
   String? trailingActionSfSymbol;
 
-  /// With it, the bar button pushes this page, as a row leading to it
-  /// would, rather than sending [trailingActionId].
+  /// With it, the bar button pushes this page and sends no action.
   String? trailingActionDetailId;
 
   /// What the page asks before its unsaved changes are dropped, by Back,
@@ -680,6 +679,9 @@ class PlatformNativeSheetDetail {
 
   /// Read out by assistive technology as the page is described with it.
   String? announcement;
+
+  /// The row that says [announcement], shown over the page, not in its list.
+  PlatformNativeSheetItem? notice;
 
   /// Holds changes not yet saved, made on this page or on the pages it
   /// leads to: leaving asks the discard question.
@@ -744,8 +746,7 @@ class PlatformNativeSheetSearch {
   String id;
   String? placeholder;
 
-  /// The query the page's rows answer; the field keeps text being typed
-  /// unless this changes.
+  /// The query the page's rows answer; typing stays unless this changes.
   String value;
 }
 
@@ -840,8 +841,7 @@ class PlatformNativeSheetModelSelectorRequest {
   String customReasoningEffortTitle;
   String customReasoningEffortHint;
 
-  /// The selected model's own settings (a coding agent's effort or service
-  /// tier), one row each.
+  /// The selected model's own settings (effort, service tier), a row each.
   List<PlatformNativeSheetModelControl> modelControls;
 
   /// What a control's row says while nothing is picked and it has no default.
@@ -1296,11 +1296,11 @@ abstract class NativeDropdownHostApi {
   bool initializeContextMenu();
 
   @async
-  String? showContextMenu(
-    int requestId,
-    PlatformDropdownRequest request,
-    Uint8List previewPng,
-  );
+  String? showContextMenu(int id, PlatformDropdownRequest menu, Uint8List png);
+
+  /// Answers as that menu starts to close, or with [gone] once it is gone.
+  @async
+  void contextMenuCloses(int id, bool gone);
 
   void cancelContextMenu(int requestId);
 }
@@ -1325,8 +1325,7 @@ enum PlatformNativeScreen {
 
 /// How a native screen ended.
 enum PlatformNativeScreenExit {
-  /// Not shown: this build or platform has no such screen, or another native
-  /// screen is up.
+  /// Not shown: no such screen here, or another native screen is up.
   unavailable,
 
   /// The person went back.
@@ -1361,8 +1360,7 @@ class PlatformNativeScreenResult {
 /// builds and Android answer [PlatformNativeScreenExit.unavailable].
 @HostApi()
 abstract class NativeScreenHostApi {
-  /// Completes once the screen has gone, saying how, so Flutter acts after
-  /// it is off screen.
+  /// Completes once the screen is off, saying how: Flutter acts after that.
   @async
   PlatformNativeScreenResult present(PlatformNativeScreenRequest request);
 
@@ -1578,8 +1576,6 @@ enum PlatformNativeChatTemporaryAction {
   save,
 }
 
-/// What the native chat page shows of the app's open chat: what Flutter's
-/// top bar works out, and how the page looks.
 /// What Flutter's composer knows of the draft it names
 /// ([PlatformNativeChatPageState.draftChatId]).
 enum PlatformNativeChatDraftRead {
@@ -1671,6 +1667,7 @@ class PlatformNativeChatTrayItem {
   String? thumbnailPath;
 }
 
+/// What the native chat page shows of the app's open chat, and how it looks.
 class PlatformNativeChatPageState {
   PlatformNativeChatPageState({
     this.chatId,
@@ -1738,8 +1735,7 @@ class PlatformNativeChatPageState {
   PlatformNativeChatTemporaryAction temporaryAction;
   bool temporaryActionEnabled;
 
-  /// The top bar offers Computer: the chosen terminal has a desktop or a
-  /// browser.
+  /// The top bar offers Computer: the terminal has a desktop or a browser.
   bool computer;
 
   /// The top bar offers New Chat: there is a chat or a message to leave.
@@ -2136,6 +2132,7 @@ abstract class NativeSheetFlutterApi {
   void onDismissed();
   void onLogoutRequested();
   void onControlChanged(PlatformNativeSheetControlChangedEvent event);
+  void onQuestionShown(String id);
   void onDetailAppeared(PlatformNativeSheetDetailAppearedEvent event);
 
   /// Page [event]'s detail is gone: popped, or its sheet closed.
@@ -2147,12 +2144,15 @@ abstract class NativeSheetFlutterApi {
   void onModelControlChanged(PlatformNativeSheetModelControlChangedEvent event);
   void commitEditProfile(PlatformNativeEditProfileCommittedEvent event);
 
+  /// Whether the open result sheet closes with [result]; else its rows say why.
+  @async
+  bool mayConfirmSheet(PlatformNativeSheetActionResult result);
+
   /// Whether sign-in [sessionId]'s main frame may load [url]; null ends it.
   @async
   bool? webSignInAllowsNavigation(String sessionId, String url);
 
-  /// Whether sign-in [sessionId]'s web view, having loaded [url], should
-  /// run its check.
+  /// Whether sign-in [sessionId] should run its check on the loaded [url].
   @async
   bool webSignInChecksPage(String sessionId, String url);
 }

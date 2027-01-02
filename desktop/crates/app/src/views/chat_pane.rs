@@ -44,9 +44,10 @@ use crate::actions::{
     ChooseModel, CopyLastCodeBlock, CopyLastResponse, FocusComposer, FocusModelPicker,
     StopGenerating, ToggleSidebar,
 };
+use crate::hold;
 use crate::l10n::ActiveL10n as _;
 use crate::stores::Stores;
-use crate::stores::accounts::UploadAccounts;
+use crate::stores::accounts::{AccountsEvent, UploadAccounts, greets::Greets};
 use crate::stores::chat::{
     AnswerReadiness, BusyMode, CHAT_EVENTS, ChatAction, ChatStore, ChatStoreEvent, PendingMessage,
     Subscribe,
@@ -57,10 +58,13 @@ use crate::stores::composer::{
     is_hermes_agent_id,
 };
 use crate::stores::connection::ConnectionEvent;
+use crate::stores::hermes_admin::{Opened, follow::unless_left};
 use crate::stores::layout::LayoutStore;
 use crate::stores::navigation::{NavigationStore, Selection};
 use crate::stores::router::RouterEvent;
 use crate::stores::session::SessionEvent;
+use crate::stores::toasts::Whose;
+use crate::stores::unsaved::Typist;
 use crate::views::approvals::ApprovalsView;
 use crate::views::chat::composer::{ChatComposer, ChatComposerEvent, Given, send_blocked_why};
 use crate::views::chat::last_code_block;
@@ -70,8 +74,9 @@ use crate::views::chat::queue::{
 use crate::views::chat::rows::again::failed_words;
 use crate::views::chat::rows::queued::refused_for_https;
 use crate::views::chat::rows::{RowHost, RowSink, whole_markdown, with_copied_words};
-use crate::views::chat::transcript::Transcript;
+use crate::views::chat::transcript::{Place, Transcript};
 use crate::views::main_window::SidebarReveal;
+use crate::views::talks_to::TalksTo;
 
 /// The open chat: its store and transcript.
 pub struct OpenChat {
@@ -92,6 +97,9 @@ pub struct NewChatTicket {
     /// Its place among the requests: one can land after a newer one.
     number: u64,
 }
+
+/// How many chats the window knows the place in.
+const PLACES: usize = 20;
 
 /// What [`ChatPane::compose_new_chat`] writes into a new chat.
 #[derive(Default)]
@@ -120,6 +128,7 @@ pub struct ChatPane {
     playback: AutoPlayback,
     layout: Entity<LayoutStore>,
     approvals: Entity<ApprovalsView>,
+    card_room: card_room::CardRoom,
     /// Open WebUI's question or approval in the open chat.
     pub prompt_card: Entity<crate::views::chat::prompt::PromptCard>,
     /// The open chat's task checklist shows every task.
@@ -129,6 +138,8 @@ pub struct ChatPane {
     side_tasks_scroll: gpui_kit::ScrollHandle,
     side_tasks_newest: std::cell::RefCell<Option<String>>,
     pub composer_store: Entity<ComposerStore>,
+    /// Whom its next message goes to, as [`Self::sync_offline`] had it.
+    sends_to: TalksTo,
     pub composer: Entity<ChatComposer>,
     pub chat: Option<OpenChat>,
     /// Whether [`Self::chat`] is on screen: one kept loaded behind another
@@ -163,7 +174,11 @@ pub struct ChatPane {
     thread_chat: Option<String>,
     /// A new chat's first send handing over to its transcript: when it
     /// began, and the greeting that fades out (see [`Handoff`]).
+    /// Where the chats shown before were left, the one left last behind.
+    places: Vec<(String, Place)>,
     handoff: Option<Handoff>,
+    /// The height of the empty chat's page, which its greeting stands in.
+    greeting_page: Rc<std::cell::Cell<f32>>,
     /// The handoff question showing now (its request) and what takes it
     /// away once another window answers it or it runs out of time.
     handoff_ask: Option<(String, crate::shell::sheet::SheetCloser)>,
@@ -197,9 +212,9 @@ pub struct ChatPane {
     /// Edits of turns in Hermes chats' queues, by chat: one shown with its
     /// chat, kept while the pane shows another.
     hermes_queue_edits: std::collections::HashMap<String, HermesQueueEditing>,
-    /// The first queued message of the session says the queue lives only
-    /// while Conduit is open (once).
-    queue_noted: bool,
+    /// What was said of queued messages in this session, once each: that their
+    /// chat has them again if Conduit closes first, or that it has not.
+    queue_noted: std::collections::HashSet<bool>,
     /// The messages on their way into a queue ([`Self::queue_all`]).
     queueing: Vec<unsent::Queueing>,
     /// The number of the last one of them.
@@ -259,19 +274,22 @@ pub struct ChatPane {
     _subscriptions: Vec<Subscription>,
 }
 
+pub mod card_room;
 mod daemon_files;
 mod draft_copies;
 pub mod earlier;
 mod first_message;
 pub mod more_items;
 pub mod new_chat_folder;
-mod not_loaded;
+pub(crate) mod not_loaded;
 mod queue;
 mod send_here;
 pub mod send_refusal;
 mod unsent;
 
 pub use daemon_files::{daemon_uploader, follow_daemon_http};
+
+use card_room::Part;
 
 /// What [`ChatPane::settings_offer`] holds.
 #[derive(Clone, Debug, PartialEq)]
@@ -305,13 +323,16 @@ struct OfferKey {
     has_draft: bool,
 }
 
-/// A new chat's first send, as Messages hands over: the greeting fades out
-/// (120 ms) while the message (with the answer's first line under it) rises
-/// 10 pt into place and fades in (200 ms). Under Reduce Motion only the
-/// fades stay.
+/// A new chat's first send, as Messages hands over: the message is there in the
+/// next frame and rises 10 pt into place (200 ms), with the answer's first line under
+/// it, while the greeting fades out behind it (120 ms). Under Reduce Motion only that
+/// fade stays.
 pub struct Handoff {
     pub start: std::time::Instant,
     pub greeting: String,
+    /// The height it stood in, above the message box: the chat's page goes on under
+    /// that, and the box gets lower as it is emptied.
+    pub page: f32,
     pub temporary: bool,
     /// Its model's server keeps every chat ([`ChatPane::kept_elsewhere`]).
     pub kept_elsewhere: bool,
@@ -323,20 +344,19 @@ impl Handoff {
         self.temporary && !self.kept_elsewhere
     }
 
-    /// The greeting's opacity, and the transcript's opacity and how far it
-    /// still has to rise, `elapsed` into the hand-off.
-    pub fn at(elapsed: std::time::Duration, reduce_motion: bool) -> (f32, f32, f32) {
+    /// The greeting's opacity, and how far the transcript still has to rise,
+    /// `elapsed` into the hand-off.
+    pub fn at(elapsed: std::time::Duration, reduce_motion: bool) -> (f32, f32) {
         use conduit_components::motion::{HANDOFF_RISE, specs};
         let out = elapsed.as_secs_f32() / specs::HANDOFF_OUT.duration.as_secs_f32();
         let inn = elapsed.as_secs_f32() / specs::HANDOFF_IN.duration.as_secs_f32();
         let greeting = 1. - specs::HANDOFF_OUT.curve.sample(out);
-        let shown = specs::HANDOFF_IN.curve.sample(inn);
         let rise = if reduce_motion {
             0.
         } else {
-            HANDOFF_RISE * (1. - shown)
+            HANDOFF_RISE * (1. - specs::HANDOFF_IN.curve.sample(inn))
         };
-        (greeting, shown, rise)
+        (greeting, rise)
     }
 
     /// Over once both have finished.
@@ -344,6 +364,13 @@ impl Handoff {
         use conduit_components::motion::specs;
         elapsed >= specs::HANDOFF_IN.duration.max(specs::HANDOFF_OUT.duration)
     }
+}
+
+/// The daemon's word for the sign-in that is in charge. None for a LibreChat account: that
+/// is one person's.
+fn sign_in_word(accounts: &crate::stores::accounts::AccountsStore) -> String {
+    let list = (accounts.list.as_ref()).filter(|_| !accounts.libre_chat_in_charge());
+    list.map_or_else(String::new, |l| l.in_charge.clone())
 }
 
 impl ChatPane {
@@ -390,8 +417,10 @@ impl ChatPane {
         // Settings › Chat's choices, before the composer first draws.
         let prefs = ComposerPrefs::from_settings(stores.app_settings.read(cx).settings());
         let accounts = UploadAccounts::now(stores.accounts.read(cx));
+        let word = sign_in_word(stores.accounts.read(cx));
         composer_store.update(cx, |c, cx| {
             c.accounts = accounts;
+            c.starts_in(&word);
             c.keep_items(draft_copies::daemon_copies(), cx);
             c.set_prefs(prefs, cx)
         });
@@ -408,6 +437,14 @@ impl ChatPane {
             c
         });
         let find_input = cx.new(|cx| InputState::new(window, cx));
+        stores.accounts.update(cx, |accounts, _| {
+            let (composer, store) = (composer.downgrade(), composer_store.downgrade());
+            accounts.before_change(move |cx| {
+                let typed = composer.read_with(cx, |c, cx| c.text(cx));
+                let saves = typed.and_then(|t| store.update(cx, |c, cx| c.save_on_leaving(&t, cx)));
+                saves.unwrap_or_default()
+            });
+        });
         let mut subscriptions = vec![
             cx.subscribe_in(
                 &find_input,
@@ -438,6 +475,11 @@ impl ChatPane {
                     if e.new_chat {
                         this.leave_first(cx);
                     }
+                    // Another one can be asked for since, which that is for then.
+                    let shows = *navigation.read(cx).selection() == e.selection;
+                    if e.already_open && shows && e.selection.chat_id().is_some() {
+                        this.goes_to_end(cx);
+                    }
                     if e.already_open && matches!(e.selection, Selection::New { .. }) {
                         if !e.from_outside {
                             this.end_outside(true, cx);
@@ -445,7 +487,8 @@ impl ChatPane {
                         let folder = navigation.read(cx).new_chat_folder().map(str::to_string);
                         this.composer_store.update(cx, |c, cx| {
                             if c.new_chat_folder() == folder.as_deref() {
-                                c.look_for_model(cx)
+                                c.look_for_model(cx);
+                                c.ask_default_again(cx);
                             }
                         });
                     }
@@ -484,25 +527,31 @@ impl ChatPane {
                     this.composer_store.update(cx, |c, cx| c.save_owed(cx));
                     this.report_shown(cx);
                 }
-                if active != this.account {
-                    // The chat shown is the last account's: it is not read,
-                    // since the daemon now answers for the new one.
-                    this.chat_on_screen = false;
-                    this.call_waits = None;
-                    crate::stores::chat::forget_held_edits(cx);
-                    this.account = active;
-                    let accounts = UploadAccounts::now(accounts.read(cx));
-                    this.composer_store.update(cx, |c, cx| {
-                        c.reset(cx);
-                        c.accounts = accounts;
-                    });
-                    this.composer.update(cx, |c, cx| c.forget_account(cx));
-                    // A first send of the last account's no longer holds
-                    // this one's composer back.
-                    this.unsent_of_last_account(cx);
-                    // The new account's draft for what is shown.
-                    this.sync_selection(cx);
+                if active == this.account {
+                    // Somebody else can have signed in to it.
+                    let typist = Typist::now(accounts.read(cx), cx);
+                    crate::stores::chat::held_edits_follow(typist, cx);
+                    if let Some(chat) = &this.chat {
+                        chat.store.update(cx, |s, cx| s.meet_held_edits(cx));
+                    }
+                } else {
+                    this.start_over_for(active, cx);
                 }
+                let accounts = this.stores.accounts.read(cx);
+                let ended = accounts.accounts().iter().filter(|a| !a.has_session);
+                let ended: Vec<_> = ended.map(|a| a.id.clone()).collect();
+                let word = sign_in_word(accounts);
+                this.composer_store.update(cx, |c, cx| {
+                    ended.iter().for_each(|id| c.session_ended(id, cx));
+                    c.sessions_are(&ended, &word, cx);
+                });
+            }),
+            cx.subscribe(&stores.accounts, |this, _, event, cx| {
+                this.composer_store.update(cx, |c, cx| match event {
+                    AccountsEvent::SignedOut(account) => c.signed_out(account, cx),
+                    AccountsEvent::SignedOutOfAll { left } => c.signed_out_of_all(left, cx),
+                    AccountsEvent::Notice(_) | AccountsEvent::Blocked(_) => {}
+                });
             }),
             // The Chat menu says Start or Stop Dictation.
             cx.observe(&dictation, {
@@ -596,11 +645,19 @@ impl ChatPane {
             cx.subscribe(
                 &stores.chat_list,
                 |this, _, gone: &crate::stores::chat_list::ChatsDeleted, cx| {
+                    crate::stores::chat::forget_edits_in(&gone.0, cx);
                     this.composer_store.update(cx, |c, cx| {
                         for id in &gone.0 {
                             c.chat_deleted(id, cx);
                         }
                     });
+                    // Read from now on: a read that finds it says that its
+                    // server refused the delete.
+                    if let Some(chat) = &this.chat
+                        && gone.0.iter().any(|id| id == chat.store.read(cx).chat_id())
+                    {
+                        chat.store.update(cx, |s, cx| s.fetch(cx));
+                    }
                 },
             ),
             cx.subscribe_in(
@@ -674,8 +731,10 @@ impl ChatPane {
             // what the chat's settings offer.
             cx.observe(&stores.session, |this, _, cx| {
                 this.follow_temporary_rule(cx);
+                this.sync_sends_to(cx);
                 cx.notify();
             }),
+            crate::views::status::on_coming_back(&stores, cx, Self::sync_offline),
             // The server is back while the network never went.
             cx.subscribe(&stores.session, |this, _, event, cx| match event {
                 SessionEvent::ServerBack => this.read_failed_chat_again(cx),
@@ -683,6 +742,7 @@ impl ChatPane {
             cx.observe(&composer_store, |this, _, cx| {
                 this.follow_temporary_rule(cx);
                 this.sync_settings_offer(cx);
+                this.sync_sends_to(cx);
                 this.sync_call_offer(cx);
                 this.sync_dictation_offer(cx);
                 this.sync_first(cx);
@@ -693,17 +753,26 @@ impl ChatPane {
             // Toasts dock above the composer.
             cx.observe(&stores.toasts, |_, _, cx| cx.notify()),
             crate::stores::composer::tool_sign_in::follow_sign_outs(&composer_store, cx),
+            // Replaced as there is no session, the pane goes with its window. Closed
+            // otherwise, it stays until there is a next one.
+            cx.on_release(|this, cx| {
+                let typed = this.composer.read(cx).text(cx);
+                (this.composer_store).update(cx, |c, cx| c.window_goes(&typed, cx));
+            }),
             cx.subscribe(&composer_store, |this, store, event, cx| {
                 let l10n = cx.l10n().clone();
+                if let ComposerEvent::DraftsReplaced = event {
+                    // The chat kept is of the data before, though its id is the one
+                    // selected: it is opened anew, with its draft.
+                    this.chat = None;
+                    this.queue_edit = None;
+                    this.start_over_for(this.account.clone(), cx);
+                    return;
+                }
                 // One notice per file, and per kind: the newest replaces the
                 // last, and a file's goes with its chip.
                 let about = super::chat::composer::composer_notice_about(store.entity_id(), event);
-                if let ComposerEvent::FileGone { .. }
-                | ComposerEvent::ContextBack
-                | ComposerEvent::ModelChosen
-                | ComposerEvent::ApprovalModeChangeBegun
-                | ComposerEvent::ToolSignInBegun = event
-                {
+                if event.takes_back() {
                     this.stores
                         .toasts
                         .update(cx, |t, cx| t.dismiss_about(&about, cx));
@@ -719,6 +788,10 @@ impl ChatPane {
             }),
         ];
         let account = stores.accounts.read(cx).scope_key();
+        if stores.accounts.read(cx).known_scope().is_some() {
+            let typist = Typist::now(stores.accounts.read(cx), cx);
+            crate::stores::chat::held_edits_follow(typist, cx);
+        }
         let prompt_card = cx.new(|cx| crate::views::chat::prompt::PromptCard::new(window, cx));
         // The waiting messages and the question over the message box, too.
         let dock_focus = cx.focus_handle();
@@ -727,6 +800,11 @@ impl ChatPane {
             |this: &mut Self, window, cx| {
                 if this.composer_drawn(cx) {
                     this.composer.update(cx, |c, cx| c.focus_input(window, cx));
+                } else if let Some(home) = &this.home
+                    && this.composer_place(cx) == ComposerPlace::CallStrip
+                {
+                    // Where Space talks.
+                    window.focus(home, cx);
                 }
             },
             window,
@@ -737,11 +815,13 @@ impl ChatPane {
             playback: AutoPlayback::default(),
             layout,
             approvals,
+            card_room: Default::default(),
             prompt_card,
             tasks_open: false,
             side_tasks_scroll: gpui_kit::ScrollHandle::new(),
             side_tasks_newest: std::cell::RefCell::new(None),
             composer_store,
+            sends_to: TalksTo::Server,
             composer,
             chat: None,
             chat_on_screen: false,
@@ -755,7 +835,9 @@ impl ChatPane {
             hermes_continuing: false,
             cloning_shared: false,
             thread_chat: None,
+            places: vec![],
             handoff: None,
+            greeting_page: Rc::default(),
             handoff_ask: None,
             handoff_settled: Default::default(),
             find_input,
@@ -768,7 +850,7 @@ impl ChatPane {
             title_change: None,
             queue_edit: None,
             hermes_queue_edits: Default::default(),
-            queue_noted: false,
+            queue_noted: Default::default(),
             queueing: vec![],
             queued: 0,
             requests: (0, 0),
@@ -813,6 +895,7 @@ impl ChatPane {
             this.composer_store.update(cx, |c, cx| c.refresh_models(cx));
         }
         this.sync_selection(cx);
+        (this.composer_store).update(cx, |c, cx| c.take_up_left_behind(cx));
         this.sync_offline(cx);
         this
     }
@@ -821,6 +904,36 @@ impl ChatPane {
         self.stores
             .toasts
             .update(cx, |t, cx| t.show(level, text, cx));
+    }
+
+    /// The account in charge, as something is asked of its server.
+    pub fn asked_under(&self, cx: &App) -> Option<String> {
+        self.stores.accounts.read(cx).scope_key()
+    }
+
+    /// Whether another account than `asked` is in charge by now.
+    fn is_anothers(&self, asked: &Option<String>, cx: &App) -> bool {
+        self.stores.accounts.read(cx).is_another(asked)
+    }
+
+    /// [`Self::toast`] of what was asked under `asked`: not under another account.
+    fn toast_of(&self, asked: &Option<String>, level: NoticeLevel, text: String, cx: &mut App) {
+        if !self.is_anothers(asked, cx) {
+            self.toast(level, text, cx);
+        }
+    }
+
+    /// The Hermes connection in use, as this chat asks something of it.
+    fn opened(&self, cx: &App) -> Opened {
+        self.stores.hermes_admin.read(cx).opened()
+    }
+
+    /// [`Self::toast`] of what was asked of a Hermes chat while `opened` was in use: not
+    /// under the next one, and only once a switch on its way has ended.
+    fn toast_of_hermes(&self, opened: &Opened, level: NoticeLevel, text: String, cx: &mut App) {
+        let toasts = self.stores.toasts.clone();
+        let say = move |cx: &mut App| toasts.update(cx, |t, cx| t.show(level, text, cx));
+        unless_left(&self.stores, opened, say, cx);
     }
 
     /// Chat › Show Branches…, and the version list's Show All Branches…:
@@ -1048,6 +1161,10 @@ impl ChatPane {
         self.chat
             .as_ref()
             .is_some_and(|c| c.store.read(cx).abilities().branch)
+    }
+
+    fn in_demo(&self, cx: &App) -> bool {
+        self.stores.session.read(cx).backend(cx) == Some(crate::stores::session::Backend::Demo)
     }
 
     /// A temporary chat with messages is open: Save Chat applies.
@@ -1285,32 +1402,55 @@ impl ChatPane {
         cx.notify();
     }
 
+    /// The window shows this pane, not an area over it.
+    fn on_screen(&self, cx: &App) -> bool {
+        self.stores.navigation.read(cx).selection().is_chat()
+    }
+
+    /// A temporary chat could be stored here: Save Chat is there for one.
+    fn saves(&self, cx: &App) -> bool {
+        !self.only_temporary(cx) && !self.in_demo(cx)
+    }
+
     pub fn can_save_temporary(&self, cx: &App) -> bool {
-        !self.only_temporary(cx)
+        self.on_screen(cx)
+            && self.saves(cx)
             && self.chat.as_ref().is_some_and(|c| {
                 let s = c.store.read(cx);
-                (s.temporary || s.detail.as_ref().is_some_and(|d| d.temporary))
+                s.is_temporary()
                     && !s.messages().is_empty()
                     && !s.is_streaming()
+                    && !self.composer_store.read(cx).is_saving(s.chat_id())
             })
     }
 
     /// Save Chat: the open temporary chat becomes a stored one, and stays
-    /// open under its new id. A chat opened meanwhile stays instead.
+    /// open under its new id. A chat opened meanwhile stays instead. All of it goes to
+    /// the server, which can take its time.
     pub fn save_temporary(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = &self.chat else {
             return;
         };
         let from = chat.store.read(cx).chat_id().to_string();
+        let toasts = self.stores.toasts.clone();
+        let (about, text) = (format!("save:{from}"), cx.l10n().desktop_saving());
+        let saving = toasts.update(cx, |t, cx| t.start(&about, Whose::Account, text, cx));
+        let Some(saving) = saving else {
+            return;
+        };
         let task = chat.store.update(cx, |s, cx| s.save_temporary(cx));
+        let asked = self.asked_under(cx);
         let words = self.composer.read(cx).text(cx);
         self.composer_store
             .update(cx, |c, _| c.saving(&from, &words));
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let saved = task.await;
+            toasts.update(cx, |t, cx| t.done(saving, cx));
             let _ = this.update(cx, |p, cx| {
                 let Some(saved) = saved else {
                     p.composer_store.update(cx, |c, cx| c.not_saved(&from, cx));
+                    cx.notify();
                     return;
                 };
                 let shown = p.chat.as_ref().map(|c| c.store.read(cx).chat_id());
@@ -1324,7 +1464,7 @@ impl ChatPane {
                     .update(cx, |n, cx| n.on_remap(&from, &saved.chat_id, cx));
                 p.stores.chat_list.update(cx, |c, cx| c.refresh(cx));
                 let text = cx.l10n().desktop_chat_saved();
-                p.toast(NoticeLevel::Success, text, cx);
+                p.toast_of(&asked, NoticeLevel::Success, text, cx);
                 cx.notify();
             });
         })
@@ -1334,14 +1474,21 @@ impl ChatPane {
     /// A chat's id moved, shown here or not: what this pane keeps for it
     /// follows. A temporary chat leaves its `local:` id only by Save Chat.
     fn chat_moved(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        for (chat, _) in &mut self.places {
+            if chat == from {
+                *chat = to.to_string();
+            }
+        }
         let mut saved = false;
         // Opened again meanwhile, it may not be read yet.
         let saving = self.composer_store.read(cx).is_saving(from);
         if let Some(chat) = &self.chat {
             chat.store.update(cx, |s, cx| {
-                let temporary = s.temporary || s.detail.as_ref().is_some_and(|d| d.temporary);
+                let temporary = s.is_temporary();
                 saved = s.chat_id() == from && !to.starts_with("local:") && (temporary || saving);
-                s.temporary &= !saved;
+                if saved {
+                    s.becomes_stored();
+                }
                 s.remap(from, to, cx);
             });
         }
@@ -1370,8 +1517,17 @@ impl ChatPane {
             .update(cx, |n, cx| n.open(chat_id, cx));
     }
 
-    /// Branch in New Chat made `chat_id`: it opens, and says so.
-    pub fn open_forked(&mut self, chat_id: String, cx: &mut Context<Self>) {
+    pub fn toasts(&self) -> Entity<crate::stores::toasts::ToastStore> {
+        self.stores.toasts.clone()
+    }
+
+    /// Branch in New Chat, `asked` under an account, made `chat_id`: it opens, and says
+    /// so. Neither under another one, but for a Hermes chat, which is no account's.
+    pub fn open_forked(&mut self, asked: &Option<String>, chat_id: String, cx: &mut Context<Self>) {
+        let hermes = crate::stores::areas::is_hermes_chat(&chat_id);
+        if !hermes && self.is_anothers(asked, cx) {
+            return;
+        }
         self.stores
             .navigation
             .update(cx, |n, cx| n.open(chat_id, cx));
@@ -1441,6 +1597,38 @@ impl ChatPane {
             .update(cx, |c, cx| c.file_new_chat(place, cx));
     }
 
+    /// Account `active` has the chats now, or its stored drafts are others: nothing of
+    /// what was in the box goes over.
+    fn start_over_for(&mut self, active: Option<String>, cx: &mut Context<Self>) {
+        // The chat shown is the last account's: it is not read, since the daemon now
+        // answers for the new one.
+        self.chat_on_screen = false;
+        self.call_waits = None;
+        let typist = Typist::now(self.stores.accounts.read(cx), cx);
+        // Stored drafts that are others don't tell whose the open edits are: the typist does.
+        if !crate::stores::chat::held_edits_follow(typist, cx) && active != self.account {
+            crate::stores::chat::forget_held_edits(cx);
+        }
+        self.account = active;
+        let accounts = UploadAccounts::now(self.stores.accounts.read(cx));
+        let word = sign_in_word(self.stores.accounts.read(cx));
+        self.composer_store.update(cx, |c, cx| {
+            c.reset(cx);
+            c.accounts = accounts;
+            c.starts_in(&word);
+        });
+        self.composer.update(cx, |c, cx| c.forget_account(cx));
+        // A first send of the last account's no longer holds
+        // this one's composer back.
+        self.unsent_of_last_account(cx);
+        // The new account's draft for what is shown.
+        self.sync_selection(cx);
+        // Also that of the chat this left just now.
+        self.places.clear();
+        self.composer_store
+            .update(cx, |c, cx| c.take_up_left_behind(cx));
+    }
+
     /// Follows the navigation store's selection.
     fn sync_selection(&mut self, cx: &mut Context<Self>) {
         // A request for the message box is for the arrival it was made for:
@@ -1454,8 +1642,20 @@ impl ChatPane {
             self.keyboard_asked = None;
         }
         self.follow_selection(cx);
+        self.stores.navigation.update(cx, |n, _| n.take_at_end());
         self.first_over.clear();
         self.report_shown(cx);
+    }
+
+    /// The kept chat is the one selected: whether it comes back on the screen
+    /// with that, where its failed pictures are asked for as in one opened.
+    fn back_from_area(&mut self, cx: &mut Context<Self>) -> bool {
+        let back = !self.chat_on_screen && self.window_shown;
+        self.chat_on_screen = self.window_shown;
+        if back {
+            crate::stores::files::retry_failed_images(cx);
+        }
+        back
     }
 
     fn follow_selection(&mut self, cx: &mut Context<Self>) {
@@ -1475,9 +1675,8 @@ impl ChatPane {
                     if current == id {
                         // Back from another area's item: shown again, and
                         // read as an opened chat is.
-                        let back = !self.chat_on_screen && self.window_shown;
-                        self.chat_on_screen = self.window_shown;
-                        if back {
+                        self.goes_to_end(cx);
+                        if self.back_from_area(cx) {
                             self.stores
                                 .chat_list
                                 .update(cx, |c, cx| c.mark_read(&id, cx));
@@ -1486,7 +1685,7 @@ impl ChatPane {
                     }
                     if resolved == id {
                         self.chat_moved(&current, &id, cx);
-                        self.chat_on_screen = self.window_shown;
+                        self.back_from_area(cx);
                         return;
                     }
                 }
@@ -1505,6 +1704,7 @@ impl ChatPane {
             // chat stays loaded for when it comes back.
             Selection::Area(_) => {
                 self.leave_chat(cx);
+                self.composer.update(cx, |c, cx| c.leave(cx));
                 return;
             }
             Selection::New { temporary } => {
@@ -1544,7 +1744,7 @@ impl ChatPane {
                 self.composer.update(cx, |c, cx| {
                     c.new_chat = true;
                     c.temporary = temporary;
-                    (c.streaming, c.waits) = (false, false);
+                    (c.streaming, c.waits, c.told) = (false, false, false);
                     c.queue_offer = false;
                     c.message_pair = false;
                     cx.notify();
@@ -1800,12 +2000,41 @@ impl ChatPane {
     /// The chat on screen stops being shown, for another chat, a new one
     /// or another area's item: it is read up to now.
     fn leave_chat(&mut self, cx: &mut Context<Self>) {
+        self.keep_place(cx);
         let Some(left) = self.chat_left(cx) else {
             return;
         };
         self.stores
             .chat_list
             .update(cx, |c, cx| c.mark_left(&left, cx));
+    }
+
+    /// The chat shown was asked for at its end, by a link or a notification. An open Find
+    /// keeps the page at what it found.
+    fn goes_to_end(&mut self, cx: &mut Context<Self>) {
+        let finds = self.find_open && !self.find_input.read(cx).value().is_empty();
+        if !self.stores.navigation.update(cx, |n, _| n.take_at_end()) || finds {
+            return;
+        }
+        if let Some(chat) = &self.chat {
+            chat.transcript.update(cx, |t, cx| t.scroll_to_end(cx));
+        }
+    }
+
+    /// Another chat is about to be shown: this one is where it is once it comes back.
+    fn keep_place(&mut self, cx: &App) {
+        let Some(chat) = &self.chat else {
+            return;
+        };
+        let id = chat.store.read(cx).chat_id().to_string();
+        let place = chat.transcript.read(cx).place(cx);
+        self.places.retain(|(chat, _)| *chat != id);
+        if let Some(place) = place {
+            self.places.push((id, place));
+        }
+        if self.places.len() > PLACES {
+            self.places.remove(0);
+        }
     }
 
     /// The chat on screen, which stops being shown. None while nothing is
@@ -1887,6 +2116,7 @@ impl ChatPane {
     /// the window shows it, and the chat left is read up to now.
     fn open_chat(&mut self, id: String, cx: &mut Context<Self>) -> Entity<ChatStore> {
         self.forget_context_offer(cx);
+        crate::stores::files::retry_failed_images(cx);
         // A command held for the last chat's details is not this chat's.
         self.held_command = None;
         // The menus were built for this selection before the pane opened
@@ -1936,6 +2166,11 @@ impl ChatPane {
         let query = self.find_input.read(cx).value().to_string();
         if self.find_open && !query.is_empty() {
             transcript.update(cx, |t, cx| t.set_find(Some(query), cx));
+        } else if !self.stores.navigation.read(cx).is_at_end()
+            && let Some((_, place)) = self.places.iter().find(|(chat, _)| *chat == id)
+        {
+            let place = place.clone();
+            transcript.update(cx, |t, _| t.come_back(place));
         }
         let subscriptions = vec![
             cx.observe(&store, move |this, store, cx| {
@@ -1975,16 +2210,16 @@ impl ChatPane {
                         .chat_list
                         .update(cx, |c, _| c.note_answered(&id));
                 }
-                let waits = store.read(cx).answer_waits();
+                let (waits, told) = store.read_with(cx, |s, _| (s.answer_waits(), s.told_of()));
                 let offer = store.read(cx).queue_offered();
                 let pair = store.read(cx).can_branch() && store.read(cx).abilities().branch;
                 let started = this.composer.update(cx, |c, cx| {
                     let started = streaming && !c.streaming;
-                    if (c.streaming, c.waits) != (streaming, waits)
+                    if (c.streaming, c.waits, c.told) != (streaming, waits, told)
                         || c.queue_offer != offer
                         || c.message_pair != pair
                     {
-                        (c.streaming, c.waits) = (streaming, waits);
+                        (c.streaming, c.waits, c.told) = (streaming, waits, told);
                         c.queue_offer = offer;
                         c.message_pair = pair;
                         cx.notify();
@@ -2013,6 +2248,16 @@ impl ChatPane {
                         } => {}
                         // The side pane's (the main window binds it).
                         ChatStoreEvent::ArtifactCompleted { .. } => {}
+                        ChatStoreEvent::AsksEarlier { earlier, again } => {
+                            earlier::ask_to_run_again(
+                                earlier::Asker::new(&this.stores, cx),
+                                &store_for_finish,
+                                earlier.clone(),
+                                again.clone(),
+                                this.window,
+                                cx,
+                            )
+                        }
                         ChatStoreEvent::Failed {
                             action,
                             code,
@@ -2024,7 +2269,7 @@ impl ChatPane {
                             if *action == ChatAction::Load {
                                 this.held_command = None;
                                 // The page says so itself.
-                                if store_for_finish.read(cx).load_failed.is_some() {
+                                if store_for_finish.read(cx).not_loaded().is_some() {
                                     return;
                                 }
                             }
@@ -2042,18 +2287,22 @@ impl ChatPane {
                                 reason.as_deref(),
                                 &l10n,
                             );
+                            let text = send_refusal::or_by_action(text, *action, &l10n);
                             this.tell_failure(text, refused_for_https(args), cx);
                         }
                         // Gone (deleted elsewhere): the files its message
                         // held go with it, and what was said of them.
                         ChatStoreEvent::Missing => {
                             let gone = store_for_finish.read(cx).chat_id().to_string();
-                            this.composer_store.update(cx, |c, cx| {
-                                if c.chat_id().as_deref() == Some(gone.as_str()) {
-                                    c.discard_message(cx);
-                                }
-                            });
+                            this.composer_store
+                                .update(cx, |c, cx| c.chat_missing(&gone, cx));
                             cx.notify();
+                        }
+                        ChatStoreEvent::Read => {
+                            let id = store_for_finish.read(cx).chat_id().to_string();
+                            let text = this.composer.read(cx).text(cx);
+                            this.composer_store
+                                .update(cx, |c, cx| c.chat_is_there(&id, &text, cx));
                         }
                         // For the app's view in the transcript; the transcript
                         // scrolls for these itself.
@@ -2113,7 +2362,7 @@ impl ChatPane {
         self.composer.update(cx, |c, cx| {
             c.new_chat = false;
             c.temporary = false;
-            (c.streaming, c.waits) = (false, false);
+            (c.streaming, c.waits, c.told) = (false, false, false);
             c.message_pair = false;
             cx.notify();
         });
@@ -2160,8 +2409,18 @@ impl ChatPane {
                     }
                     Event::ChatsChanged(changed) => {
                         let id = changed.chat_id.as_deref();
-                        self.composer_store
-                            .update(cx, |c, cx| c.chats_changed(id, cx));
+                        // A reply looked for there may have given its words back. A
+                        // message on its way from here asks as it is over.
+                        let shared = (self.chat.as_ref()).is_some_and(|c| {
+                            let s = c.store.read(cx);
+                            s.takes_replies() && id == Some(s.chat_id()) && !s.send_is_out()
+                        });
+                        self.composer_store.update(cx, |c, cx| {
+                            c.chats_changed(id, cx);
+                            if let Some(from) = c.sent_from().filter(|_| shared) {
+                                c.ask_returned_words(from, cx);
+                            }
+                        });
                     }
                     Event::SyncStatus(_) => self.sync_offline(cx),
                     Event::HandoffRequested(request) => self.ask_handoff(request.clone(), cx),
@@ -2213,17 +2472,26 @@ impl ChatPane {
                 self.composer_store.update(cx, |c, cx| c.look_for_model(cx));
                 self.read_failed_chat_again(cx);
             }
-            ConnectionEvent::LocalDataReset { .. } => {}
+            ConnectionEvent::LocalDataReset { .. } => {
+                (self.composer_store).update(cx, |c, cx| c.signed_out_of_all(&[], cx));
+            }
+        }
+    }
+
+    /// The model is another one, or its server's address is.
+    fn sync_sends_to(&mut self, cx: &mut Context<Self>) {
+        if TalksTo::of_chat(&self.stores, self.composer_store.read(cx), cx) != self.sends_to {
+            self.sync_offline(cx);
         }
     }
 
     fn sync_offline(&mut self, cx: &mut Context<Self>) {
-        let connection = self.stores.connection.read(cx);
-        let offline = !connection.is_connected() || connection.online() == Some(false);
+        self.sends_to = TalksTo::of_chat(&self.stores, self.composer_store.read(cx), cx);
+        let waits = crate::views::status::send_waits_for(&self.stores, self.sends_to, cx);
+        let offline = waits.is_some();
         // The window's pill says the state once; Send, dimmed, says why in
         // its tooltip (no second word beside it).
-        let reason = offline
-            .then(|| crate::views::status::send_waits(&connection.status(true, None), cx.l10n()));
+        let reason = waits.map(|status| crate::views::status::send_waits(&status, cx.l10n()));
         if self.composer.read(cx).offline != offline {
             // Chat › Start Voice Call follows the window going offline and back.
             cx.defer(crate::menus::refresh_menus);
@@ -2294,8 +2562,10 @@ impl ChatPane {
         // A new chat's first message is still on its way: keep this one in
         // the composer rather than starting a second chat. So too before the
         // chat's own list answers (a follow-up from its transcript): the
-        // turn would name another chat's model.
+        // turn would name another chat's model. Nor while nobody knows whose
+        // new chat it would be.
         if (self.chat.is_none() && self.first_send_pending(cx))
+            || self.stores.session.read(cx).is_coming_back(cx)
             || !self.composer_store.read(cx).can_name_model()
         {
             self.composer_store
@@ -2303,7 +2573,7 @@ impl ChatPane {
             self.keep_words(&text, &mentions, window, cx);
             return;
         }
-        let files = self.composer_store.read(cx).pending_files();
+        let pending = self.composer_store.read(cx).pending_message(text.clone());
         let model = self
             .composer_store
             .read(cx)
@@ -2327,10 +2597,6 @@ impl ChatPane {
             return;
         };
         self.composer.update(cx, |c, _| c.went_out());
-        let pending = PendingMessage {
-            files,
-            ..PendingMessage::new(text.clone())
-        };
         // Whose settings the first message carries (not their values).
         let sent_params = self.composer_store.read(cx).sent_params();
         let compare = options.compare_models.clone();
@@ -2354,6 +2620,7 @@ impl ChatPane {
         self.handoff = Some(Handoff {
             start: cx.background_executor().now(),
             greeting: self.greeting(cx),
+            page: self.greeting_page.get(),
             temporary,
             kept_elsewhere,
         });
@@ -2419,6 +2686,9 @@ impl ChatPane {
                             s.compare_hint = compare;
                             s.started(pending, &accepted, temporary, cx)
                         });
+                        if let Some(chat) = &this.chat {
+                            (chat.transcript).update(cx, |t, cx| t.pin_sent(true, cx));
+                        }
                         let id = accepted.chat_id.clone();
                         // What was typed while it waited, and what is typed
                         // next, is the new chat's draft (open first, so the
@@ -2451,9 +2721,8 @@ impl ChatPane {
                             folder,
                             temporary,
                         };
-                        this.goes_home(home, &text, used.unresolved(&e), window, cx);
                         // A file the daemon refused says so on its own chip.
-                        if !this.composer.update(cx, |c, cx| c.refused_at_send(&e, cx)) {
+                        if !this.refused_goes_home(home, &text, used, &e, window, cx) {
                             let models = this.composer_store.read(cx).models_to_name();
                             let msg = send_refusal::send_failure_text(
                                 &e.args,
@@ -2466,6 +2735,7 @@ impl ChatPane {
                                 e.args.get("reason").map(String::as_str),
                                 cx.l10n(),
                             );
+                            let msg = send_refusal::or_by_action(msg, ChatAction::Send, cx.l10n());
                             this.tell_refusal(msg, refused_for_https(&e.args), cx);
                         }
                     }
@@ -2520,7 +2790,7 @@ impl ChatPane {
             return self.first_queues(message, cx);
         };
         let store = chat.store.read(cx);
-        let (chat_id, temporary) = (store.chat_id().to_string(), store.temporary);
+        let (chat_id, temporary) = (store.chat_id().to_string(), store.is_temporary());
         self.queue_all(chat_id, temporary, [message], window, cx);
     }
 
@@ -2624,7 +2894,7 @@ impl ChatPane {
             }
             return true;
         }
-        // The command's text goes back only to the draft it came from, with
+        // The command's text goes back only to where it came from, with
         // its recordings; done, they go with it.
         let held = self.composer.update(cx, |c, _| c.take_along());
         let used = self.composer_store.read(cx).text_only().with_along(held);
@@ -2640,18 +2910,24 @@ impl ChatPane {
                     return false;
                 };
                 let hermes = chat.store.read(cx).hermes.clone();
-                let task = hermes.update(cx, |h, cx| h.ask(&action, &arg, cx));
-                let text = text.to_string();
+                let task = hermes.update(cx, |h, cx| h.ask(&action, &arg, Some(text), cx));
+                let words = self.went_out(text.to_string(), used, cx);
+                let opened = self.opened(cx);
                 cx.spawn_in(window, async move |this, cx| {
                     let result = task.await;
+                    if result.is_err() {
+                        Self::accounts_settled(&this, cx).await;
+                    }
                     let _ = this.update_in(cx, |this, window, cx| match result {
-                        Ok(_) => this.composer.update(cx, |c, cx| c.message_taken(&used, cx)),
+                        Ok(_) => {
+                            (this.composer).update(cx, |c, cx| c.message_taken(&words.used, cx))
+                        }
                         Err(e) => {
                             log::warn!("hermes.work.ask: {e}");
-                            this.composer
-                                .update(cx, |c, cx| c.give_back(&text, used, window, cx));
-                            let message = cx.l10n().desktop_action_failed();
-                            this.toast(NoticeLevel::Warning, message, cx);
+                            if this.refused_come_home(words, &e, window, cx) {
+                                let message = cx.l10n().named_action_failed(&cx.l10n().send());
+                                this.toast_of_hermes(&opened, NoticeLevel::Warning, message, cx);
+                            }
                         }
                     });
                 })
@@ -2675,7 +2951,13 @@ impl ChatPane {
             }
             "compress" => {
                 if let Some(chat_id) = chat_id {
-                    self.compress(chat_id, arg, window, cx);
+                    let words = (!arg.is_empty())
+                        .then(|| self.went_out(text.to_string(), used.clone(), cx));
+                    let focused = words.is_some();
+                    self.compress(chat_id, arg, words, window, cx);
+                    if focused {
+                        return true;
+                    }
                 }
             }
             // Hermes Desktop's `/rollback` words (diff, a number) are the
@@ -2703,11 +2985,13 @@ impl ChatPane {
     }
 
     /// `/compress [focus]`: summarizes the chat's older messages, and says
-    /// how it went.
+    /// how it went. The command's `words`, with a focus, come back if
+    /// nothing came of it.
     fn compress(
         &mut self,
         chat_id: String,
         focus: String,
+        words: Option<unsent::WentOut>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2719,24 +3003,40 @@ impl ChatPane {
             .call::<methods::HermesContextCompact>(&conduit_protocol::HermesCompact {
                 chat_id,
                 focus: (!focus.is_empty()).then_some(focus),
+                typed: words.as_ref().map(|words| words.text().to_string()),
             });
+        let opened = self.opened(cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = call.await;
-            let _ = this.update(cx, |this, cx| {
+            if result.is_err() {
+                Self::accounts_settled(&this, cx).await;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
                 let l10n = cx.l10n().clone();
+                let mut words = words;
                 let (lines, warn) = match result {
                     Ok(r) => crate::views::hermes_context_sheet::outcome_words(&r, &l10n),
                     Err(e) => {
                         log::warn!("hermes.context.compact: {e}");
+                        if let Some(words) = &mut words {
+                            words.used = std::mem::take(&mut words.used).refused_by(&e);
+                        }
                         (vec![l10n.hermes_context_compact_failed()], true)
                     }
                 };
+                if let Some(words) = words {
+                    if !warn {
+                        (this.composer).update(cx, |c, cx| c.message_taken(&words.used, cx));
+                    } else if !this.come_home(words, window, cx) {
+                        return;
+                    }
+                }
                 let level = if warn {
                     NoticeLevel::Warning
                 } else {
                     NoticeLevel::Info
                 };
-                this.toast(level, lines.join(" "), cx);
+                this.toast_of_hermes(&opened, level, lines.join(" "), cx);
             });
         })
         .detach();
@@ -2815,28 +3115,40 @@ impl ChatPane {
             .text_only()
             .with_mentions(mentions.clone())
             .with_along(held);
+        let pressed = match mode {
+            BusyMode::Steer => cx.l10n().hermes_turn_steer(),
+            BusyMode::Redirect => cx.l10n().hermes_turn_redirect(),
+            _ => cx.l10n().hermes_turn_send_next(),
+        };
         let task = chat
             .store
             .update(cx, |s, cx| s.steer(text.clone(), mentions, mode, cx));
+        let words = self.went_out(text, used, cx);
+        let opened = self.opened(cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
+            if result.is_err() {
+                Self::accounts_settled(&this, cx).await;
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 let l10n = cx.l10n().clone();
+                let mut words = words;
                 let failure = match result {
                     Ok(r) if r.accepted => None,
                     Ok(r) if r.uncertain => Some(l10n.hermes_steer_uncertain()),
-                    Ok(_) => Some(l10n.desktop_action_failed()),
+                    Ok(_) => Some(l10n.named_action_failed(&pressed)),
                     Err(e) => {
                         log::warn!("turns.steer: {e}");
-                        Some(l10n.desktop_action_failed())
+                        words.used = words.used.refused_by(&e);
+                        Some(l10n.named_action_failed(&pressed))
                     }
                 };
                 if let Some(message) = failure {
-                    this.composer
-                        .update(cx, |c, cx| c.give_back(&text, used, window, cx));
-                    this.toast(NoticeLevel::Warning, message, cx);
+                    if this.come_home(words, window, cx) {
+                        this.toast_of_hermes(&opened, NoticeLevel::Warning, message, cx);
+                    }
                 } else {
-                    this.composer.update(cx, |c, cx| c.message_taken(&used, cx));
+                    (this.composer).update(cx, |c, cx| c.message_taken(&words.used, cx));
                 }
             });
         })
@@ -2867,9 +3179,9 @@ impl ChatPane {
 
     /// Generate Message Pair: the text as a message with an empty answer
     /// from the composer's model, in the open chat. The field gives the text
-    /// up at once, as a send does (so it is neither sent twice nor kept as a
-    /// draft), and gets it back if the daemon refuses, in the same draft
-    /// only. The new answer comes into view, open for editing.
+    /// up at once, as a send does (so it is not sent twice). Refused, it goes
+    /// home as a refused message does. The new answer comes into view, open
+    /// for editing.
     fn add_message_pair(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = self.chat.as_ref() else {
             return;
@@ -2892,22 +3204,24 @@ impl ChatPane {
         };
         let task = store.update(cx, |s, cx| s.add_message_pair(text.clone(), model, cx));
         let used = self.composer_store.read(cx).text_only();
-        // Given back as taken: the mentions' places are in that text.
-        let (taken, mentions) = self.composer.update(cx, |c, cx| c.take_text(window, cx));
-        let text = if taken.is_empty() { text } else { taken };
+        // Given back as it was typed ([`Self::save_as_note`]).
+        let mentions = self.composer.read(cx).mentions(cx);
+        self.composer.update(cx, |c, cx| c.take_text(window, cx));
         let used = used.with_mentions(mentions);
         // Dictated words' recordings go with them, as a send's do.
         let held = self.composer.update(cx, |c, _| c.take_along());
-        let used = used.with_along(held);
+        let words = self.went_out(text, used.with_along(held), cx);
         cx.spawn_in(window, async move |this, cx| {
             let added = task.await;
+            if !added {
+                Self::accounts_settled(&this, cx).await;
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 if added {
-                    this.composer.update(cx, |c, cx| c.message_taken(&used, cx));
+                    (this.composer).update(cx, |c, cx| c.message_taken(&words.used, cx));
                     transcript.update(cx, |t, cx| t.scroll_to_end(cx));
                 } else {
-                    this.composer
-                        .update(cx, |c, cx| c.give_back(&text, used, window, cx));
+                    this.come_home(words, window, cx);
                 }
             });
         })
@@ -2948,17 +3262,19 @@ impl ChatPane {
             .read(cx)
             .rpc()
             .call::<methods::NotesSave>(&note);
+        let asked = self.asked_under(cx);
         cx.spawn(async move |this, cx| {
             let result = call.await;
             let _ = this.update(cx, |this, cx| {
                 let l10n = cx.l10n().clone();
-                match result {
-                    Ok(_) => this.toast(NoticeLevel::Info, l10n.desktop_saved_as_note(), cx),
+                let (level, text) = match result {
+                    Ok(_) => (NoticeLevel::Info, l10n.desktop_saved_as_note()),
                     Err(e) => {
                         log::warn!("notes.save: {e}");
-                        this.toast(NoticeLevel::Warning, l10n.error_message(), cx);
+                        (NoticeLevel::Warning, l10n.desktop_note_create_failed())
                     }
-                }
+                };
+                this.toast_of(&asked, level, text, cx);
             });
         })
         .detach();
@@ -2973,26 +3289,36 @@ impl ChatPane {
             .rpc()
             .call::<methods::NotesSave>(&note);
         let used = self.composer_store.read(cx).text_only();
-        self.composer.update(cx, |c, cx| c.clear_text(window, cx));
+        // Given back as it was typed, with the mentions' places in that: what
+        // `take_text` gives is trimmed.
+        let mentions = self.composer.read(cx).mentions(cx);
+        self.composer.update(cx, |c, cx| c.take_text(window, cx));
         let held = self.composer.update(cx, |c, _| c.take_along());
-        let used = used.with_along(held);
+        let used = used.with_mentions(mentions).with_along(held);
+        let words = self.went_out(text, used, cx);
+        let asked = self.asked_under(cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = call.await;
+            if result.is_err() {
+                Self::accounts_settled(&this, cx).await;
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 let l10n = cx.l10n().clone();
                 match result {
                     Ok(_) => {
                         this.composer.update(cx, |c, cx| {
-                            c.message_taken(&used, cx);
+                            c.message_taken(&words.used, cx);
                             c.outside_emptied(cx);
                         });
-                        this.toast(NoticeLevel::Info, l10n.desktop_saved_as_note(), cx)
+                        let text = l10n.desktop_saved_as_note();
+                        this.toast_of(&asked, NoticeLevel::Info, text, cx)
                     }
                     Err(e) => {
                         log::warn!("notes.save: {e}");
-                        this.composer
-                            .update(cx, |c, cx| c.give_back(&text, used, window, cx));
-                        this.toast(NoticeLevel::Warning, l10n.error_message(), cx);
+                        if this.come_home(words, window, cx) {
+                            let text = l10n.desktop_note_create_failed();
+                            this.toast_of(&asked, NoticeLevel::Warning, text, cx);
+                        }
                     }
                 }
             });
@@ -3126,6 +3452,11 @@ impl ChatPane {
     /// While the new chat's folder is asked for its model, the call waits for it
     /// as a message does, and starts if that chat is shown still.
     fn begin_call(&mut self, cx: &mut Context<Self>) {
+        if self.composer_store.read(cx).must_choose_model() {
+            return self
+                .composer_store
+                .update(cx, |c, cx| c.ask_list_again(true, cx));
+        }
         let goes_to = self.composer_store.read(cx).call_goes_to();
         let new_chat = self.stores.navigation.read(cx).new_chat_place().id;
         self.call_waits = goes_to.is_none().then_some(new_chat);
@@ -3184,11 +3515,11 @@ impl ChatPane {
     }
 
     /// A call can start here now, as the composer's call button would
-    /// take it: the pane shows the composer, the core admits a call with the
+    /// take it: the window shows the composer, the core admits a call with the
     /// chosen model, and the window is online.
     pub fn call_startable(&self, cx: &App) -> bool {
         let composer = self.composer.read(cx);
-        self.takes_calls(cx) && composer.call_ready && !composer.offline
+        self.on_screen(cx) && self.takes_calls(cx) && composer.call_ready && !composer.offline
     }
 
     /// Chat › Start Voice Call, or End Voice Call while one is on.
@@ -3368,7 +3699,7 @@ impl ChatPane {
     fn stop_turn(&mut self, cx: &mut Context<Self>) {
         if let Some(store) = self.shown_store(cx) {
             store.update(cx, |s, cx| {
-                if s.is_streaming() && !s.answer_waits() {
+                if s.stoppable() {
                     s.stop(cx)
                 }
             });
@@ -3624,7 +3955,10 @@ impl ChatPane {
             .read(cx)
             .settings()
             .computer_enabled;
-        let selected = self.stores.areas.read(cx).terminal_selected.clone();
+        let selected = match &self.composer_store.read(cx).options.chat_terminal {
+            Some(own) => own.id.clone(),
+            None => self.stores.areas.read(cx).terminal_selected.clone(),
+        };
         let key = (chat_id.clone(), enabled, selected, self.computer_revision);
         if self.computer_key.as_ref() == Some(&key) {
             return;
@@ -3749,12 +4083,14 @@ impl ChatPane {
     /// for: not a new chat whose first message is on its way (its settings
     /// went with it, and the chat it makes is not open yet).
     pub fn can_open_chat_settings(&self, cx: &App) -> bool {
-        self.more_items(cx).iter().any(|i| {
-            matches!(
-                i,
-                more_items::MoreItem::ChatSettings | more_items::MoreItem::ChatSettingsApplied
-            )
-        }) && !(self.first_send_pending(cx) && self.open_chat_id(cx).is_none())
+        self.on_screen(cx)
+            && self.more_items(cx).iter().any(|i| {
+                matches!(
+                    i,
+                    more_items::MoreItem::ChatSettings | more_items::MoreItem::ChatSettingsApplied
+                )
+            })
+            && !(self.first_send_pending(cx) && self.open_chat_id(cx).is_none())
     }
 
     /// Chat › Chat Settings… (⌘I): the open chat's settings, or the new
@@ -3797,13 +4133,18 @@ impl ChatPane {
         );
     }
 
+    /// Chat › Tool Settings… has something to show for the chat on screen.
+    pub fn can_open_tool_settings(&self, cx: &App) -> bool {
+        self.on_screen(cx) && !self.settings_offer.tool_targets.is_empty()
+    }
+
     /// Chat › Tool Settings…: the user's own settings for the tools,
     /// filters and pipe this chat uses.
     pub fn open_tool_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let targets = self.settings_offer.tool_targets.clone();
-        if targets.is_empty() {
+        if !self.can_open_tool_settings(cx) {
             return;
         }
+        let targets = self.settings_offer.tool_targets.clone();
         let stores = self.stores.clone();
         crate::views::sheet::open(window, crate::views::valves::WIDTH, cx, move |w, cx| {
             crate::views::valves::ValvesSheet::new(stores, targets, w, cx)
@@ -3829,7 +4170,7 @@ impl ChatPane {
                 Box::new(crate::actions::ChatSettings),
             ));
         }
-        if !self.settings_offer.tool_targets.is_empty() {
+        if self.can_open_tool_settings(cx) {
             items.push((
                 l10n.desktop_tool_settings_menu(),
                 Box::new(crate::actions::ToolSettings),
@@ -3939,13 +4280,25 @@ impl ChatPane {
             .list_answered()
             .then(|| composer.selected_model().map(|m| m.id.clone()))
             .flatten();
-        let Some(task) = chat.store.update(cx, |s, cx| s.compact(model, cx)) else {
+        let toasts = self.stores.toasts.clone();
+        let about = format!("compact:{}", chat.store.read(cx).chat_id());
+        let running = l10n.desktop_compact_running();
+        let under_way = toasts.update(cx, |t, cx| t.start(&about, Whose::Account, running, cx));
+        let Some(under_way) = under_way else {
             return;
         };
-        self.toast(NoticeLevel::Info, l10n.desktop_compact_running(), cx);
+        let Some(task) = chat.store.update(cx, |s, cx| s.compact(model, cx)) else {
+            toasts.update(cx, |t, cx| t.done(under_way, cx));
+            return;
+        };
+        let asked = self.stores.accounts.read(cx).scope_key();
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
+            toasts.update(cx, |t, cx| t.done(under_way, cx));
             let _ = this.update(cx, |this, cx| {
+                if this.stores.accounts.read(cx).is_another(&asked) {
+                    return;
+                }
                 let l10n = cx.l10n().clone();
                 let (level, words) = match result {
                     Ok(r) if r.compacted => (NoticeLevel::Success, l10n.hermes_context_compacted()),
@@ -3960,7 +4313,9 @@ impl ChatPane {
                     }
                     Err(e) => {
                         log::warn!("chats.compact: {e}");
-                        (NoticeLevel::Warning, l10n.hermes_context_compact_failed())
+                        let failed = l10n.hermes_context_compact_failed();
+                        let words = crate::views::words::failed_or_not_reached(&e, failed, &l10n);
+                        (NoticeLevel::Warning, words)
                     }
                 };
                 this.toast(level, words, cx);
@@ -4437,17 +4792,25 @@ impl ChatPane {
             .into_any_element()
     }
 
-    /// What an empty chat says: the phone's quiet "Start Chatting" (its
-    /// own string for the empty chat page), not a greeting by name.
+    /// What an empty chat says, as the phone's does: "Hello, Robin" to the person
+    /// whose account has the chats, "Start Chatting" where there is no name. Nothing
+    /// while another account is on its way in: it would be the last one's name.
     fn greeting(&self, cx: &App) -> String {
-        cx.l10n().finish_direct_setup()
+        if self.stores.session.read(cx).backend(cx) == Some(crate::stores::session::Backend::Demo) {
+            return cx.l10n().finish_direct_setup();
+        }
+        match self.stores.accounts.read(cx).greets() {
+            Greets::Name(name) => cx.l10n().greeting_title(name),
+            Greets::Nobody => cx.l10n().finish_direct_setup(),
+            Greets::NotKnown => String::new(),
+        }
     }
 
     /// The approval card's dock: always drawn, since the card opens and
     /// closes its own height (and draws nothing without a request).
     /// The new chat's transcript while its first send hands over to it
-    /// ([`Handoff`]): rising into place and fading in, with the greeting
-    /// fading out where it was. Just the transcript otherwise.
+    /// ([`Handoff`]): rising into place, with the greeting fading out behind
+    /// it. Just the transcript otherwise.
     fn handed_over(
         &mut self,
         transcript: AnyElement,
@@ -4467,13 +4830,16 @@ impl ChatPane {
             return transcript;
         }
         window.request_animation_frame();
-        let (greeting, shown, rise) = Handoff::at(elapsed, cx.reduce_motion());
+        let (greeting, rise) = Handoff::at(elapsed, cx.reduce_motion());
         let l10n = cx.l10n().clone();
         let r = t.roles;
         let leaving = (greeting > 0.001).then(|| {
             div()
                 .absolute()
-                .inset_0()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(h.page))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -4509,7 +4875,6 @@ impl ChatPane {
                     .flex_col()
                     .relative()
                     .top(px(rise))
-                    .opacity(shown)
                     .child(transcript),
             )
             .into_any_element()
@@ -4560,18 +4925,7 @@ impl ChatPane {
                     let id = task.id.clone();
                     let pane = cx.entity().downgrade();
                     std::rc::Rc::new(move |_, cx| {
-                        let done = hermes.update(cx, |h, cx| h.dismiss(&id, cx));
-                        let pane = pane.clone();
-                        cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
-                            if let Err(e) = done.await {
-                                log::warn!("hermes.work.dismiss: {e}");
-                                let _ = pane.update(cx, |p, cx| {
-                                    let message = cx.l10n().desktop_action_failed();
-                                    p.toast(NoticeLevel::Warning, message, cx);
-                                });
-                            }
-                        })
-                        .detach();
+                        let _ = pane.update(cx, |p, cx| p.dismiss_side_task(&hermes, &id, cx));
                     })
                 };
                 crate::views::chat::hermes_work::side_task_card(task, i, dismiss, &l10n, &t)
@@ -4604,7 +4958,12 @@ impl ChatPane {
 
     /// What docks above the composer: the messages queued behind the
     /// answer, and an approval card.
-    fn docked(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn docked(
+        &self,
+        place: ComposerPlace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let hermes = self.hermes_docked(window, cx);
         let queue = self.shown_store(cx).and_then(|store| {
             let t = cx.conduit().clone();
@@ -4673,6 +5032,10 @@ impl ChatPane {
                     cx,
                 ))
         });
+        // It comes by itself, once the chat's models are read.
+        let agent = (place == ComposerPlace::Composer)
+            .then(|| crate::views::chat::composer::chat_agent_offer(&self.composer_store, cx))
+            .flatten();
         Some(
             div()
                 .flex()
@@ -4681,9 +5044,20 @@ impl ChatPane {
                 .children(tasks)
                 .children(queue)
                 .children(speech)
-                .child(self.approvals.clone())
-                .when(self.chat.is_some(), |d| d.child(self.prompt_card.clone()))
+                .child(
+                    div()
+                        .relative()
+                        .child(self.card_room.probe(Part::Request, &cx.entity()))
+                        .child(self.approvals.clone()),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .child(self.card_room.probe(Part::Question, &cx.entity()))
+                        .when(self.chat.is_some(), |d| d.child(self.prompt_card.clone())),
+                )
                 .children(capsule)
+                .children(agent.map(|offer| div().pb(px(8.)).child(offer)))
                 .into_any_element(),
         )
     }
@@ -4726,20 +5100,57 @@ fn with_pane_now(cx: &mut App, f: impl FnOnce(&mut ChatPane, &mut Window, &mut C
     });
 }
 
-/// The chat shortcuts, on the app so they work wherever focus is. Not the
-/// Chat menu's items that grey out (Ask Conduit, Read Aloud, Stop Speaking,
-/// Start Voice Call, Chat Settings… and Tool Settings…): a handler here
-/// would keep them enabled, so the windows take them while they act
-/// ([`crate::views::main_window`], [`crate::menus::app_commands`]).
+/// The Chat menu's commands for the chat shown, and View › Show or Hide Sidebar, on the
+/// root of the main window: nobody takes them in another window, so the menu bar greys
+/// them there, and their keys are left to that window. (Stop Generating, Ask Conduit,
+/// Read Aloud and the others that come and go are taken there as well:
+/// [`crate::views::main_window`], [`crate::menus::app_commands`].)
+pub fn window_commands<E: InteractiveElement>(root: E) -> E {
+    root.on_action(|_: &FocusComposer, _, cx| with_pane(cx, |p, w, cx| p.focus_composer(w, cx)))
+        .on_action(|_: &FocusModelPicker, _, cx| {
+            with_pane(cx, |p, w, cx| p.open_model_picker(w, cx))
+        })
+        .on_action(|_: &CopyLastResponse, _, cx| with_pane(cx, |p, _, cx| p.copy_last_response(cx)))
+        .on_action(|_: &CopyLastCodeBlock, _, cx| {
+            with_pane(cx, |p, _, cx| p.copy_last_code_block(cx))
+        })
+        .on_action(|_: &crate::actions::Dictate, _, cx| {
+            let press = hold::press();
+            if let hold::Press::Down(by) = press {
+                hold::goes_down(by, cx);
+            }
+            with_pane(cx, move |p, w, cx| {
+                let call = p.stores.call.clone();
+                if !hold::press_shortcut(&call, press, w, cx) {
+                    p.composer.update(cx, |c, cx| c.dictate_key(press, w, cx))
+                }
+            })
+        })
+        .on_action(|_: &crate::actions::ExpandEditor, _, cx| {
+            with_pane(cx, |p, w, cx| {
+                p.composer.update(cx, |c, cx| {
+                    let on = !c.expanded;
+                    c.set_expanded(on, w, cx)
+                })
+            })
+        })
+        .on_action(|_: &ToggleSidebar, _, cx| {
+            if let Some(layout) = cx.try_global::<AppState>().map(|s| s.layout.clone()) {
+                layout.update(cx, |l, cx| l.toggle_sidebar(cx));
+            }
+        })
+}
+
+/// What the main window's own menus and buttons send, on the app: they reach the chat
+/// wherever the keyboard is. Nothing here belongs in the menu bar, which would offer it in
+/// every window.
 pub fn register_actions(cx: &mut App) {
+    crate::menus::quiet_keys::register(cx);
     cx.on_action(|a: &new_chat_folder::FileNewChat, cx| {
         let folder = a.folder_id.clone();
         with_pane(cx, |p, _, cx| p.file_new_chat_in(folder, cx))
     });
-    cx.on_action(|_: &FocusComposer, cx| with_pane(cx, |p, w, cx| p.focus_composer(w, cx)));
-    cx.on_action(|_: &FocusModelPicker, cx| with_pane(cx, |p, w, cx| p.open_model_picker(w, cx)));
     cx.on_action(|_: &ChooseModel, cx| with_pane(cx, |p, w, cx| p.open_model_picker(w, cx)));
-    cx.on_action(|_: &StopGenerating, cx| with_pane(cx, |p, _, cx| p.stop(cx)));
     cx.on_action(|_: &crate::actions::ShowCall, cx| {
         crate::open_main_window(cx);
         cx.defer(|cx| with_pane_now(cx, |p, _, cx| p.show_call(cx)));
@@ -4749,29 +5160,14 @@ pub fn register_actions(cx: &mut App) {
             call.update(cx, |c, cx| c.end(cx));
         }
     });
-    cx.on_action(|_: &CopyLastResponse, cx| with_pane(cx, |p, _, cx| p.copy_last_response(cx)));
     cx.on_action(|_: &crate::actions::OpenComputer, cx| {
         with_pane(cx, |p, _, cx| p.open_computer(cx))
     });
     cx.on_action(|_: &crate::actions::ToggleTemporaryChat, cx| {
         with_pane(cx, |p, _, cx| p.toggle_temporary(cx))
     });
-    cx.on_action(|_: &CopyLastCodeBlock, cx| with_pane(cx, |p, _, cx| p.copy_last_code_block(cx)));
     cx.on_action(|_: &crate::actions::CopySelection, cx| {
         with_pane(cx, |p, _, cx| p.copy_selection(cx))
-    });
-    cx.on_action(|_: &crate::actions::Dictate, cx| {
-        with_pane(cx, |p, w, cx| {
-            p.composer.update(cx, |c, cx| c.toggle_dictation(w, cx))
-        })
-    });
-    cx.on_action(|_: &crate::actions::ExpandEditor, cx| {
-        with_pane(cx, |p, w, cx| {
-            p.composer.update(cx, |c, cx| {
-                let on = !c.expanded;
-                c.set_expanded(on, w, cx)
-            })
-        })
     });
 }
 
@@ -4964,10 +5360,11 @@ impl Render for ChatPane {
             // A temporary chat (as opened, or as the server says it is).
             temporary: self.chat.as_ref().is_some_and(|chat| {
                 let s = chat.store.read(cx);
-                s.temporary || s.detail.as_ref().is_some_and(|d| d.temporary)
+                s.is_temporary()
             }),
-            saves: !self.only_temporary(cx),
-            read_only,
+            saves: self.saves(cx),
+            // The demo stores no chat that a command could change.
+            read_only: read_only || self.in_demo(cx),
             exports: read_only && self.read_only_export(cx).is_some(),
             live_down: live_shown,
             computer: chat_id.as_ref().is_some_and(|id| {
@@ -5164,7 +5561,10 @@ impl Render for ChatPane {
         );
         let picker = self
             .composer
-            .update(cx, |c, cx| c.picker_view(&t, window, cx))
+            .update(cx, |c, cx| {
+                let room = f32::from(window.viewport_size().height) - picker_y;
+                c.picker_view(room, &t, window, cx)
+            })
             .map(|p| {
                 div()
                     .absolute()
@@ -5177,12 +5577,15 @@ impl Render for ChatPane {
         // the header's row, and keyboard focus is brought clear of it.
         let header_height = header::height_for(&t.metrics);
         self.apply_top_inset(cx);
-        let docked = self.docked(window, cx);
         let column = crate::views::chat::column_width(cx);
         let toasts = crate::views::toasts::toast_dock(&self.stores.toasts, 0., window, cx)
             .map(IntoElement::into_any_element);
         // The voice call in this chat, open: its strip where the composer is.
         let place = self.composer_place(cx);
+        let card_room = (self.card_room).most(transcript_top_inset(header_height, self.find_open));
+        self.approvals.update(cx, |a, _| a.room = card_room);
+        self.prompt_card.update(cx, |p, _| p.room = card_room);
+        let docked = self.docked(place, window, cx);
         // The message box gave way (a call opened, the chat's details came
         // back read-only) while it had the keyboard: off the drawn tree,
         // keys and commands would start past the window's handlers. The
@@ -5203,6 +5606,7 @@ impl Render for ChatPane {
             .then(|| crate::views::chat::call::strip(&self.stores.call, cx));
         let transcript = self.shown_transcript(cx);
         let room_probe = transcript.as_ref().map(|t| composer_room_probe(t, cx));
+        let dock = transcript.as_ref().map(|t| t.read(cx).dock().clone());
         let body: AnyElement = match transcript {
             // The phone's new chat: the greeting in the middle of the page,
             // the composer at the bottom where every chat has it.
@@ -5223,6 +5627,18 @@ impl Render for ChatPane {
                         .px(px(32.))
                         // At the optical centre: a little above the middle.
                         .pb(px(EMPTY_LIFT))
+                        .relative()
+                        .child({
+                            let page = self.greeting_page.clone();
+                            gpui_kit::canvas(
+                                move |bounds, _, _| page.set(f32::from(bounds.size.height)),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                        })
                         .child(empty_chat_words(self.greeting(cx), &t))
                         .when(temporary && !self.kept_elsewhere(cx), |d| {
                             d.child(
@@ -5237,14 +5653,19 @@ impl Render for ChatPane {
                 )
                 .children(self.new_chat_folder_row(column, window, cx))
                 .child(
-                    div().track_focus(&self.dock_focus).child(composer_dock(
-                        toasts,
-                        docked,
-                        call_strip
-                            .take()
-                            .unwrap_or_else(|| self.composer.clone().into_any_element()),
-                        column,
-                    )),
+                    div()
+                        .relative()
+                        .track_focus(&self.dock_focus)
+                        .child(self.card_room.probe(Part::Dock, &cx.entity()))
+                        .child(composer_dock(
+                            toasts,
+                            docked,
+                            call_strip
+                                .take()
+                                .unwrap_or_else(|| self.composer.clone().into_any_element()),
+                            column,
+                            None,
+                        )),
                 )
                 .into_any_element(),
             Some(transcript) => div()
@@ -5276,11 +5697,15 @@ impl Render for ChatPane {
                 .child(
                     div()
                         .track_focus(&self.dock_focus)
+                        // What lies behind it isn't there for the mouse, but the
+                        // wheel moves the chat here, too.
+                        .block_mouse_except_scroll()
                         .absolute()
                         .left_0()
                         .right_0()
                         .bottom_0()
                         .children(room_probe)
+                        .child(self.card_room.probe(Part::Dock, &cx.entity()))
                         .child(composer_dock(
                             toasts,
                             docked,
@@ -5316,6 +5741,7 @@ impl Render for ChatPane {
                                     .unwrap_or_else(|| self.composer.clone().into_any_element())
                             },
                             column,
+                            dock.as_ref(),
                         )),
                 )
                 .into_any_element(),
@@ -5342,6 +5768,7 @@ impl Render for ChatPane {
             .size_full()
             .flex()
             .flex_col()
+            .child(self.card_room.probe(Part::Pane, &cx.entity()))
             .child(body)
             // Over the transcript (drawn after it, so it takes its own
             // clicks and paints over what scrolls under it), but first in
@@ -5819,8 +6246,6 @@ struct Waiting {
     text: String,
 }
 
-/// The composer's place at the bottom of the chat column, with toasts and
-/// a card (an approval) docked above it.
 /// Measures the floating composer (and what docks on it) as laid out and
 /// gives its height to the transcript, which keeps its end that far up;
 /// a change asks for the next frame, which redraws the transcript.
@@ -5851,32 +6276,61 @@ fn composer_room_probe(transcript: &gpui_kit::Entity<Transcript>, cx: &App) -> A
 /// centre, as `v3-new-chat-light` places them).
 const EMPTY_LIFT: f32 = 24.;
 
-/// An empty chat's words (SPEC: "Start Chatting" at body size in the
-/// tertiary tone), a heading for VoiceOver as the greeting was.
 fn empty_chat_words(text: String, t: &conduit_components::theme::ConduitTheme) -> AnyElement {
-    conduit_components::views::kit::heading(
-        "greeting",
-        text,
-        1,
-        t.metrics.body,
-        gpui_kit::FontWeight::NORMAL,
-        t.roles.text_faint,
-    )
-    .debug_selector(|| "empty-chat".into())
-    .text_center()
-    .into_any_element()
+    conduit_components::views::shell::chat_greeting(text, t)
+        .debug_selector(|| "empty-chat".into())
+        .into_any_element()
 }
 
 /// How much wider than the transcript's column the composer capsule is
 /// (SPEC: 728 against 720).
 const COMPOSER_OVERHANG: f32 = 8.;
+/// Under the capsule.
+const DOCK_BOTTOM: f32 = 16.;
 
+/// Tells `height` how high what it is laid over is.
+fn height_probe(height: impl Fn(f32) + 'static) -> AnyElement {
+    gpui_kit::canvas(
+        move |bounds, _, _| height(f32::from(bounds.size.height)),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
+/// The composer's place at the bottom of the chat column, with toasts and
+/// a card (an approval) docked above it. `over` the chat's page, which learns how high
+/// each is; else at the end of an empty one, where the toasts lie over the words above.
 fn composer_dock(
     toasts: Option<AnyElement>,
     docked: Option<AnyElement>,
     composer: AnyElement,
     column: f32,
+    over: Option<&crate::views::chat::transcript::Dock>,
 ) -> impl IntoElement {
+    let toasts = match over {
+        Some(dock) => {
+            let notices = dock.notices.clone();
+            let probe = height_probe(move |height| notices.set(height));
+            div().relative().child(probe).children(toasts)
+        }
+        None => {
+            let toasts = div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .children(toasts);
+            div().relative().child(toasts)
+        }
+    };
+    let probe = over.map(|dock| {
+        let message_box = dock.message_box.clone();
+        height_probe(move |height| message_box.set(Some(height + DOCK_BOTTOM)))
+    });
     div()
         .relative()
         .flex_none()
@@ -5884,7 +6338,7 @@ fn composer_dock(
         .flex_col()
         .items_center()
         .px(px(32.))
-        .pb(px(16.))
+        .pb(px(DOCK_BOTTOM))
         .child(
             div()
                 .w_full()
@@ -5895,9 +6349,9 @@ fn composer_dock(
                 .flex_col()
                 // The card brings its own gap (it opens and closes with it),
                 // as each toast does.
-                .children(toasts)
+                .child(toasts)
                 .children(docked)
-                .child(composer),
+                .child(div().relative().children(probe).child(composer)),
         )
 }
 
@@ -5911,7 +6365,7 @@ pub fn failure_text(action: ChatAction, reason: Option<&str>, l10n: &crate::l10n
         (ChatAction::Send, Some("hermesTemporaryChat")) => l10n.hermes_temporary_chat_off(),
         (ChatAction::Send, Some("temporaryChatNotAllowed")) => l10n.temporary_chat_not_allowed(),
         (ChatAction::Rate, _) => l10n.desktop_rating_not_saved(),
-        (ChatAction::StopAnswer, _) => l10n.chat_stop_response_failed(),
+        (ChatAction::Stop | ChatAction::StopAnswer, _) => l10n.chat_stop_response_failed(),
         (ChatAction::Branch | ChatAction::Fork, Some("responseRunning" | "forkConflict")) => {
             l10n.chat_branch_wait_for_response()
         }
@@ -6024,31 +6478,27 @@ mod tests {
 
     #[test]
     fn a_first_send_hands_over_in_about_two_hundred_ms() {
-        let at = |ms: u64, reduce| Handoff::at(Duration::from_millis(ms), reduce);
-        // At the press: the greeting fully there, the message not yet, 10 pt
-        // below its place.
-        let (greeting, shown, rise) = at(0, false);
-        assert_eq!((greeting, shown), (1., 0.));
+        let at = |ms: u64| Handoff::at(Duration::from_millis(ms), false);
+        // At the press: the greeting fully there, the message 10 pt below its
+        // place.
+        let (greeting, rise) = at(0);
+        assert_eq!(greeting, 1.);
         assert!((8. ..=12.).contains(&rise), "{rise}");
         // The greeting is gone by 120 ms, while the message is still rising.
-        let (greeting, shown, rise) = at(120, false);
-        assert!(greeting < 0.01, "{greeting}");
-        assert!(shown > 0.5 && shown < 1. && rise > 0., "{shown} {rise}");
-        // All in place by 200 ms, and over then.
-        let (_, shown, rise) = at(200, false);
-        assert!(shown > 0.999 && rise < 0.01, "{shown} {rise}");
+        let (greeting, rise) = at(120);
+        assert!(greeting < 0.01 && rise > 0., "{greeting} {rise}");
+        // In place by 200 ms, and over then.
+        assert!(at(200).1 < 0.01);
         assert!(!Handoff::done(Duration::from_millis(190)));
         assert!(Handoff::done(Duration::from_millis(200)));
-        // Every frame in between moves on (no hold), the rise never back.
-        let frames: Vec<_> = (0..=12).map(|k| at(k * 16, false)).collect();
-        assert!(
-            frames
-                .windows(2)
-                .all(|w| w[1].1 > w[0].1 && w[1].2 <= w[0].2)
-        );
-        // Reduce Motion: the fades, no travel.
-        assert!((0..=12).all(|k| at(k * 16, true).2 == 0.));
-        assert_eq!(at(60, true).1, at(60, false).1);
+        // Every frame in between moves on (no hold).
+        let frames: Vec<_> = (0..=12).map(|k| at(k * 16)).collect();
+        assert!(frames.windows(2).all(|w| w[1].1 < w[0].1));
+        // Reduce Motion: the same fade, and the message in its place at once.
+        for ms in [0, 60, 120] {
+            let reduced = Handoff::at(Duration::from_millis(ms), true);
+            assert_eq!(reduced, (at(ms).0, 0.));
+        }
     }
 
     /// The composer's measured height reaches the transcript on the frame
@@ -6130,16 +6580,25 @@ mod tests {
     }
 
     mod pane {
+        mod answer_buttons;
+        mod approval_room;
         mod auto_playback;
+        mod behind_the_box;
+        mod came_back;
         mod chat_menu;
+        mod docked_over;
         mod draft_read;
+        mod greeting;
+        mod hermes_connection;
         mod hermes_sign_in;
         mod keyboard;
         mod live_escape;
         mod not_loaded;
         mod outside_text;
         mod picker;
+        mod pictures_again;
         mod reading_order;
+        mod unused_server;
         mod waiting_answer;
         use conduit_protocol::methods;
         use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
@@ -6155,6 +6614,7 @@ mod tests {
         fn turn_started(chat: &str, id: &str, companions: &[&str]) -> conduit_protocol::Event {
             conduit_protocol::Event::TurnStarted(conduit_protocol::TurnStarted {
                 display_names: Default::default(),
+                queued_here: false,
                 chat_id: chat.into(),
                 message_id: id.into(),
                 model: "k".into(),
@@ -6193,13 +6653,21 @@ mod tests {
             stores.accounts.update(cx, |a, cx| {
                 a.adopt(list(vec![account("a", "Avery", true, true)]), cx)
             });
-            let layout = cx.new(|_| LayoutStore::load(scratch.join("window-state.json")));
+            let (pane, vcx) = pane_in_a_window(&stores, cx);
+            (daemon, stores, pane, vcx)
+        }
+
+        fn pane_in_a_window<'a>(
+            stores: &Stores,
+            cx: &'a mut TestAppContext,
+        ) -> (Entity<ChatPane>, &'a mut VisualTestContext) {
+            let at = crate::temp_dir_kept_for_test().join("window-state.json");
+            let layout = cx.new(|_| LayoutStore::load(at));
             let s = stores.clone();
-            let (pane, vcx) = cx.add_window_view(move |window, cx| {
+            cx.add_window_view(move |window, cx| {
                 let approvals = cx.new(|cx| ApprovalsView::new(s.clone(), window, cx));
                 ChatPane::new(s, layout, approvals, window, cx)
-            });
-            (daemon, stores, pane, vcx)
+            })
         }
 
         fn uploaded(name: &str) -> Attachment {
@@ -6348,7 +6816,7 @@ mod tests {
                 p.composer_store.update(cx, |c, cx| c.reconnected(cx))
             });
             vcx.run_until_parked();
-            let failed = vcx.update(|_, cx| cx.l10n().unable_to_load_models());
+            let failed = vcx.update(|_, cx| cx.l10n().voice_call_models_unread());
             let toasts: Vec<String> = stores.toasts.read_with(vcx, |t, _| {
                 t.toasts.iter().map(|t| t.message.clone()).collect()
             });
@@ -7673,8 +8141,11 @@ mod tests {
         mod compare_refusals;
         mod drawings;
         mod earlier_messages;
+        mod embeds;
         mod files;
         mod first_message;
+        mod folder_models;
+        mod held_message;
         mod settings;
         mod shared_replies;
         mod stop_after_send;
@@ -8733,7 +9204,7 @@ mod tests {
         }
 
         /// A Hermes chat's commands: a side question that fails after
-        /// another chat opened goes back to no one's draft, and `/queue`
+        /// another chat opened stays out of that one, and `/queue`
         /// sends its words as typed, even when they read as a command.
         #[gpui_kit::test]
         fn hermes_commands_keep_to_their_chat_and_queued_words_go_as_typed(
@@ -8896,9 +9367,11 @@ mod tests {
             vcx.run_until_parked();
             assert_eq!(shown(vcx).as_deref(), Some("off"));
             // And the servers' lists, where the daemon finds them old.
+            let mut asked = daemon.calls::<methods::ModelsRefresh>();
+            asked.retain(|call| call["newChat"] != true);
             assert_eq!(
-                daemon.calls::<methods::ModelsRefresh>(),
-                [serde_json::json!({"asked": false})]
+                asked,
+                [serde_json::json!({"asked": false, "wait": false, "newChat": false})]
             );
         }
 
@@ -8975,7 +9448,9 @@ mod tests {
             });
             for n in 0..12 {
                 hermes
-                    .update(vcx, |h, cx| h.ask("btw", &format!("Question {n}"), cx))
+                    .update(vcx, |h, cx| {
+                        h.ask("btw", &format!("Question {n}"), None, cx)
+                    })
                     .detach();
             }
             vcx.run_until_parked();
@@ -9081,6 +9556,65 @@ mod tests {
                 let text = drafts.lock().unwrap().get(key).cloned().unwrap_or_default();
                 Ok(serde_json::json!({"text": text, "stored": true}))
             });
+        }
+
+        /// The server refused the delete of a chat that this window went on
+        /// showing: what is typed there is stored again, also when its refusal
+        /// came before the chat was read as gone.
+        #[gpui_kit::test]
+        fn words_in_a_chat_a_refused_delete_brings_back_are_stored(cx: &mut TestAppContext) {
+            for read_as_gone in [true, false] {
+                let (daemon, stores, pane, vcx) = bench(cx);
+                keep_drafts(&daemon);
+                let there = serde_json::json!({"chat": {
+                    "summary": {"id": "chat-a", "title": "A chat", "updatedAtMs": 1,
+                        "pinned": false, "archived": false, "tags": [], "shared": false,
+                        "readOnly": false},
+                    "messages": [], "readOnly": false
+                }});
+                let answers = |chat: &serde_json::Value| {
+                    let chat = chat.clone();
+                    daemon.on::<methods::ChatsGet>(move |_| Ok(chat.clone()));
+                };
+                let stored = |text: &str| {
+                    let saves = daemon.calls::<methods::DraftsSave>();
+                    (saves.iter()).any(|c| c["chatId"] == "chat-a" && c["text"] == text)
+                };
+                let typed = |text: &'static str, vcx: &mut VisualTestContext| {
+                    pane.update_in(vcx, |p, window, cx| {
+                        p.composer.update(cx, |c, cx| c.set_text(text, window, cx))
+                    });
+                    vcx.executor()
+                        .advance_clock(std::time::Duration::from_millis(450));
+                    vcx.run_until_parked();
+                };
+                answers(&there);
+                stores.navigation.update(vcx, |n, cx| n.open("chat-a", cx));
+                vcx.run_until_parked();
+
+                answers(&serde_json::json!({"chat": null}));
+                stores.chat_list.update(vcx, |_, cx| {
+                    cx.emit(crate::stores::chat_list::ChatsDeleted(vec![
+                        "chat-a".into(),
+                    ]))
+                });
+                if read_as_gone {
+                    vcx.run_until_parked();
+                    typed("Two coats", vcx);
+                    assert!(!stored("Two coats"), "stored for a deleted chat");
+                }
+
+                answers(&there);
+                let store = pane.read_with(vcx, |p, _| p.chat.as_ref().unwrap().store.clone());
+                store.update(vcx, |s, cx| {
+                    let changed = conduit_protocol::ChatsChanged { chat_id: None };
+                    s.on_event(&conduit_protocol::Event::ChatsChanged(changed), cx)
+                });
+                vcx.run_until_parked();
+                assert_eq!(stored("Two coats"), read_as_gone);
+                typed("Two coats, then dry", vcx);
+                assert!(stored("Two coats, then dry"), "{read_as_gone}");
+            }
         }
 
         /// Words handed to a new chat opened from another chat land in the
@@ -9391,28 +9925,50 @@ mod tests {
             }
         }
 
-        /// Hermes didn't answer: the editor stays, and the next save goes
-        /// under the id the first answered with, so the gateway makes the
-        /// edit once.
+        /// Hermes didn't answer, or the daemon didn't: the editor stays, and the
+        /// next save goes under the id of the first, so the gateway makes the edit
+        /// once. Refused, it is a new edit.
         #[gpui_kit::test]
         fn an_unknown_hermes_queue_edit_is_saved_again_under_its_id(cx: &mut TestAppContext) {
-            let (daemon, stores, pane, vcx) = bench(cx);
-            open_hermes_queue(&stores, &pane, serde_json::from_str(ONE_TURN).unwrap(), vcx);
-            daemon.once::<methods::HermesWorkEditQueued>(Ok(queue_result("unknown", Some("e1"))));
-            edit_hermes_turn(&pane, "Evening ferry times", vcx);
-            assert_eq!(
-                hermes_editing(&pane, vcx).as_deref(),
-                Some("Evening ferry times")
-            );
+            use crate::l10n::ActiveL10n as _;
 
-            daemon.returns::<methods::HermesWorkEditQueued>(queue_result("done", Some("e1")));
-            pane.update_in(vcx, |p, window, cx| p.save_hermes_queue_edit(window, cx));
-            vcx.run_until_parked();
-            assert_eq!(hermes_editing(&pane, vcx), None);
-            let sent = daemon.calls::<methods::HermesWorkEditQueued>();
-            assert_eq!(sent.len(), 2);
-            assert!(sent[0]["editId"].is_null());
-            assert_eq!(sent[1]["editId"], "e1");
+            for (code, unknown) in [
+                (None, true),
+                (Some("rpc.timeout"), true),
+                (Some("server.error"), false),
+            ] {
+                let (daemon, stores, pane, vcx) = bench(cx);
+                open_hermes_queue(&stores, &pane, serde_json::from_str(ONE_TURN).unwrap(), vcx);
+                daemon.once::<methods::HermesWorkEditQueued>(match code {
+                    Some(code) => Err(conduit_daemon::protocol::error(code, "no")),
+                    None => Ok(queue_result("unknown", Some("e1"))),
+                });
+                edit_hermes_turn(&pane, "Evening ferry times", vcx);
+                assert_eq!(
+                    hermes_editing(&pane, vcx).as_deref(),
+                    Some("Evening ferry times")
+                );
+                let told = stores
+                    .toasts
+                    .read_with(vcx, |t, _| t.toasts.last().unwrap().message.clone());
+                let says = vcx.update(|_, cx| match unknown {
+                    true => cx.l10n().hermes_queue_edit_unknown(),
+                    false => cx.l10n().desktop_channel_edit_failed(),
+                });
+                assert_eq!(told, says, "{code:?}");
+
+                daemon.returns::<methods::HermesWorkEditQueued>(queue_result("done", Some("e1")));
+                pane.update_in(vcx, |p, window, cx| p.save_hermes_queue_edit(window, cx));
+                vcx.run_until_parked();
+                assert_eq!(hermes_editing(&pane, vcx), None);
+                let sent = daemon.calls::<methods::HermesWorkEditQueued>();
+                assert_eq!(sent.len(), 2);
+                assert!(sent[0]["editId"].is_string());
+                match code {
+                    None => assert_eq!(sent[1]["editId"], "e1"),
+                    Some(_) => assert_eq!(sent[1]["editId"] == sent[0]["editId"], unknown),
+                }
+            }
         }
 
         /// The edit is the user's until they set it aside: another chat
@@ -9538,7 +10094,7 @@ mod tests {
             vcx.run_until_parked();
             let sent = daemon.calls::<methods::HermesWorkEditQueued>();
             assert_eq!(sent[1]["text"], "Late ferry times");
-            assert!(sent[1]["editId"].is_null(), "{:?}", sent[1]);
+            assert_ne!(sent[1]["editId"], "e1");
         }
 
         /// A save answered while another chat is shown leaves focus where the
@@ -9633,6 +10189,29 @@ mod tests {
                 pane.read_with(vcx, |p, cx| p.composer_store.read(cx).draft_key().is_some()),
                 "B's new chat keeps no draft"
             );
+        }
+
+        /// The daemon comes back, and may have another account in charge: a new
+        /// chat's words wait in the box until that is known.
+        #[gpui_kit::test]
+        fn a_new_chats_words_wait_until_it_is_known_whose_they_are(cx: &mut TestAppContext) {
+            let (daemon, stores, pane, vcx) = bench(cx);
+            let comes_back = |is: bool, vcx: &mut VisualTestContext| {
+                (stores.session).update(vcx, |s, cx| s.comes_back_for_test(is, cx));
+                vcx.run_until_parked();
+            };
+            let submit = |vcx: &mut VisualTestContext| {
+                pane.update_in(vcx, |p, window, cx| {
+                    p.send_text("Plan the trip".into(), vec![], window, cx)
+                });
+                vcx.run_until_parked();
+                daemon.calls::<methods::TurnsSend>().len()
+            };
+            comes_back(true, vcx);
+            assert_eq!(submit(vcx), 0);
+            assert_eq!(composer_text(&pane, vcx), "Plan the trip");
+            comes_back(false, vcx);
+            assert_eq!(submit(vcx), 1);
         }
 
         /// A draft's recordings go with its message only once the message

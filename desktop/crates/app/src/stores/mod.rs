@@ -49,6 +49,7 @@ pub mod composer;
 pub mod connection;
 pub mod dictation;
 pub mod files;
+pub mod held_pictures;
 pub mod hermes_admin;
 pub mod hermes_agent_settings;
 pub mod hermes_default_model;
@@ -58,12 +59,17 @@ pub mod hermes_tasks;
 pub mod hermes_work;
 pub mod interface;
 pub mod layout;
+pub mod leaving;
 pub(crate) mod list_retry;
 pub mod location;
 pub mod media;
+pub mod memories;
 pub mod navigation;
 pub mod notifications;
 pub mod palette;
+pub mod pressed;
+pub mod profile;
+pub mod prompts;
 pub mod router;
 pub mod rpc;
 pub mod sections;
@@ -75,6 +81,8 @@ pub mod tailscale;
 pub mod tasks;
 pub mod toasts;
 pub mod ui_requests;
+pub mod unsaved;
+pub mod whose;
 
 use conduit_protocol::{Event, NoParams, NoticeLevel, RefreshModels, events, methods};
 use gpui_kit::{App, AppContext as _, Entity};
@@ -127,6 +135,9 @@ pub struct Stores {
     /// The Open WebUI account's Interface settings (transcript, composer,
     /// speech, Settings).
     pub interface: Entity<interface::InterfaceStore>,
+    pub memories: Entity<memories::MemoriesStore>,
+    pub prompts: Entity<prompts::PromptsStore>,
+    pub profile: Entity<profile::ProfileStore>,
     /// Settings › Notifications.
     pub notifications: Entity<notifications::NotificationsStore>,
     /// Read aloud: the reading, and this window's voice and player.
@@ -158,6 +169,7 @@ pub const SESSION_EVENTS: &[&str] = &[
     events::HERMES_CHANGED,
     events::CAPABILITIES_CHANGED,
     events::AUTH_CHANGED,
+    events::SERVERS_CHANGED,
 ];
 
 impl Stores {
@@ -188,12 +200,15 @@ impl Stores {
         );
         connection.update(cx, |c, _| c.set_rpc_for_test(rpc.clone()));
         let accounts = cx.new(|_| AccountsStore::new(rpc.clone()));
+        unsaved::follow(&accounts, cx);
         let session = {
             let (rpc, accounts) = (rpc.clone(), accounts.clone());
             cx.new(|cx| SessionStore::new(rpc, accounts, cx))
         };
-        Self {
+        let stores = Self {
             connection: connection.clone(),
+            prompts: cx.new(|cx| prompts::PromptsStore::new(rpc.clone(), accounts.clone(), cx)),
+            profile: cx.new(|cx| profile::ProfileStore::new(rpc.clone(), accounts.clone(), cx)),
             accounts,
             session,
             ui_requests: cx.new(|_| UiRequestsStore::new(rpc.clone())),
@@ -206,6 +221,7 @@ impl Stores {
             sections: cx.new(|_| SectionsStore::load(None)),
             app_settings: cx.new(|_| app_settings::AppSettingsStore::new(rpc.clone())),
             interface: cx.new(|_| interface::InterfaceStore::new(rpc.clone())),
+            memories: cx.new(|_| memories::MemoriesStore::new(rpc.clone())),
             speech: cx.new(|cx| speech::SpeechStore::new(rpc.clone(), connection.clone(), cx)),
             call: cx.new(|cx| call::CallStore::new(rpc.clone(), connection, cx)),
             calendar: cx.new(|_| calendar::CalendarStore::new(rpc.clone())),
@@ -217,13 +233,16 @@ impl Stores {
             notifications: cx.new(|_| notifications::NotificationsStore::new(rpc.clone())),
             location: cx.new(|_| location::LocationStore::new(rpc.clone())),
             tailscale: cx.new(|_| tailscale::TailscaleStore::new(rpc)),
-        }
+        };
+        toasts::wire(&stores, cx);
+        stores
     }
 
     /// Creates the stores over `connection` and wires the events.
     pub fn install(connection: Entity<ConnectionStore>, cx: &mut App) -> Self {
         let rpc = connection.read(cx).rpc();
         let accounts = cx.new(|_| AccountsStore::new(rpc.clone()));
+        unsaved::follow(&accounts, cx);
         let session = {
             let accounts = accounts.clone();
             let rpc = rpc.clone();
@@ -245,6 +264,9 @@ impl Stores {
         let sections = cx.new(|_| SectionsStore::load(Some(sections_file)));
         let app_settings = cx.new(|_| app_settings::AppSettingsStore::new(rpc.clone()));
         let interface = cx.new(|_| interface::InterfaceStore::new(rpc.clone()));
+        let memories = cx.new(|_| memories::MemoriesStore::new(rpc.clone()));
+        let prompts = cx.new(|cx| prompts::PromptsStore::new(rpc.clone(), accounts.clone(), cx));
+        let profile = cx.new(|cx| profile::ProfileStore::new(rpc.clone(), accounts.clone(), cx));
         let notifications = cx.new(|_| notifications::NotificationsStore::new(rpc.clone()));
         let speech = {
             let connection = connection.clone();
@@ -286,6 +308,9 @@ impl Stores {
             sections,
             app_settings,
             interface,
+            memories,
+            prompts,
+            profile,
             notifications,
             speech,
             call,
@@ -298,18 +323,23 @@ impl Stores {
             tailscale,
         };
         connection.update(cx, |c, _| c.subscribe("session", SESSION_EVENTS, vec![]));
+        toasts::wire(&stores, cx);
         chat_list::wire(&stores, cx);
         list_retry::wire(&stores, cx);
         areas::wire(&stores, cx);
         hermes_admin::wire(&stores, cx);
         app_settings::wire(&stores, cx);
         interface::wire(&stores, cx);
+        memories::wire(&stores, cx);
+        prompts::wire(&stores, cx);
+        profile::wire(&stores, cx);
         notifications::wire(&stores, cx);
         speech::wire(&stores, cx);
         call::wire(&stores, cx);
         calendar::wire(&stores, cx);
         tasks::wire(&stores, cx);
         artifacts::wire(&stores, cx);
+        files::wire(&stores, cx);
         hermes_rooms::wire(&stores, cx);
         apple_models::wire(&stores, cx);
         location::wire(&stores, cx);
@@ -384,10 +414,13 @@ impl Stores {
         })
         .detach();
         // The models too, behind the lists shown (`models.changed`).
-        let read = rpc.call::<methods::ModelsRefresh>(&RefreshModels { asked: true });
+        let read = rpc.call::<methods::ModelsRefresh>(&RefreshModels {
+            asked: true,
+            ..Default::default()
+        });
         cx.background_spawn(read).detach();
         // Of what had failed, somebody waits for these reads.
-        self.look_at_hermes(cx);
+        self.read_hermes_again(cx);
     }
 
     /// The network came back, or the machine woke: every list whose last
@@ -409,13 +442,30 @@ impl Stores {
     }
 
     /// The sidebar shows Hermes's side anew, or its window comes to the
-    /// front: what of its lists could not be read is read once more. Nothing
-    /// else tells that the gateway is back.
+    /// front: what of its lists could not be read is read once more, and the
+    /// conversations if they were read a while ago. Nothing else tells that
+    /// the gateway is back.
     pub fn look_at_hermes(&self, cx: &mut App) {
-        self.areas
-            .update(cx, |a, cx| a.read_failed_hermes_again(true, cx));
-        self.hermes_rooms
-            .update(cx, |h, cx| h.read_failed_lists_again(true, cx));
+        self.read_hermes(false, cx);
+    }
+
+    /// [`Self::look_at_hermes`] as somebody asks for it (Try Again, Sync Now, signed in).
+    pub fn read_hermes_again(&self, cx: &mut App) {
+        self.read_hermes(true, cx);
+    }
+
+    /// Where the sign-in has ended, the message and its button stay through a read that
+    /// nobody `asked` for: they are what helps, and the read is only a try.
+    fn read_hermes(&self, asked: bool, cx: &mut App) {
+        self.areas.update(cx, |a, cx| {
+            let ended = a.hermes_signed_out && a.failed.contains(&Area::Hermes);
+            a.read_failed_hermes_again(asked || !ended, cx);
+            a.read_old_hermes_again(cx);
+        });
+        self.hermes_rooms.update(cx, |h, cx| {
+            let ended = h.signed_out();
+            h.read_failed_lists_again(asked || !ended, cx)
+        });
         self.hermes_admin
             .update(cx, |h, cx| h.read_failed_jobs_again(cx));
     }
@@ -425,7 +475,7 @@ impl Stores {
     pub fn try_area_again(&self, area: Area, hint: AreaHint, cx: &mut App) {
         match (area, hint) {
             // The conversations' message speaks for the bots and rooms.
-            (Area::Hermes, AreaHint::Failed | AreaHint::SignedOut) => self.look_at_hermes(cx),
+            (Area::Hermes, AreaHint::Failed | AreaHint::SignedOut) => self.read_hermes_again(cx),
             (Area::Hermes, AreaHint::BotsFailed | AreaHint::RoomsFailed) => self
                 .hermes_rooms
                 .update(cx, |h, cx| h.read_failed_lists_again(true, cx)),
@@ -490,6 +540,10 @@ impl Stores {
                 s.refresh_capabilities(cx);
                 s.refresh_server(cx);
             }),
+            // Which can be that the core found the server gone, or back.
+            Event::ServersChanged(_) => {
+                self.session.update(cx, |s, cx| s.refresh_server(cx));
+            }
             _ => {}
         }
     }
@@ -505,7 +559,7 @@ impl Stores {
             if let AccountsEvent::Notice(notice) = event
                 && let Some((level, text)) = word(notice, cx)
             {
-                toasts.update(cx, |t, cx| t.show(level, text, cx));
+                toasts.update(cx, |t, cx| t.outlasting(|t| t.show(level, text, cx)));
             }
         })
         .detach();
@@ -570,6 +624,41 @@ pub(crate) mod event_tests {
             stores.session.read_with(cx, |s, cx| s.backend(cx)),
             Some(Backend::Direct)
         );
+    }
+
+    /// The core found the account's server gone, or back: said and taken back with its
+    /// word, not at the next look the window takes by itself.
+    #[gpui_kit::test]
+    fn the_cores_word_on_the_server_is_the_windows(cx: &mut TestAppContext) {
+        use crate::stores::session::tests::server;
+        use conduit_protocol::{ServerReachability, ServersChanged};
+
+        assert!(SESSION_EVENTS.contains(&events::SERVERS_CHANGED));
+        let daemon = FakeDaemon::new();
+        let (stores, _scratch) = over_network(&daemon, cx);
+        stores.accounts.update(cx, |a, cx| {
+            a.adopt(list(vec![account("a", "Avery", true, true)]), cx)
+        });
+        for (how, gone) in [
+            (ServerReachability::Reachable, false),
+            (ServerReachability::Unreachable, true),
+            (ServerReachability::Reachable, false),
+        ] {
+            daemon.returns::<methods::ServersStatus>(server(how));
+            let told = Event::ServersChanged(ServersChanged {
+                server_id: Some("a".into()),
+            });
+            cx.update(|cx| stores.on_event(&told, cx));
+            cx.run_until_parked();
+            let session = &stores.session;
+            assert!(session.read_with(cx, |s, _| s.server.is_some()), "{how:?}");
+            assert_eq!(
+                session.read_with(cx, |s, cx| s.server_unreachable(cx)),
+                gone,
+                "{how:?}"
+            );
+        }
+        assert_eq!(daemon.calls::<methods::ServersStatus>().len(), 3);
     }
 
     /// Sync Now has the chats pulled, which the daemon holds back for a plain

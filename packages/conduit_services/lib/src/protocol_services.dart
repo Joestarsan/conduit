@@ -1,4 +1,6 @@
 import 'package:conduit_core/features/chat/providers/chat_data_session.dart';
+import 'package:conduit_core/features/chat/services/chat_backend_readiness.dart'
+    show accountOfThisStart;
 import 'package:conduit_core/features/chat/composer/composer_draft_context.dart'
     show composerDraftContextProvider;
 import 'package:conduit_core/features/web_embed/web_embed_document.dart'
@@ -6,7 +8,7 @@ import 'package:conduit_core/features/web_embed/web_embed_document.dart'
 import 'package:conduit_core/ports/paths_port.dart';
 import 'package:conduit_core/providers/primary_account_providers.dart'
     show chatRefusalOwnerProvider;
-import 'package:conduit_protocol/conduit_protocol.dart' show ConduitEventSpecs, HostNamespace;
+import 'package:conduit_protocol/conduit_protocol.dart' show ChatsChanged, ConduitEventSpecs, HostNamespace;
 import 'package:riverpod/misc.dart' show Override;
 import 'package:riverpod/riverpod.dart';
 import 'package:stream_channel/stream_channel.dart';
@@ -197,6 +199,12 @@ final class ProtocolServices {
       throw StateError('the protocol services are closing');
     }
     if (_servers != null) throw StateError('the services are already built');
+    // An app's own interface waits for its account itself.
+    if (!_ports.sharesAppContainer) {
+      _accountStands = accountOfThisStart(
+        container,
+      ).whenComplete(() => _accountStands = null);
+    }
     final ports = _ports;
     final shared = ports.sharesAppContainer;
     _servers = ServersService(container, events: events);
@@ -225,6 +233,8 @@ final class ProtocolServices {
       hermes: hermes,
       blockParser: _blockParser,
       queued: queuedCompletions,
+      // The native phone pages can't draw one yet.
+      listsFoldersBeingMade: !shared,
     );
     _files = FilesService(container);
     _hermesFiles = HermesFilesService(container);
@@ -266,7 +276,9 @@ final class ProtocolServices {
     chats.turns = turns;
     if (ports.namesChatPictures) {
       final pictures = chats.pictures = turns.pictures = ChatPictures();
-      directFiles.onReleased = pictures.forget;
+      directFiles
+        ..onReleased = pictures.forget
+        ..onAccountChanged = pictures.forgetOthers;
       temporary.onForgotten = pictures.forget;
     }
     chats.directFiles = directFiles;
@@ -292,20 +304,21 @@ final class ProtocolServices {
     final waiting = shared
         ? null
         : WaitingMessages(
-            container,
             chats: () => turns.chatsAnAccountChangeEnds,
-            draftOf: (chatId) => _drafts!.contextFor(chatId, null),
-            copy: (name, bytes) => _draftItems!.keep(name, bytes),
+            copied: turns.queuedCopiesMade,
           );
     _drafts = DraftsService(
       container,
-      waiting: waiting,
       temporary: temporary,
       windowsPickModels: !shared,
       items: _draftItems = shared ? null : DraftItemsService(container),
       modelsChanged: () => events.emit(ConduitEventSpecs.modelsChanged, null),
     );
-    turns.keepsSent = drafts.keepSent;
+    turns
+      ..keepsSent = drafts.keepSent
+      ..keepsWords = drafts.keepWords
+      ..draftItems = _draftItems;
+    hermesCards.keepsWords = drafts.keepWords;
     drafts
       ..readsChat = turns.readChat
       ..hermesElsewhere = hermes.connection.elsewhere;
@@ -332,13 +345,26 @@ final class ProtocolServices {
       events: events,
       temporary: temporaryChat,
       scopeOf: turns.scopeOf,
+      hermesElsewhere: hermes.connection.elsewhere,
+      windowsPickModels: !shared,
     );
     turns
       ..modelNow = models.modelFor
       ..pickedIn = models.pickedIn;
-    _composer = ComposerService(container, readChat: turns.readChat);
+    final composer = _composer = ComposerService(
+      container,
+      readChat: turns.readChat,
+      modelNow: models.modelFor,
+      terminalKnown: (chatId) => events.emit(
+        ConduitEventSpecs.chatsChanged,
+        ChatsChanged(chatId: chatId),
+      ),
+    );
     _prompts = PromptsService(container);
-    _direct = DirectService(container);
+    _direct = DirectService(
+      container,
+      modelsNamed: () => events.emit(ConduitEventSpecs.modelsChanged, null),
+    );
     _mcp = McpService(container);
     _webSearch = WebSearchService(container);
     _tailscale = TailscaleService(container, events: events);
@@ -371,10 +397,12 @@ final class ProtocolServices {
       container,
       events: events,
       modelFor: models.modelFor,
+      fixedMachineOf: composer.fixedMachineOf,
     );
     _computer = ComputerRpcService(
       container,
       modelFor: models.modelFor,
+      fixedMachineOf: composer.fixedMachineOf,
       terminals: _terminals,
     );
     _voice = VoiceService(
@@ -610,7 +638,11 @@ final class ProtocolServices {
   CoreServices get core => _core;
   CoreServices _core = const CoreServices();
 
+  /// Null again once this process has its account ([accountOfThisStart]).
+  Future<void>? _accountStands;
+
   CoreServices _buildCore({required bool transports}) => CoreServices(
+    accountStands: () => _accountStands,
     accounts: _accounts,
     servers: _servers,
     auth: _auth,

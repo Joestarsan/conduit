@@ -10,7 +10,9 @@ import '../../../core/services/haptic_service.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../shared/theme/theme_extensions.dart';
 import '../../../shared/utils/ui_utils.dart';
+import '../../../shared/widgets/closes_for_chat.dart';
 import '../../../shared/widgets/conduit_components.dart';
+import '../../../shared/widgets/discard_changes.dart';
 import '../../../shared/widgets/platform_ui/platform_ui.dart';
 import '../../../shared/widgets/themed_sheets.dart';
 import '../../../shared/widgets/utility_components.dart';
@@ -29,6 +31,7 @@ Future<void> showCalendarsSheet(
 }) {
   return ThemedSheets.showCustom<void>(
     context: context,
+    routeSettings: const ClosesForChat(),
     builder: (_) => CalendarsSheet(owner: owner),
   );
 }
@@ -44,6 +47,7 @@ Future<String?> showCalendarPickerSheet(
 }) {
   return ThemedSheets.showCustom<String>(
     context: context,
+    routeSettings: const ClosesForChat(),
     builder: (_) =>
         CalendarsSheet(owner: owner, picking: true, selectedId: selectedId),
   );
@@ -75,7 +79,8 @@ class CalendarsSheet extends ConsumerStatefulWidget {
   ConsumerState<CalendarsSheet> createState() => _CalendarsSheetState();
 }
 
-class _CalendarsSheetState extends ConsumerState<CalendarsSheet> {
+class _CalendarsSheetState extends ConsumerState<CalendarsSheet>
+    with HoldsOpen {
   final _name = TextEditingController();
   String _color = _calendarColors.first.hex;
   bool _busy = false;
@@ -90,6 +95,26 @@ class _CalendarsSheetState extends ConsumerState<CalendarsSheet> {
   Set<String>? _filter;
 
   CalendarAgenda get _notifier => ref.read(calendarAgendaProvider.notifier);
+
+  @override
+  bool get holdsOpen => _busy || _filledIn;
+
+  /// Whether a new calendar has a name, or a colour chosen for it.
+  bool get _filledIn =>
+      _name.text.trim().isNotEmpty || _color != _calendarColors.first.hex;
+
+  void _clearForm() {
+    _name.clear();
+    _color = _calendarColors.first.hex;
+    _creating = _nameMissing = false;
+  }
+
+  /// A calendar that is there, in place of the one being made.
+  Future<void> _pick(String id) async {
+    if (_busy) return;
+    if (_filledIn && !await confirmDiscardChanges(context)) return;
+    if (mounted) Navigator.of(context).pop(id);
+  }
 
   @override
   void dispose() {
@@ -133,8 +158,7 @@ class _CalendarsSheetState extends ConsumerState<CalendarsSheet> {
       );
       if (!mounted) return;
       ConduitHaptics.success();
-      _name.clear();
-      setState(() => _creating = false);
+      setState(_clearForm);
       // A calendar made while picking is the one the user wanted.
       if (widget.picking && _notifier.isCurrentOwner(widget.owner)) {
         Navigator.of(context).pop(created.id);
@@ -142,12 +166,22 @@ class _CalendarsSheetState extends ConsumerState<CalendarsSheet> {
     }, fallback: l10n.calendarCreateFailed);
   }
 
-  Future<void> _makeDefault(CalendarModel calendar) {
+  /// Shows at once; another can be chosen meanwhile.
+  Future<void> _makeDefault(CalendarModel calendar) async {
     final l10n = AppLocalizations.of(context)!;
-    return _run(
-      () => _notifier.makeDefault(calendar, owner: widget.owner),
-      fallback: l10n.calendarMakeDefaultFailed,
-    );
+    if (_error != null) setState(() => _error = null);
+    try {
+      await _notifier.makeDefault(calendar, owner: widget.owner);
+    } catch (error) {
+      if (!mounted) return;
+      setState(
+        () => _error = calendarErrorText(
+          l10n,
+          error,
+          fallback: l10n.calendarMakeDefaultFailed,
+        ),
+      );
+    }
   }
 
   /// The calendars the agenda shows: all of them when the filter is empty.
@@ -181,10 +215,12 @@ class _CalendarsSheetState extends ConsumerState<CalendarsSheet> {
     final visible = data == null ? const <String>{} : _visible(data);
     final creating = _creating || calendars.isEmpty;
 
-    return CalendarSheetFrame(
+    final sheet = CalendarSheetFrame(
       title: widget.picking
           ? l10n.calendarPickTitle
           : l10n.calendarCalendarsTitle,
+      onClose: () => Navigator.of(context).maybePop(),
+      holdDismiss: holdsOpen,
       footer: _error == null
           ? null
           : OwnFirstText(
@@ -195,7 +231,8 @@ class _CalendarsSheetState extends ConsumerState<CalendarsSheet> {
               // the actions; the whole text is still read out.
               maxLines: 3,
             ),
-      child: ListView(
+      body: (controller) => ListView(
+        controller: controller,
         shrinkWrap: true,
         children: [
           if (calendars.isEmpty)
@@ -251,6 +288,11 @@ class _CalendarsSheetState extends ConsumerState<CalendarsSheet> {
         ],
       ),
     );
+    return DiscardChangesScope(
+      dirty: _filledIn,
+      busy: _busy,
+      child: sheet,
+    );
   }
 
   List<String> _badges(
@@ -280,7 +322,7 @@ class _CalendarsSheetState extends ConsumerState<CalendarsSheet> {
       title: calendar.name,
       subtitle: badges.isEmpty ? null : badges.join(' · '),
       selected: calendar.id == widget.selectedId,
-      onTap: () => Navigator.of(context).pop(calendar.id),
+      onTap: () => _pick(calendar.id),
     );
   }
 
@@ -329,7 +371,21 @@ class _CalendarsSheetState extends ConsumerState<CalendarsSheet> {
                   ),
           )
         : null;
-    return UtilityRow(
+    final makeDefault = canMakeDefault
+        ? ConduitButton(
+            key: Key('calendar-make-default-${calendar.id}'),
+            text: l10n.calendarMakeDefault,
+            isCompact: true,
+            isSecondary: true,
+            onPressed: _busy ? null : () => _makeDefault(calendar),
+          )
+        : null;
+    // Large text leaves the name no room beside the button.
+    final below = MediaQuery.textScalerOf(context).scale(1) > 1.3
+        ? makeDefault
+        : null;
+    final beside = below == null ? makeDefault : null;
+    final row = UtilityRow(
       key: Key('calendar-row-${calendar.id}'),
       title: calendar.name,
       subtitle: badges.isEmpty ? null : badges.join(' · '),
@@ -338,25 +394,34 @@ class _CalendarsSheetState extends ConsumerState<CalendarsSheet> {
       onTap: filterable && !onlyShown
           ? () => _toggleVisible(data, calendar.id)
           : null,
-      trailing: canMakeDefault || check != null
+      trailing: beside != null || check != null
           ? Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (canMakeDefault)
-                  ConduitButton(
-                    key: Key('calendar-make-default-${calendar.id}'),
-                    text: l10n.calendarMakeDefault,
-                    isCompact: true,
-                    isSecondary: true,
-                    onPressed: _busy ? null : () => _makeDefault(calendar),
-                  ),
-                if (canMakeDefault && check != null)
+                ?beside,
+                if (beside != null && check != null)
                   const SizedBox(width: Spacing.sm),
                 ?check,
               ],
             )
           : null,
-      preserveTrailingSemantics: canMakeDefault,
+      preserveTrailingSemantics: beside != null,
+    );
+    if (below == null) return row;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        row,
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            Spacing.md,
+            0,
+            Spacing.md,
+            Spacing.sm,
+          ),
+          child: ConduitButtonRow(children: [below]),
+        ),
+      ],
     );
   }
 
@@ -419,8 +484,7 @@ class _CalendarsSheetState extends ConsumerState<CalendarsSheet> {
             ],
           ),
           const SizedBox(height: Spacing.sm),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          ConduitButtonRow(
             children: [
               if (canCancel) ...[
                 ConduitButton(
@@ -430,13 +494,8 @@ class _CalendarsSheetState extends ConsumerState<CalendarsSheet> {
                   isCompact: true,
                   onPressed: _busy
                       ? null
-                      : () => setState(() {
-                          _creating = false;
-                          _nameMissing = false;
-                          _name.clear();
-                        }),
+                      : () => setState(_clearForm),
                 ),
-                const SizedBox(width: Spacing.sm),
               ],
               ConduitButton(
                 key: const Key('calendar-create-calendar'),

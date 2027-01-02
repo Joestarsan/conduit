@@ -72,6 +72,8 @@ clear
 # Prompt Overrides (features/settings_pages/chat_model_settings_pages.dart).
 autoSelectDescription
 failedToLoadModels
+ollamaThinkingAutomatic
+directConnectionUnavailableLabel
 defaultImageGenerationModelDescription
 workspaceEditorDiscardTitle
 workspaceEditorDiscardMessage
@@ -89,6 +91,7 @@ enterSystemPrompt
 # Settings › Tailscale (features/settings_pages/tailscale_settings_pages.dart).
 copiedToClipboard
 errorMessage
+namedActionFailed
 retry
 tailscaleAddressCopied
 tailscaleAuthKeyHint
@@ -127,13 +130,9 @@ tailscaleTailnetLabel
 tailscaleTitle
 tailscaleUnavailableDescription
 
-# Privacy, Data, Appearance and Accessibility.
+# Privacy, Data and Appearance.
 settingsPrivacy
 settingsData
-settingsAccessibility
-settingsReduceMotion
-settingsAnimationSpeed
-settingsHighContrast
 settingsTransportSignIn
 syncDirectHistory
 syncDirectHistorySubtitle
@@ -283,6 +282,7 @@ tetherRelayBusy
 tailscaleAlwaysNotConnected
 tailscaleAlwaysNotInBuild
 tailscaleAlwaysNoRoute
+tailscaleNotAllowed
 savedServersUnread
 answerErrorServerSays
 answerErrorProvider
@@ -330,5 +330,14 @@ hermesKeepCurrentConnection
 signInHttpsNeeded
 answerErrorLibreChatHttpsOnly
 answerErrorMaybeSent
+voiceCallChatWaits
 voiceCallNoticeTranscriptNotSaved
 voiceCallNoticeWordsWait
+
+# A Hermes approval settled before its answer came, told to the windows
+# (conduit_services, open_chat_approvals.dart).
+hermesClarifyAlreadySettled
+
+# A tool of a LibreChat answer that waits for a sign-in
+# (features/librechat/services/librechat_sign_in_wait.dart).
+libreChatToolSignIn

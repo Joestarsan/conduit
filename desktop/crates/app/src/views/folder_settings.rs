@@ -37,7 +37,10 @@ use crate::views::forms;
 use crate::views::settings::controls;
 use crate::views::sheet::{self, SheetBody};
 
+mod emoji;
 mod knowledge;
+pub mod refused;
+mod renaming;
 
 use knowledge::{KnowledgePicker, KnowledgePickerEvent};
 
@@ -81,12 +84,19 @@ pub struct FolderSettingsSheet {
     pub settings: Option<FolderSettings>,
     pub edit: FolderEdit,
     initial: FolderEdit,
+    /// Chosen before, to fill in once the settings are there.
+    chosen: Option<renaming::Chosen>,
     name: Entity<InputState>,
     prompt: Entity<TextareaState>,
+    /// An icon that isn't listed, and the emoji the field holds.
+    emoji: Entity<InputState>,
+    emoji_held: String,
     /// Add Knowledge's list, while it is open.
     picker: Option<(Entity<KnowledgePicker>, Subscription)>,
     saving: bool,
     pub failure: Option<String>,
+    /// Another folder has the name: said under its field.
+    name_taken: Option<String>,
     /// What Open WebUI's folder page shows beside the settings: the
     /// folder's scheduled tasks, the people in its chats and its tags.
     pub overview: Option<FolderOverview>,
@@ -107,6 +117,7 @@ impl FolderSettingsSheet {
         let rpc = stores.connection.read(cx).rpc();
         let l10n = cx.l10n().clone();
         let name = forms::input(l10n.folder_name(), false, window, cx);
+        let emoji = forms::input(l10n.folder_icon_other_hint(), false, window, cx);
         let prompt = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 10)
@@ -120,8 +131,18 @@ impl FolderSettingsSheet {
                     InputEvent::Change => {
                         this.edit.name = state.read(cx).value().to_string();
                         this.failure = None;
+                        this.name_taken = None;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } => this.save(window, cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &emoji,
+                window,
+                |this, _, e: &InputEvent, window, cx| match e {
+                    InputEvent::Change => this.emoji_typed(window, cx),
                     InputEvent::PressEnter { .. } => this.save(window, cx),
                     _ => {}
                 },
@@ -143,11 +164,15 @@ impl FolderSettingsSheet {
             settings: None,
             edit: FolderEdit::default(),
             initial: FolderEdit::default(),
+            chosen: None,
             name,
             prompt,
+            emoji,
+            emoji_held: String::new(),
             picker: None,
             saving: false,
             failure: None,
+            name_taken: None,
             overview: None,
             _subscriptions: subscriptions,
             _load: None,
@@ -326,6 +351,7 @@ impl FolderSettingsSheet {
                         Ok(settings) => s.adopt(settings, window, cx),
                         Err(e) => {
                             log::warn!("folders.get: {e}");
+                            s.chosen = None;
                             s.failure = Some(failure_text(&e, &cx.l10n().clone()));
                             cx.notify();
                         }
@@ -344,6 +370,8 @@ impl FolderSettingsSheet {
         self.initial = edit.clone();
         self.edit = edit;
         self.settings = Some(settings);
+        self.fill_in_chosen(window, cx);
+        self.show_emoji(window, cx);
         self.knowledge_changed(cx);
     }
 
@@ -379,11 +407,13 @@ impl FolderSettingsSheet {
     }
 
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_save() {
+        crate::views::sheet::asked(cx);
+        if !self.can_save() || self.renames(window, cx) {
             return;
         }
         self.saving = true;
         self.failure = None;
+        self.name_taken = None;
         cx.notify();
         let sent = self.edit.clone();
         let call = self
@@ -398,9 +428,10 @@ impl FolderSettingsSheet {
                     let l10n = cx.l10n().clone();
                     match result {
                         Ok(settings) => {
-                            s.stores
-                                .toasts
-                                .update(cx, |t, cx| t.show(NoticeLevel::Info, l10n.saved(), cx));
+                            let about = refused::about_saved(&s.folder_id);
+                            s.stores.toasts.update(cx, |t, cx| {
+                                t.show_about(NoticeLevel::Info, about, l10n.saved(), cx)
+                            });
                             // The sidebar shows the new name and icon.
                             s.stores.chat_list.update(cx, |c, cx| c.refresh(cx));
                             if s.edit == sent {
@@ -416,7 +447,12 @@ impl FolderSettingsSheet {
                         }
                         Err(e) => {
                             log::warn!("folders.update: {e}");
-                            s.failure = Some(failure_text(&e, &l10n));
+                            if e.code.as_str() == "resource.conflict" {
+                                s.name_is_taken(window, cx);
+                            } else {
+                                s.failure = Some(not_changed_text(&e, &s.initial.name, &l10n));
+                                sheet::scroll_to(0., cx);
+                            }
                         }
                     }
                     cx.notify();
@@ -426,8 +462,9 @@ impl FolderSettingsSheet {
         .detach();
     }
 
-    pub fn set_icon(&mut self, icon: Option<String>, cx: &mut Context<Self>) {
+    pub fn set_icon(&mut self, icon: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.edit.icon = icon;
+        self.show_emoji(window, cx);
         cx.notify();
     }
 
@@ -598,8 +635,7 @@ impl FolderSettingsSheet {
         }));
         let selected = options
             .iter()
-            .position(|(alias, _, _)| *alias == self.edit.icon)
-            .unwrap_or(0);
+            .position(|(alias, _, _)| *alias == self.edit.icon);
         let count = options.len();
         let view = cx.entity().downgrade();
         let pick_view = view.clone();
@@ -608,7 +644,9 @@ impl FolderSettingsSheet {
             .into_iter()
             .enumerate()
             .map(|(i, (alias, emoji, label))| {
-                let on = i == selected;
+                let on = Some(i) == selected;
+                // With an emoji that isn't listed, Tab still finds the first.
+                let stop = i == selected.unwrap_or(0);
                 let view = view.clone();
                 div()
                     .id(radio_option_id("folder-icon", i, on))
@@ -638,10 +676,10 @@ impl FolderSettingsSheet {
                         div().text_size(px(16.)).child(emoji).into_any_element()
                     })
                     .tip(label, None)
-                    .radio_option_outline(on, 7., cx)
-                    .on_click(move |_, _, cx| {
+                    .radio_option_outline(stop, 7., cx)
+                    .on_click(move |_, window, cx| {
                         let alias = alias.clone();
-                        let _ = view.update(cx, |v, cx| v.set_icon(alias, cx));
+                        let _ = view.update(cx, |v, cx| v.set_icon(alias, window, cx));
                     })
             });
         let group = div()
@@ -653,11 +691,11 @@ impl FolderSettingsSheet {
             .gap(px(6.))
             .children(tiles)
             .radio_group(
-                selected,
+                selected.unwrap_or(0),
                 count,
-                Some(Rc::new(move |i, _, cx| {
+                Some(Rc::new(move |i, window, cx| {
                     let alias = aliases.get(i).cloned().flatten();
-                    let _ = pick_view.update(cx, |v, cx| v.set_icon(alias, cx));
+                    let _ = pick_view.update(cx, |v, cx| v.set_icon(alias, window, cx));
                 })),
                 cx,
             );
@@ -947,9 +985,16 @@ fn failure_text(e: &conduit_protocol::RpcError, l10n: &L10n) -> String {
         Some("readOnly") => l10n.folder_project_read_only(),
         Some("ownerChanged") => l10n.folder_project_owner_changed(),
         Some("unavailable") => l10n.folder_project_gone(),
-        _ if e.code.as_str() == "resource.conflict" => l10n.desktop_folder_name_taken_message(),
         _ if e.code.as_str() == "resource.notFound" => l10n.folder_project_gone(),
         _ => crate::views::words::failed_or_not_reached(e, l10n.error_message(), l10n),
+    }
+}
+
+/// Why a change of `folder` was not saved.
+fn not_changed_text(e: &conduit_protocol::RpcError, folder: &str, l10n: &L10n) -> String {
+    match e.code {
+        conduit_protocol::ErrorCode::ServerError => l10n.folder_change_refused(folder),
+        _ => failure_text(e, l10n),
     }
 }
 
@@ -959,8 +1004,9 @@ impl SheetBody for FolderSettingsSheet {
         self.on_choice(choice, cx);
     }
 
+    /// Also until what was chosen before is filled in: it is not to be lost to a Quit.
     fn busy(&self, _: &App) -> bool {
-        self.saving
+        self.saving || self.chosen.is_some()
     }
 
     fn unsaved(&self, _: &App) -> bool {
@@ -1103,14 +1149,29 @@ impl Render for FolderSettingsSheet {
                 grouped_section(
                     None,
                     vec![
-                        forms::field(l10n.folder_name(), &self.name, None, None, window, cx)
-                            .into_any_element(),
+                        forms::field(
+                            l10n.folder_name(),
+                            &self.name,
+                            None,
+                            self.name_taken.clone().map(Into::into),
+                            window,
+                            cx,
+                        )
+                        .into_any_element(),
                         self.icon_row(&settings, &l10n, cx),
+                        self.emoji_row(&l10n, window, cx),
                     ],
                     None,
                     cx,
                 )
                 .into_any_element(),
+            );
+        }
+        // Below what is mostly changed: at its end it would be out of sight.
+        if let Some(failure) = &self.failure {
+            body.push(
+                forms::form_error("folder-settings-failure", failure.clone(), cx)
+                    .into_any_element(),
             );
         }
         if settings.can_edit_system_prompt {
@@ -1137,12 +1198,6 @@ impl Render for FolderSettingsSheet {
             body.push(controls::note_row(l10n.folder_project_read_only(), cx));
         }
         body.extend(self.overview_sections(&l10n, cx));
-        if let Some(failure) = &self.failure {
-            body.push(
-                forms::form_error("folder-settings-failure", failure.clone(), cx)
-                    .into_any_element(),
-            );
-        }
         div()
             .id("folder-settings")
             .w_full()
