@@ -210,6 +210,9 @@ void _drainLibreChat(dynamic ref) {
 /// finishes first, so it cannot land after the rename with the title it read
 /// before; and one queued for later reads the new title from the stored copy.
 ///
+/// A [title] that is the name the chat has keeps what is stored
+/// ([storedTitleFor]).
+///
 /// Throws [OpenWebUiAccountChangedException] when the account changed before
 /// the rename was made. Returns whether the account renamed in is still the
 /// signed-in one, by its auth session. [ref] is read after the first wait: pass
@@ -224,17 +227,18 @@ Future<bool> renameOpenWebUiConversation(
     ref,
     conversationId,
     write: (db, rawId) async {
-      if ((await db.chatsDao.getChat(rawId))?.title == title) {
-        db.chatsDao.noteTitleWritten(rawId, title);
-      }
+      final stored = (await db.chatsDao.getChat(rawId))?.title;
+      final named = storedTitleFor(title, was: stored);
+      if (stored == named) db.chatsDao.noteTitleWritten(rawId, named);
       await db.chatsDao.updateEnvelopeWithOutbox(
         rawId,
-        title: Value(title),
+        title: Value(named),
         enqueue: true,
       );
       await db.outboxDao.nameCompletions(rawId);
     },
-    show: (chat) => chat.copyWith(title: title),
+    show: (chat) =>
+        chat.copyWith(title: storedTitleFor(title, was: chat.title)),
   );
   if (here != null) {
     return identical(
@@ -275,7 +279,7 @@ Future<bool> renameOpenWebUiConversation(
       () => _inLockOfChat(chatLocks, database, rawId, (rawId) async {
         final stored = await database?.chatsDao.getChat(rawId);
         missing = stored == null ? rawId : null;
-        if (stored?.title == title) {
+        if (stored?.title == storedTitleFor(title, was: stored?.title)) {
           // Nothing to send, but a choice all the same.
           if (!current()) throw const OpenWebUiAccountChangedException();
           await database?.outboxDao.nameCompletions(rawId);

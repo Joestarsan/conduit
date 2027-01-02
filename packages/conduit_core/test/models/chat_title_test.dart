@@ -17,6 +17,9 @@ void main() {
       ('New chat recipes', 'New chat recipes', false),
       ('Neuer Chat', 'Neuer Chat', false),
       (' Tides ', ' Tides ', false),
+      ('One is \$5 \r\n\n  the other \$6\n', 'One is \$5 the other \$6', false),
+      ('Tides\u2028and  winds', 'Tides and winds', false),
+      ('\nNew Chat\n', '', false),
     ]) {
       check(because: '"$title"', chatNameOf(title)).equals(name);
       check(because: '"$title"', shownChatNameOf(title)).equals(name);
@@ -33,18 +36,14 @@ void main() {
         .startsWith('@Tide bell');
   });
 
-  test('a line a search found shows the name of a picked model', () {
+  test('a line a search found is one line and shows the name of a picked '
+      'model', () {
     // The match stands in the words, in the name or in the id.
     for (final (snippet, shown) in [
-      (
-        '<@M:tide|Tide bell> \u2068when\u2069?',
-        '@Tide bell \u2068when\u2069?',
-      ),
-      (
-        '<@M:tide|Tide \u2068bell\u2069> when?',
-        '@Tide \u2068bell\u2069 when?',
-      ),
+      ('<@M:tide|Tide bell> \u2068when\u2069?', '@Tide bell \u2068when\u2069?'),
+      ('<@M:tide|Tide \u2068bell\u2069> when?', '@Tide \u2068bell\u2069 when?'),
       ('<@M:\u2068tide\u2069|Tide bell> when?', '@Tide bell when?'),
+      ('One is\n\u2068the\u2069 other', 'One is \u2068the\u2069 other'),
     ]) {
       final found = FoundChat(
         conversation: Conversation(

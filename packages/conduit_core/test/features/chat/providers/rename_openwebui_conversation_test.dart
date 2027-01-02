@@ -30,7 +30,12 @@ import 'package:conduit_core/sync/push_sync.dart';
 import 'package:conduit_core/sync/sync_engine.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
 import 'package:drift/drift.dart'
-    show ApplyInterceptor, QueryExecutor, QueryInterceptor, driftRuntimeOptions;
+    show
+        ApplyInterceptor,
+        driftRuntimeOptions,
+        QueryExecutor,
+        QueryInterceptor,
+        Value;
 import 'package:drift/native.dart';
 import 'package:riverpod/riverpod.dart';
 import 'package:test/test.dart';
@@ -42,6 +47,12 @@ import '../../../support/openwebui_session_tokens.dart';
 const _chatId = 'chat-1';
 const _title = 'The drawer';
 const _renamed = 'The shelf question';
+
+/// A title as it is stored, and the name Rename starts from and gives back.
+const _unchanged = [
+  (stored: _title, name: _title),
+  (stored: 'The drawer\nand its key', name: 'The drawer and its key'),
+];
 
 /// The title's own requests, against [server]: the rename held at [gate],
 /// or refused with [failure].
@@ -417,6 +428,11 @@ void main() {
   Future<String?> storedTitle() async =>
       (await db.chatsDao.getChat(_chatId))?.title;
 
+  Future<void> storeTitle(String title) =>
+      (db.update(db.chats)..where((c) => c.id.equals(_chatId))).write(
+        ChatsCompanion(title: Value(title)),
+      );
+
   Future<Object?> storedServerTitle() async {
     final row = await db.chatsDao.getChat(_chatId);
     return (jsonDecode(row!.blobMeta) as Map)['blobTitleValue'];
@@ -758,48 +774,55 @@ void main() {
     }
   });
 
-  test('the name a chat has, given again, is sent nowhere, and its waiting '
-      'request asks for no other', () async {
-    await db.outboxDao.enqueue(
-      kind: OutboxKind.requestCompletion,
-      chatId: _chatId,
-      payload: const RequestCompletionPayload(
-        assistantMessageId: 'm2',
-        model: 'llama3',
-      ).toJson(),
-    );
+  for (final (:stored, :name) in _unchanged) {
+    test('the name a chat has, given again, is sent nowhere, and its waiting '
+        'request asks for no other: ${jsonEncode(stored)}', () async {
+      await storeTitle(stored);
+      await db.outboxDao.enqueue(
+        kind: OutboxKind.requestCompletion,
+        chatId: _chatId,
+        payload: const RequestCompletionPayload(
+          assistantMessageId: 'm2',
+          model: 'llama3',
+        ).toJson(),
+      );
 
-    await renameOpenWebUiConversation(container, _chatId, _title);
+      await renameOpenWebUiConversation(container, _chatId, name);
 
-    expect(api.sent, isEmpty);
-    expect(await db.outboxDao.completionNamed(_chatId, 'm2'), isTrue);
-  });
+      expect(api.sent, isEmpty);
+      expect(await db.outboxDao.completionNamed(_chatId, 'm2'), isTrue);
+      expect(await storedTitle(), stored);
+    });
+  }
 
   for (final (made, title) in [
     (ConversationTitleOutcome.saved, _renamed),
     (ConversationTitleOutcome.unchanged, _title),
   ]) {
-  test('a title asked for by hand is a choice, ${made.name}: a waiting request '
-      'asks for no other', () async {
-    api.generatedTitle = title;
-    await db.outboxDao.enqueue(
-      kind: OutboxKind.requestCompletion,
-      chatId: _chatId,
-      payload: const RequestCompletionPayload(
-        assistantMessageId: 'm2',
-        model: 'llama3',
-      ).toJson(),
-    );
+    test(
+      'a title asked for by hand is a choice, ${made.name}: a waiting request '
+      'asks for no other',
+      () async {
+        api.generatedTitle = title;
+        await db.outboxDao.enqueue(
+          kind: OutboxKind.requestCompletion,
+          chatId: _chatId,
+          payload: const RequestCompletionPayload(
+            assistantMessageId: 'm2',
+            model: 'llama3',
+          ).toJson(),
+        );
 
-    final answer = await generateConversationTitle(
-      container,
-      _chatId,
-      selectedModelId: 'llama3',
-    );
+        final answer = await generateConversationTitle(
+          container,
+          _chatId,
+          selectedModelId: 'llama3',
+        );
 
-    expect(answer.outcome, made);
-    expect(await db.outboxDao.completionNamed(_chatId, 'm2'), isTrue);
-  });
+        expect(answer.outcome, made);
+        expect(await db.outboxDao.completionNamed(_chatId, 'm2'), isTrue);
+      },
+    );
   }
 
   test('a rename the server refuses leaves the chat its title', () async {
@@ -974,22 +997,26 @@ void main() {
       expect(serverTitle(), elsewhere);
     });
 
-    test('with the name it has, it sends nothing, and its waiting request '
-        'asks for no other', () async {
-      await db.outboxDao.enqueue(
-        kind: OutboxKind.requestCompletion,
-        chatId: _chatId,
-        payload: const RequestCompletionPayload(
-          assistantMessageId: 'm2',
-          model: 'llama3',
-        ).toJson(),
-      );
+    for (final (:stored, :name) in _unchanged) {
+      test('with the name it has, it sends nothing, and its waiting request '
+          'asks for no other: ${jsonEncode(stored)}', () async {
+        await storeTitle(stored);
+        await db.outboxDao.enqueue(
+          kind: OutboxKind.requestCompletion,
+          chatId: _chatId,
+          payload: const RequestCompletionPayload(
+            assistantMessageId: 'm2',
+            model: 'llama3',
+          ).toJson(),
+        );
 
-      await renameOpenWebUiConversation(own, _chatId, _title);
+        await renameOpenWebUiConversation(own, _chatId, name);
 
-      expect((await db.outboxDao.pendingChatEdits(_chatId)).title, isFalse);
-      expect(await db.outboxDao.completionNamed(_chatId, 'm2'), isTrue);
-    });
+        expect((await db.outboxDao.pendingChatEdits(_chatId)).title, isFalse);
+        expect(await db.outboxDao.completionNamed(_chatId, 'm2'), isTrue);
+        expect(await storedTitle(), stored);
+      });
+    }
   });
 
   group('in the database of the account the title was written in', () {
@@ -1321,7 +1348,10 @@ void main() {
       }
     }
 
-    for (final (label, title) in [('no title', ''), ('the same title', _title)]) {
+    for (final (label, title) in [
+      ('no title', ''),
+      ('the same title', _title),
+    ]) {
       test('$label written for a session that has changed since is nothing to '
           'tell the next one', () async {
         api

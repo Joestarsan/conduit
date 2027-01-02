@@ -19,13 +19,28 @@ bool isPlaceholderChatTitle(String title) {
 bool awaitsGeneratedTitle(String title) =>
     title.isEmpty || title == kNewChatTitle;
 
-/// The name in [title], as it is; empty while the chat has none
-/// ([isPlaceholderChatTitle]).
-String chatNameOf(String title) => isPlaceholderChatTitle(title) ? '' : title;
+final RegExp _lineEnd = RegExp(r'[\n\r\v\f\u2028\u2029]');
+final RegExp _spaces = RegExp(r'\s+');
+
+/// [text] for a row of one line: a space in place of each line end and the
+/// spaces around it. A text without one stays as it is.
+String onOneLine(String text) =>
+    text.contains(_lineEnd) ? text.replaceAll(_spaces, ' ').trim() : text;
+
+/// The name in [title], on one line; empty while the chat has none
+/// ([isPlaceholderChatTitle]). A title that is a chat's first message can hold
+/// line ends, and a one-line field drops those with the space they stood for.
+String chatNameOf(String title) =>
+    isPlaceholderChatTitle(title) ? '' : onOneLine(title);
+
+/// What is stored for a chat given [name], with the title it [was] stored
+/// with: that one, as it is, where [name] is the name it has already.
+String storedTitleFor(String name, {required String? was}) =>
+    was != null && name == chatNameOf(was) ? was : name;
 
 /// [chatNameOf] as it is drawn: with its title generation off, Open WebUI
 /// stores a chat's first message as the title, with the markup of what was
-/// picked in it. Rename takes [chatNameOf], as it is stored.
+/// picked in it. Rename takes [chatNameOf], with that markup.
 String shownChatNameOf(String title) => shownQuestionText(chatNameOf(title));
 
 /// What stands for the title of a chat that has none: the first line of its

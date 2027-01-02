@@ -300,7 +300,8 @@ extension _ChatsServiceOnServer on ChatsService {
   }
 }
 
-/// [title]'s name as it is stored, or null where it is drawn the same.
+/// [title]'s name as Rename starts from it, or null where it is drawn the
+/// same.
 String? _storedTitleOf(String title) {
   final name = chatNameOf(title);
   return shownChatNameOf(title) == name ? null : name;
