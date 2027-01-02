@@ -54,6 +54,9 @@ final class _Adapter implements DirectProviderAdapter {
   final OpenAiCompatibleAdapter _real;
   Completer<void>? letsGo;
 
+  /// Completes as the run that [letsGo] holds begins.
+  Completer<void>? begun;
+
   @override
   String get key => _real.key;
 
@@ -74,6 +77,8 @@ final class _Adapter implements DirectProviderAdapter {
     final holds = letsGo;
     if (holds == null) return run;
     letsGo = null;
+    begun?.complete();
+    begun = null;
     final events = StreamController<DirectStreamEvent>(
       onCancel: () => holds.future,
     );
@@ -1001,8 +1006,12 @@ void main() {
       'over does not stop in time, and the call goes on', () async {
     // Made as it is first asked for.
     runtime.container.read(directProviderAdapterRegistryProvider);
-    final due = <void Function()>[];
     final letsGo = adapter.letsGo = Completer<void>();
+    final begun = adapter.begun = Completer<void>();
+    // The five seconds an answer has to stop: the call's own, and the stop's.
+    final due = <(Timer, void Function())>[];
+    Completer<void>? waits;
+    var areOver = false;
     addTearDown(() {
       provider.release('sedge');
       if (!letsGo.isCompleted) letsGo.complete();
@@ -1016,14 +1025,20 @@ void main() {
         await window.until(() => window.last?.phase == CallPhase.listening);
         final listen = window.listens.single.listen;
         window.say(listen, 'hold:sedge is the soil warm yet', end: false);
-        await window.until(() => window.last?.phase == CallPhase.sending);
-        await pumpEventQueue(times: 200);
+        // Before the answer has begun there is none that could go on.
+        await begun.future;
+        await pumpEventQueue();
         due.clear();
+        final waiting = waits = Completer<void>();
         window.say(listen, 'and the rushes', end: false);
-        await window.until(() => due.isNotEmpty);
+        await waiting.future;
         expect(window.last!.notice, isNull);
-        // The call's own wait, the first of them.
-        due.first();
+        areOver = true;
+        for (final (timer, work) in [...due]) {
+          if (!timer.isActive) continue;
+          timer.cancel();
+          work();
+        }
         await window.until(() => window.last?.notice == CallNotice.wordsWait);
         await window.until(() => window.last?.phase == CallPhase.listening);
         expect(window.last!.noticeCount, 1);
@@ -1033,8 +1048,11 @@ void main() {
           if (duration != const Duration(seconds: 5)) {
             return parent.createTimer(zone, duration, work);
           }
-          due.add(() => zone.run(work));
-          return parent.createTimer(zone, const Duration(hours: 1), () {});
+          if (areOver) return parent.createTimer(zone, Duration.zero, work);
+          final timer = parent.createTimer(zone, const Duration(hours: 1), () {});
+          due.add((timer, () => zone.run(work)));
+          if (waits case final it? when !it.isCompleted) it.complete();
+          return timer;
         },
       ),
     );
