@@ -71,7 +71,7 @@ typedef ScopeRelease = void Function(String chatId);
 ///   elsewhere, expired) settles its card. One in the chat the phone app has
 ///   open is asked by the turns that follow it ([askAppChat]), and waits
 ///   for a person as the app's own card does.
-/// * **Queue** (`hermes.work.editQueued`, `hermes.work.removeQueued`): the
+/// * **Queue** (`hermes.work.editQueued`, `.removeQueued`, `.queueAgain`): the
 ///   turns waiting behind the running one come with the work, as the
 ///   gateway lists them ([HermesDesktopQueue]); nothing is kept here in
 ///   their place. An edit or a removal answers with what the gateway did,
@@ -516,6 +516,16 @@ final class HermesCardsService {
       request.chatId,
     );
     return HermesQueueResult(outcome: _outcome(outcome));
+  }
+
+  /// Queues the words of a turn taken out of [HermesQueuedAgain.chatId]'s queue again.
+  Future<OkResult> queueAgain(HermesQueuedAgain request) async {
+    await _onConnection(
+      request.connection,
+      (service, sessionId) => service.queue(sessionId, request.text),
+      request.chatId,
+    );
+    return const OkResult(ok: true);
   }
 
   /// What [change] answers, and [unknown] where Hermes is out of reach.

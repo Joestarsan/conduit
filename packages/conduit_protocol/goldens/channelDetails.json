@@ -13,5 +13,6 @@
     "canLeave": false
   },
   "canManageMembers": true,
-  "moderator": true
+  "moderator": true,
+  "changesOwn": false
 }

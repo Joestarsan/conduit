@@ -25,6 +25,10 @@ extension _ChannelHandlers on RpcSession {
       return ok;
     });
     _on(
+      ConduitMethodSpecs.channelsRestoreUnsent,
+      (p) => _requireChannels().restoreUnsent(p),
+    );
+    _on(
       ConduitMethodSpecs.channelsEditMessage,
       (e) => _requireChannels().editMessage(e),
     );

@@ -1889,6 +1889,11 @@
       "result": "OkResult"
     },
     {
+      "name": "channels.restoreUnsent",
+      "params": "ChannelMessageRef",
+      "result": "ChannelUnsentRestored"
+    },
+    {
       "name": "channels.editMessage",
       "params": "ChannelMessageEdit",
       "result": "ChannelMessageDto"
@@ -2467,6 +2472,11 @@
       "name": "hermes.work.removeQueued",
       "params": "HermesQueuedTurnRef",
       "result": "HermesQueueResult"
+    },
+    {
+      "name": "hermes.work.queueAgain",
+      "params": "HermesQueuedAgain",
+      "result": "OkResult"
     },
     {
       "name": "hermes.context.get",

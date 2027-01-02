@@ -1482,6 +1482,10 @@ abstract final class ConduitMethods {
 
   /// Lets go of a message of `channels.messages`' `unsent`.
   static const String channelsDropUnsent = 'channels.dropUnsent';
+
+  /// Undoes `channels.dropUnsent` of the message let go of last, in the session it was let
+  /// go of in. The other windows have it with their next read.
+  static const String channelsRestoreUnsent = 'channels.restoreUnsent';
   static const String channelsEditMessage = 'channels.editMessage';
   static const String channelsDeleteMessage = 'channels.deleteMessage';
   static const String channelsReact = 'channels.react';
@@ -1832,6 +1836,10 @@ abstract final class ConduitMethods {
 
   /// Takes a queued turn out of a Hermes chat's queue (`prompt.cancel`).
   static const String hermesWorkRemoveQueued = 'hermes.work.removeQueued';
+
+  /// Queues the words of a turn taken out of a Hermes chat's queue again, last: the
+  /// gateway can't put one back. Also once no turn runs there any more.
+  static const String hermesWorkQueueAgain = 'hermes.work.queueAgain';
 
   /// A Hermes chat's context window, token totals and plan usage.
   static const String hermesContextGet = 'hermes.context.get';

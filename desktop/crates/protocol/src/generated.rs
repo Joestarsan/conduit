@@ -5091,7 +5091,8 @@ pub struct ChannelMessageDto {
     pub edited_at_ms: Option<i64>,
     #[serde(default)]
     pub reactions: Vec<ChannelReaction>,
-    /// Whether the signed-in user wrote it, and so may edit or delete it.
+    /// Whether the signed-in user wrote it. Whether they may edit or delete it is
+    /// `ChannelDetails.changesOwn`.
     #[serde(default)]
     pub mine: bool,
     /// Who is speaking, for grouping a run of messages under one name: a
@@ -5171,6 +5172,17 @@ pub struct ChannelUnsentDto {
     /// stands behind that. 0 where there was none, and null where none was known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_ms: Option<i64>,
+}
+
+/// Reply to `channels.restoreUnsent`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelUnsentRestored {
+    /// The message, there again as it was. None when there was nothing to undo any more:
+    /// another was let go of since, its channel was left, the account changed, or the
+    /// server has it after all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsent: Option<ChannelUnsentDto>,
 }
 
 /// Params for `channels.post`.
@@ -5518,6 +5530,13 @@ pub struct ChannelDetails {
     /// An admin: may delete anyone's message, not only their own.
     #[serde(default)]
     pub moderator: bool,
+    /// May edit and delete their own messages (the core's `channelMessageActions`).
+    #[serde(default = "default_channel_details_changes_own")]
+    pub changes_own: bool,
+}
+
+fn default_channel_details_changes_own() -> bool {
+    true
 }
 
 /// Params for `channels.focus`: the channel in front of the user now (its
@@ -13403,6 +13422,17 @@ pub struct HermesQueuedTurnRef {
     pub chat_id: String,
     pub turn_id: String,
     /// `HermesWork.connection` as the window read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+}
+
+/// Params for `hermes.work.queueAgain`: the words of a turn just removed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesQueuedAgain {
+    pub chat_id: String,
+    pub text: String,
+    /// `HermesWork.connection` as the turn was removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<String>,
 }
@@ -27861,6 +27891,19 @@ pub mod methods {
         type Result = super::OkResult;
     }
 
+    /// Undoes `channels.dropUnsent` of the message let go of last, in the session it was let
+    /// go of in. The other windows have it with their next read.
+    ///
+    /// `channels.restoreUnsent`: ChannelMessageRef -> ChannelUnsentRestored.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+    pub struct ChannelsRestoreUnsent;
+
+    impl RpcMethod for ChannelsRestoreUnsent {
+        const NAME: &'static str = "channels.restoreUnsent";
+        type Params = super::ChannelMessageRef;
+        type Result = super::ChannelUnsentRestored;
+    }
+
     /// `channels.editMessage`: ChannelMessageEdit -> ChannelMessageDto.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
     pub struct ChannelsEditMessage;
@@ -29222,6 +29265,19 @@ pub mod methods {
         const NAME: &'static str = "hermes.work.removeQueued";
         type Params = super::HermesQueuedTurnRef;
         type Result = super::HermesQueueResult;
+    }
+
+    /// Queues the words of a turn taken out of a Hermes chat's queue again, last: the
+    /// gateway can't put one back. Also once no turn runs there any more.
+    ///
+    /// `hermes.work.queueAgain`: HermesQueuedAgain -> OkResult.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+    pub struct HermesWorkQueueAgain;
+
+    impl RpcMethod for HermesWorkQueueAgain {
+        const NAME: &'static str = "hermes.work.queueAgain";
+        type Params = super::HermesQueuedAgain;
+        type Result = super::OkResult;
     }
 
     /// A Hermes chat's context window, token totals and plan usage.
@@ -31930,6 +31986,11 @@ pub const METHODS: &[MethodSpec] = &[
         result: Some("OkResult"),
     },
     MethodSpec {
+        name: "channels.restoreUnsent",
+        params: Some("ChannelMessageRef"),
+        result: Some("ChannelUnsentRestored"),
+    },
+    MethodSpec {
         name: "channels.editMessage",
         params: Some("ChannelMessageEdit"),
         result: Some("ChannelMessageDto"),
@@ -32508,6 +32569,11 @@ pub const METHODS: &[MethodSpec] = &[
         name: "hermes.work.removeQueued",
         params: Some("HermesQueuedTurnRef"),
         result: Some("HermesQueueResult"),
+    },
+    MethodSpec {
+        name: "hermes.work.queueAgain",
+        params: Some("HermesQueuedAgain"),
+        result: Some("OkResult"),
     },
     MethodSpec {
         name: "hermes.context.get",
@@ -34132,6 +34198,7 @@ pub mod conformance {
         "ChannelTyping",
         "ChannelTypingUsers",
         "ChannelUnsentDto",
+        "ChannelUnsentRestored",
         "ChannelUser",
         "ChatAbilities",
         "ChatChangeRefused",
@@ -34375,6 +34442,7 @@ pub mod conformance {
         "HermesProjectGroupDto",
         "HermesProviderPlanDto",
         "HermesQueueResult",
+        "HermesQueuedAgain",
         "HermesQueuedTurnDto",
         "HermesQueuedTurnEdit",
         "HermesQueuedTurnRef",
@@ -35061,6 +35129,7 @@ pub mod conformance {
             "ChannelTyping" => roundtrip::<super::ChannelTyping>(json),
             "ChannelTypingUsers" => roundtrip::<super::ChannelTypingUsers>(json),
             "ChannelUnsentDto" => roundtrip::<super::ChannelUnsentDto>(json),
+            "ChannelUnsentRestored" => roundtrip::<super::ChannelUnsentRestored>(json),
             "ChannelUser" => roundtrip::<super::ChannelUser>(json),
             "ChatAbilities" => roundtrip::<super::ChatAbilities>(json),
             "ChatChangeRefused" => roundtrip::<super::ChatChangeRefused>(json),
@@ -35308,6 +35377,7 @@ pub mod conformance {
             "HermesProjectGroupDto" => roundtrip::<super::HermesProjectGroupDto>(json),
             "HermesProviderPlanDto" => roundtrip::<super::HermesProviderPlanDto>(json),
             "HermesQueueResult" => roundtrip::<super::HermesQueueResult>(json),
+            "HermesQueuedAgain" => roundtrip::<super::HermesQueuedAgain>(json),
             "HermesQueuedTurnDto" => roundtrip::<super::HermesQueuedTurnDto>(json),
             "HermesQueuedTurnEdit" => roundtrip::<super::HermesQueuedTurnEdit>(json),
             "HermesQueuedTurnRef" => roundtrip::<super::HermesQueuedTurnRef>(json),
@@ -35966,7 +36036,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0xe63d79f533bb, // dto ChannelAppFieldDto
     0x353ed43244e2, // dto ChannelAppReplyDto
     0x98e87cae8c2a, // dto ChannelAppReplyEvent
-    0xdf11f1465c2d, // dto ChannelDetails
+    0xfd5fc7b40160, // dto ChannelDetails
     0x3e73f6dfebb3, // dto ChannelEdit
     0x992670c32817, // dto ChannelFileDto
     0x5a515aa28ceb, // dto ChannelFocus
@@ -35999,6 +36069,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0xab22fc01d0c4, // dto ChannelTyping
     0xc8864559b582, // dto ChannelTypingUsers
     0xc13380fd65bc, // dto ChannelUnsentDto
+    0x1d71dddf1934, // dto ChannelUnsentRestored
     0x8219208b22be, // dto ChannelUser
     0x243ba0b41570, // dto ChatAbilities
     0x751d3f83ff63, // dto ChatChangeRefused
@@ -36242,6 +36313,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x5268d7ef5e65, // dto HermesProjectGroupDto
     0xd92deb9658df, // dto HermesProviderPlanDto
     0xbe122f9cfb5f, // dto HermesQueueResult
+    0x9be48ccb224e, // dto HermesQueuedAgain
     0x0b200e788230, // dto HermesQueuedTurnDto
     0x9f9313ae485d, // dto HermesQueuedTurnEdit
     0x0048a2d1ba53, // dto HermesQueuedTurnRef
@@ -37031,6 +37103,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x908064437e84, // method channels.react
     0x3f2f457f96a4, // method channels.removeMember
     0x4d7c9b1b2c5a, // method channels.resolveLink
+    0x9e37cfd04ecf, // method channels.restoreUnsent
     0x8942059f39ac, // method channels.save
     0x5566f07c1cc4, // method channels.setMuted
     0x7ffe0978c04c, // method channels.typing
@@ -37235,6 +37308,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x4890db1b84e7, // method hermes.work.dismiss
     0x1120ce39d29c, // method hermes.work.editQueued
     0x90cd907dead8, // method hermes.work.kill
+    0x00411e7ddac4, // method hermes.work.queueAgain
     0xab4317418fab, // method hermes.work.removeQueued
     0x77729ff4b527, // method hermes.work.steer
     0xd7c01da2cd13, // method hermes.work.stop
@@ -37709,6 +37783,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x09131f1e7fa1, // name ConduitMethods.channelsReact
     0x017d387b65fc, // name ConduitMethods.channelsRemoveMember
     0x81f7d26a6be4, // name ConduitMethods.channelsResolveLink
+    0x8f753bf76708, // name ConduitMethods.channelsRestoreUnsent
     0x11f3b21baa91, // name ConduitMethods.channelsSave
     0xc13d9ecebdf8, // name ConduitMethods.channelsSetMuted
     0xc41c127121ba, // name ConduitMethods.channelsTyping
@@ -37929,6 +38004,7 @@ pub(crate) const WIRE_ENTRIES: &[u64] = &[
     0x619f05c5f656, // name ConduitMethods.hermesWorkDismiss
     0x15feb61a5f3a, // name ConduitMethods.hermesWorkEditQueued
     0x6d2f0a3b4c18, // name ConduitMethods.hermesWorkKill
+    0x5e1dfbd974b3, // name ConduitMethods.hermesWorkQueueAgain
     0x36314a6f0879, // name ConduitMethods.hermesWorkRemoveQueued
     0xdef946cd6c08, // name ConduitMethods.hermesWorkSteer
     0xfe28f2fdf281, // name ConduitMethods.hermesWorkStop

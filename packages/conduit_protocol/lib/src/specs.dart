@@ -2145,6 +2145,12 @@ abstract final class ConduitMethodSpecs {
         params: ChannelMessageRef.fromJson,
         result: OkResult.fromJson,
       );
+  static const channelsRestoreUnsent =
+      ConduitMethodSpec<ChannelMessageRef, ChannelUnsentRestored>(
+        ConduitMethods.channelsRestoreUnsent,
+        params: ChannelMessageRef.fromJson,
+        result: ChannelUnsentRestored.fromJson,
+      );
   static const channelsEditMessage =
       ConduitMethodSpec<ChannelMessageEdit, ChannelMessageDto>(
         ConduitMethods.channelsEditMessage,
@@ -2814,6 +2820,12 @@ abstract final class ConduitMethodSpecs {
         ConduitMethods.hermesWorkRemoveQueued,
         params: HermesQueuedTurnRef.fromJson,
         result: HermesQueueResult.fromJson,
+      );
+  static const hermesWorkQueueAgain =
+      ConduitMethodSpec<HermesQueuedAgain, OkResult>(
+        ConduitMethods.hermesWorkQueueAgain,
+        params: HermesQueuedAgain.fromJson,
+        result: OkResult.fromJson,
       );
   static const hermesContextGet =
       ConduitMethodSpec<HermesContextRef, HermesContextReportDto>(
@@ -3605,6 +3617,7 @@ abstract final class ConduitMethodSpecs {
         channelsPost,
         channelsUnsent,
         channelsDropUnsent,
+        channelsRestoreUnsent,
         channelsEditMessage,
         channelsDeleteMessage,
         channelsReact,
@@ -3721,6 +3734,7 @@ abstract final class ConduitMethodSpecs {
         hermesWorkDismiss,
         hermesWorkEditQueued,
         hermesWorkRemoveQueued,
+        hermesWorkQueueAgain,
         hermesContextGet,
         hermesContextCompact,
         hermesDecisionsAnswer,

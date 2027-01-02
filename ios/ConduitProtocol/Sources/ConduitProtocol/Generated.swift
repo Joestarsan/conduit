@@ -11294,7 +11294,8 @@ public struct ChannelMessageDto: Codable, Equatable, Sendable {
   /// Set when edited after it was posted.
   public var editedAtMs: Int?
   public var reactions: [ChannelReaction]
-  /// Whether the signed-in user wrote it, and so may edit or delete it.
+  /// Whether the signed-in user wrote it. Whether they may edit or delete it is
+  /// [ChannelDetails.changesOwn].
   public var mine: Bool
   /// Who is speaking, for grouping a run of messages under one name: a
   /// user's id, `model:<id>` or `app:<id>` (the core's
@@ -11556,6 +11557,34 @@ public struct ChannelUnsentDto: Codable, Equatable, Sendable {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(self.message, forKey: .message)
     try container.encodeIfPresent(self.afterMs, forKey: .afterMs)
+  }
+}
+
+/// Reply to `channels.restoreUnsent`.
+public struct ChannelUnsentRestored: Codable, Equatable, Sendable {
+  /// The message, there again as it was. None when there was nothing to undo any more:
+  /// another was let go of since, its channel was left, the account changed, or the
+  /// server has it after all.
+  public var unsent: ChannelUnsentDto?
+
+  public init(
+    unsent: ChannelUnsentDto? = nil
+  ) {
+    self.unsent = unsent
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case unsent
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.unsent = try container.decodeIfPresent(ChannelUnsentDto.self, forKey: .unsent)
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encodeIfPresent(self.unsent, forKey: .unsent)
   }
 }
 
@@ -12518,21 +12547,26 @@ public struct ChannelDetails: Codable, Equatable, Sendable {
   public var canManageMembers: Bool
   /// An admin: may delete anyone's message, not only their own.
   public var moderator: Bool
+  /// May edit and delete their own messages (the core's `channelMessageActions`).
+  public var changesOwn: Bool
 
   public init(
     channel: ChannelSummary,
     canManageMembers: Bool = false,
-    moderator: Bool = false
+    moderator: Bool = false,
+    changesOwn: Bool = true
   ) {
     self.channel = channel
     self.canManageMembers = canManageMembers
     self.moderator = moderator
+    self.changesOwn = changesOwn
   }
 
   private enum CodingKeys: String, CodingKey {
     case channel
     case canManageMembers
     case moderator
+    case changesOwn
   }
 
   public init(from decoder: Decoder) throws {
@@ -12540,6 +12574,7 @@ public struct ChannelDetails: Codable, Equatable, Sendable {
     self.channel = try container.decode(ChannelSummary.self, forKey: .channel)
     self.canManageMembers = try container.decodeIfPresent(Bool.self, forKey: .canManageMembers) ?? false
     self.moderator = try container.decodeIfPresent(Bool.self, forKey: .moderator) ?? false
+    self.changesOwn = try container.decodeIfPresent(Bool.self, forKey: .changesOwn) ?? true
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -12547,6 +12582,7 @@ public struct ChannelDetails: Codable, Equatable, Sendable {
     try container.encode(self.channel, forKey: .channel)
     try container.encode(self.canManageMembers, forKey: .canManageMembers)
     try container.encode(self.moderator, forKey: .moderator)
+    try container.encode(self.changesOwn, forKey: .changesOwn)
   }
 }
 
@@ -31354,6 +31390,44 @@ public struct HermesQueuedTurnRef: Codable, Equatable, Sendable {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(self.chatId, forKey: .chatId)
     try container.encode(self.turnId, forKey: .turnId)
+    try container.encodeIfPresent(self.connection, forKey: .connection)
+  }
+}
+
+/// Params for `hermes.work.queueAgain`: the words of a turn just removed.
+public struct HermesQueuedAgain: Codable, Equatable, Sendable {
+  public var chatId: String
+  public var text: String
+  /// [HermesWork.connection] as the turn was removed.
+  public var connection: String?
+
+  public init(
+    chatId: String,
+    text: String,
+    connection: String? = nil
+  ) {
+    self.chatId = chatId
+    self.text = text
+    self.connection = connection
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case chatId
+    case text
+    case connection
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.chatId = try container.decode(String.self, forKey: .chatId)
+    self.text = try container.decode(String.self, forKey: .text)
+    self.connection = try container.decodeIfPresent(String.self, forKey: .connection)
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(self.chatId, forKey: .chatId)
+    try container.encode(self.text, forKey: .text)
     try container.encodeIfPresent(self.connection, forKey: .connection)
   }
 }
@@ -57816,6 +57890,16 @@ public enum Methods {
     public typealias Result = ConduitProtocol.OkResult
   }
 
+  /// Undoes `channels.dropUnsent` of the message let go of last, in the session it was let
+  /// go of in. The other windows have it with their next read.
+  ///
+  /// `channels.restoreUnsent`: ChannelMessageRef -> ChannelUnsentRestored.
+  public enum ChannelsRestoreUnsent: ConduitMethod {
+    public static let name = "channels.restoreUnsent"
+    public typealias Params = ConduitProtocol.ChannelMessageRef
+    public typealias Result = ConduitProtocol.ChannelUnsentRestored
+  }
+
   /// `channels.editMessage`: ChannelMessageEdit -> ChannelMessageDto.
   public enum ChannelsEditMessage: ConduitMethod {
     public static let name = "channels.editMessage"
@@ -58831,6 +58915,16 @@ public enum Methods {
     public typealias Result = ConduitProtocol.HermesQueueResult
   }
 
+  /// Queues the words of a turn taken out of a Hermes chat's queue again, last: the
+  /// gateway can't put one back. Also once no turn runs there any more.
+  ///
+  /// `hermes.work.queueAgain`: HermesQueuedAgain -> OkResult.
+  public enum HermesWorkQueueAgain: ConduitMethod {
+    public static let name = "hermes.work.queueAgain"
+    public typealias Params = ConduitProtocol.HermesQueuedAgain
+    public typealias Result = ConduitProtocol.OkResult
+  }
+
   /// A Hermes chat's context window, token totals and plan usage.
   ///
   /// `hermes.context.get`: HermesContextRef -> HermesContextReportDto.
@@ -59835,6 +59929,7 @@ public let methodSpecs: [MethodSpec] = [
   MethodSpec(name: "channels.post", params: "ChannelPost", result: "ChannelMessageDto"),
   MethodSpec(name: "channels.unsent", params: "ChannelMessagesQuery", result: "ChannelMessages"),
   MethodSpec(name: "channels.dropUnsent", params: "ChannelMessageRef", result: "OkResult"),
+  MethodSpec(name: "channels.restoreUnsent", params: "ChannelMessageRef", result: "ChannelUnsentRestored"),
   MethodSpec(name: "channels.editMessage", params: "ChannelMessageEdit", result: "ChannelMessageDto"),
   MethodSpec(name: "channels.deleteMessage", params: "ChannelMessageRef", result: "OkResult"),
   MethodSpec(name: "channels.react", params: "ChannelReact", result: "OkResult"),
@@ -59951,6 +60046,7 @@ public let methodSpecs: [MethodSpec] = [
   MethodSpec(name: "hermes.work.dismiss", params: "HermesSideTaskRef", result: "OkResult"),
   MethodSpec(name: "hermes.work.editQueued", params: "HermesQueuedTurnEdit", result: "HermesQueueResult"),
   MethodSpec(name: "hermes.work.removeQueued", params: "HermesQueuedTurnRef", result: "HermesQueueResult"),
+  MethodSpec(name: "hermes.work.queueAgain", params: "HermesQueuedAgain", result: "OkResult"),
   MethodSpec(name: "hermes.context.get", params: "HermesContextRef", result: "HermesContextReportDto"),
   MethodSpec(name: "hermes.context.compact", params: "HermesCompact", result: "HermesCompactResultDto"),
   MethodSpec(name: "hermes.decisions.answer", params: "HermesDecisionAnswer", result: "HermesDecisionResult"),
@@ -61018,6 +61114,7 @@ public enum Conformance {
     "ChannelTyping",
     "ChannelTypingUsers",
     "ChannelUnsentDto",
+    "ChannelUnsentRestored",
     "ChannelUser",
     "ChatAbilities",
     "ChatChangeRefused",
@@ -61261,6 +61358,7 @@ public enum Conformance {
     "HermesProjectGroupDto",
     "HermesProviderPlanDto",
     "HermesQueueResult",
+    "HermesQueuedAgain",
     "HermesQueuedTurnDto",
     "HermesQueuedTurnEdit",
     "HermesQueuedTurnRef",
@@ -61933,6 +62031,7 @@ public enum Conformance {
     case "ChannelTyping": return try json.roundTrip(ChannelTyping.self)
     case "ChannelTypingUsers": return try json.roundTrip(ChannelTypingUsers.self)
     case "ChannelUnsentDto": return try json.roundTrip(ChannelUnsentDto.self)
+    case "ChannelUnsentRestored": return try json.roundTrip(ChannelUnsentRestored.self)
     case "ChannelUser": return try json.roundTrip(ChannelUser.self)
     case "ChatAbilities": return try json.roundTrip(ChatAbilities.self)
     case "ChatChangeRefused": return try json.roundTrip(ChatChangeRefused.self)
@@ -62176,6 +62275,7 @@ public enum Conformance {
     case "HermesProjectGroupDto": return try json.roundTrip(HermesProjectGroupDto.self)
     case "HermesProviderPlanDto": return try json.roundTrip(HermesProviderPlanDto.self)
     case "HermesQueueResult": return try json.roundTrip(HermesQueueResult.self)
+    case "HermesQueuedAgain": return try json.roundTrip(HermesQueuedAgain.self)
     case "HermesQueuedTurnDto": return try json.roundTrip(HermesQueuedTurnDto.self)
     case "HermesQueuedTurnEdit": return try json.roundTrip(HermesQueuedTurnEdit.self)
     case "HermesQueuedTurnRef": return try json.roundTrip(HermesQueuedTurnRef.self)
@@ -62828,7 +62928,7 @@ let wireEntries: [UInt64] = [
   0xe63d79f533bb, // dto ChannelAppFieldDto
   0x353ed43244e2, // dto ChannelAppReplyDto
   0x98e87cae8c2a, // dto ChannelAppReplyEvent
-  0xdf11f1465c2d, // dto ChannelDetails
+  0xfd5fc7b40160, // dto ChannelDetails
   0x3e73f6dfebb3, // dto ChannelEdit
   0x992670c32817, // dto ChannelFileDto
   0x5a515aa28ceb, // dto ChannelFocus
@@ -62861,6 +62961,7 @@ let wireEntries: [UInt64] = [
   0xab22fc01d0c4, // dto ChannelTyping
   0xc8864559b582, // dto ChannelTypingUsers
   0xc13380fd65bc, // dto ChannelUnsentDto
+  0x1d71dddf1934, // dto ChannelUnsentRestored
   0x8219208b22be, // dto ChannelUser
   0x243ba0b41570, // dto ChatAbilities
   0x751d3f83ff63, // dto ChatChangeRefused
@@ -63104,6 +63205,7 @@ let wireEntries: [UInt64] = [
   0x5268d7ef5e65, // dto HermesProjectGroupDto
   0xd92deb9658df, // dto HermesProviderPlanDto
   0xbe122f9cfb5f, // dto HermesQueueResult
+  0x9be48ccb224e, // dto HermesQueuedAgain
   0x0b200e788230, // dto HermesQueuedTurnDto
   0x9f9313ae485d, // dto HermesQueuedTurnEdit
   0x0048a2d1ba53, // dto HermesQueuedTurnRef
@@ -63893,6 +63995,7 @@ let wireEntries: [UInt64] = [
   0x908064437e84, // method channels.react
   0x3f2f457f96a4, // method channels.removeMember
   0x4d7c9b1b2c5a, // method channels.resolveLink
+  0x9e37cfd04ecf, // method channels.restoreUnsent
   0x8942059f39ac, // method channels.save
   0x5566f07c1cc4, // method channels.setMuted
   0x7ffe0978c04c, // method channels.typing
@@ -64097,6 +64200,7 @@ let wireEntries: [UInt64] = [
   0x4890db1b84e7, // method hermes.work.dismiss
   0x1120ce39d29c, // method hermes.work.editQueued
   0x90cd907dead8, // method hermes.work.kill
+  0x00411e7ddac4, // method hermes.work.queueAgain
   0xab4317418fab, // method hermes.work.removeQueued
   0x77729ff4b527, // method hermes.work.steer
   0xd7c01da2cd13, // method hermes.work.stop
@@ -64571,6 +64675,7 @@ let wireEntries: [UInt64] = [
   0x09131f1e7fa1, // name ConduitMethods.channelsReact
   0x017d387b65fc, // name ConduitMethods.channelsRemoveMember
   0x81f7d26a6be4, // name ConduitMethods.channelsResolveLink
+  0x8f753bf76708, // name ConduitMethods.channelsRestoreUnsent
   0x11f3b21baa91, // name ConduitMethods.channelsSave
   0xc13d9ecebdf8, // name ConduitMethods.channelsSetMuted
   0xc41c127121ba, // name ConduitMethods.channelsTyping
@@ -64791,6 +64896,7 @@ let wireEntries: [UInt64] = [
   0x619f05c5f656, // name ConduitMethods.hermesWorkDismiss
   0x15feb61a5f3a, // name ConduitMethods.hermesWorkEditQueued
   0x6d2f0a3b4c18, // name ConduitMethods.hermesWorkKill
+  0x5e1dfbd974b3, // name ConduitMethods.hermesWorkQueueAgain
   0x36314a6f0879, // name ConduitMethods.hermesWorkRemoveQueued
   0xdef946cd6c08, // name ConduitMethods.hermesWorkSteer
   0xfe28f2fdf281, // name ConduitMethods.hermesWorkStop

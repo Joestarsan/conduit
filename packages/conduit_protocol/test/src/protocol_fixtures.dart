@@ -5086,6 +5086,11 @@ final Map<String, Object> protocolFixtures = <String, Object>{
     chatId: 'local:hermes_s-4f2a',
     turnId: 'adm-8e2f',
   ),
+  'hermesQueuedAgain': const HermesQueuedAgain(
+    chatId: 'local:hermes_s-4f2a',
+    text: 'Then list the ferry times',
+    connection: 'conn-1',
+  ),
   'hermesQueueResult': const HermesQueueResult(
     outcome: HermesQueueOutcome.unknown,
     editId: 'b6f0e2a4-5d1c-4e8f-9a7b-3c2d1e0f9a8b',

@@ -235,6 +235,27 @@ void main() {
     });
   });
 
+  test('the words of a removed turn are queued again, which a refusal does not pass '
+      'for', () async {
+    gateway.answers['prompt.submit'] = (_) => {
+      'admission_id': 'adm-4',
+      'status': 'queued',
+    };
+    const again = HermesQueuedAgain(
+      chatId: _chat,
+      text: 'Then list the ferry times',
+    );
+    expect((await cards.queueAgain(again)).ok, isTrue);
+    final sent = gateway.paramsOf('prompt.submit').single;
+    expect(sent['text'], again.text);
+    expect(sent['queued'], isTrue);
+    expect(sent['session_id'], 'rt-stored-1');
+
+    gateway.refuseSockets = true;
+    await gateway.dropSockets();
+    await expectLater(cards.queueAgain(again), throwsA(isA<RpcError>()));
+  });
+
   test("an edit or a removal while Hermes is out of reach says that it didn't "
       'answer', () async {
     final listed = workWhere((work) => work.queueListed);
@@ -318,8 +339,15 @@ void main() {
         ),
         throwsA(isA<RpcError>()),
       );
+      await expectLater(
+        cards.queueAgain(
+          HermesQueuedAgain(chatId: _chat, text: 'x', connection: connection),
+        ),
+        throwsA(isA<RpcError>()),
+      );
       expect(gateway.paramsOf('prompt.replace_queued'), isEmpty);
       expect(gateway.paramsOf('prompt.cancel'), isEmpty);
+      expect(gateway.paramsOf('prompt.submit'), isEmpty);
       // The new connection's queue is read from its gateway.
       expect((await relisted).queue, hasLength(2));
     },

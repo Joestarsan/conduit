@@ -1,0 +1,19 @@
+{
+  "unsent": {
+    "message": {
+      "id": "sending-1",
+      "channelId": "c4",
+      "content": "High tide at noon.",
+      "pinned": false,
+      "replyCount": 0,
+      "createdAtMs": 1767348000000,
+      "reactions": [],
+      "mine": true,
+      "senderKey": "",
+      "senderKind": "user",
+      "display": "",
+      "files": []
+    },
+    "afterMs": 1767347000000
+  }
+}

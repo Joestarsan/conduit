@@ -3416,7 +3416,29 @@ const Map<String, String> protocolGoldens = <String, String>{
     "canLeave": false
   },
   "canManageMembers": true,
-  "moderator": true
+  "moderator": true,
+  "changesOwn": false
+}''',
+
+  'channelUnsentRestored': r'''
+{
+  "unsent": {
+    "message": {
+      "id": "sending-1",
+      "channelId": "c4",
+      "content": "High tide at noon.",
+      "pinned": false,
+      "replyCount": 0,
+      "createdAtMs": 1767348000000,
+      "reactions": [],
+      "mine": true,
+      "senderKey": "",
+      "senderKind": "user",
+      "display": "",
+      "files": []
+    },
+    "afterMs": 1767347000000
+  }
 }''',
 
   'channelFocus': r'''
@@ -13108,6 +13130,13 @@ const Map<String, String> protocolGoldens = <String, String>{
 {
   "chatId": "local:hermes_s-4f2a",
   "turnId": "adm-8e2f"
+}''',
+
+  'hermesQueuedAgain': r'''
+{
+  "chatId": "local:hermes_s-4f2a",
+  "text": "Then list the ferry times",
+  "connection": "conn-1"
 }''',
 
   'hermesQueueResult': r'''

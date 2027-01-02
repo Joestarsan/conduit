@@ -1122,6 +1122,7 @@ pub mod tests {
             .unwrap(),
             can_manage_members: true,
             moderator: false,
+            changes_own: true,
         }
     }
 

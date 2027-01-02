@@ -1673,6 +1673,10 @@ class RpcSession {
       (r) => _need(_hermesCards).removeQueued(r),
     );
     _on(
+      ConduitMethodSpecs.hermesWorkQueueAgain,
+      (r) => _need(_hermesCards).queueAgain(r),
+    );
+    _on(
       ConduitMethodSpecs.hermesContextGet,
       (r) => _need(_hermesCards).context(r),
     );

@@ -943,6 +943,12 @@ void main() {
       expect(inChannel().expand((c) => c.removed), [sun.message.id]);
       expect((await unsent()).single, rain);
 
+      final ref = ChannelMessageRef(channelId: 'c1', messageId: sun.message.id);
+      expect((await channels.restoreUnsent(ref)).unsent, sun);
+      expect(await unsent(), [rain, sun]);
+      expect((await channels.restoreUnsent(ref)).unsent, isNull);
+      await channels.dropUnsent(ref);
+
       // As a window sends it that has it from here.
       final posted = server.posts.length;
       final again = channels.post(

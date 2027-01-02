@@ -59,6 +59,9 @@ final class _Posts extends ApiService {
   /// Whether the channel's details are refused, too.
   bool refusedDetails = false;
 
+  /// What the channel's details say of its access.
+  bool? writes;
+
   /// Holds the channel's details until completed.
   Completer<void>? heldDetails;
 
@@ -104,7 +107,11 @@ final class _Posts extends ApiService {
     asked.add('$channelId as such');
     await heldDetails?.future;
     if (refusedDetails) throw _refusal(channelId, 403);
-    return <String, dynamic>{'id': channelId, 'name': channelId};
+    return <String, dynamic>{
+      'id': channelId,
+      'name': channelId,
+      'write_access': ?writes,
+    };
   }
 
   @override
@@ -477,6 +484,15 @@ void main() {
       });
 
       if (thread == null) {
+        test('says whether they may change their own messages, by what the server '
+            'says of it now', () async {
+          for (final writes in [null, false, true]) {
+            api.writes = writes;
+            final details = await channels.open('c1');
+            check(details.changesOwn).equals(writes != false);
+          }
+        });
+
         for (final (name, status, refuses) in [
           ('it is refused', 403, true),
           ('it is gone', 404, true),

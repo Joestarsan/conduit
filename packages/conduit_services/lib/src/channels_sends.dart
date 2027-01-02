@@ -69,11 +69,18 @@ extension _Sending on ChannelsService {
       if (send.failed &&
           send.channelId == channelId &&
           send.parentId == parentId)
-        ChannelUnsentDto(
-          message: _message(send.message),
-          afterMs: ChannelsService._ms(send.there),
-        ),
+        _kept(send),
   ];
+
+  ChannelUnsentDto? _unsentNamed(String id) => [
+    for (final send in _container.read(channelSendsProvider))
+      if (send.failed && send.id == id) _kept(send),
+  ].firstOrNull;
+
+  ChannelUnsentDto _kept(ChannelSend send) => ChannelUnsentDto(
+    message: _message(send.message),
+    afterMs: ChannelsService._ms(send.there),
+  );
 
   /// Whether [message], new to a list, is one its window waits for.
   bool _waitsForAnswer(ChannelMessage message) {

@@ -445,6 +445,13 @@ final class ChannelsService {
       ),
       canManageMembers: management.canManage,
       moderator: user?.role == 'admin',
+      changesOwn: channelMessageActions(
+        // Theirs, also while it isn't known yet who they are.
+        ChannelMessage(id: '', userId: user?.id ?? ''),
+        channel: channel,
+        userId: user?.id ?? '',
+        admin: user?.role == 'admin',
+      ).edit,
     );
   }
 
@@ -628,6 +635,14 @@ final class ChannelsService {
       );
     }
     _foundLate(send);
+  }
+
+  /// Undoes [dropUnsent].
+  Future<ChannelUnsentRestored> restoreUnsent(ChannelMessageRef ref) async {
+    final session = _session();
+    final isBack = await _sends.restore(ref.messageId);
+    _sameAccount(session);
+    return ChannelUnsentRestored(unsent: isBack ? _unsentNamed(ref.messageId) : null);
   }
 
   Future<void> deleteMessage(ChannelMessageRef ref) async {

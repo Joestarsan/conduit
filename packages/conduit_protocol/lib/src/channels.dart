@@ -113,7 +113,8 @@ abstract class ChannelMessageDto with _$ChannelMessageDto {
     int? editedAtMs,
     @Default(<ChannelReaction>[]) List<ChannelReaction> reactions,
 
-    /// Whether the signed-in user wrote it, and so may edit or delete it.
+    /// Whether the signed-in user wrote it. Whether they may edit or delete it is
+    /// [ChannelDetails.changesOwn].
     @Default(false) bool mine,
 
     /// Who is speaking, for grouping a run of messages under one name: a
@@ -196,6 +197,20 @@ abstract class ChannelUnsentDto with _$ChannelUnsentDto {
 
   factory ChannelUnsentDto.fromJson(Map<String, dynamic> json) =>
       _$ChannelUnsentDtoFromJson(json);
+}
+
+/// Reply to `channels.restoreUnsent`.
+@freezed
+abstract class ChannelUnsentRestored with _$ChannelUnsentRestored {
+  const factory ChannelUnsentRestored({
+    /// The message, there again as it was. None when there was nothing to undo any more:
+    /// another was let go of since, its channel was left, the account changed, or the
+    /// server has it after all.
+    ChannelUnsentDto? unsent,
+  }) = _ChannelUnsentRestored;
+
+  factory ChannelUnsentRestored.fromJson(Map<String, dynamic> json) =>
+      _$ChannelUnsentRestoredFromJson(json);
 }
 
 /// Params for `channels.post`.
@@ -539,6 +554,9 @@ abstract class ChannelDetails with _$ChannelDetails {
 
     /// An admin: may delete anyone's message, not only their own.
     @Default(false) bool moderator,
+
+    /// May edit and delete their own messages (the core's `channelMessageActions`).
+    @Default(true) bool changesOwn,
   }) = _ChannelDetails;
 
   factory ChannelDetails.fromJson(Map<String, dynamic> json) =>

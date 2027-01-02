@@ -329,6 +329,21 @@ abstract class HermesQueuedTurnRef with _$HermesQueuedTurnRef {
       _$HermesQueuedTurnRefFromJson(json);
 }
 
+/// Params for `hermes.work.queueAgain`: the words of a turn just removed.
+@freezed
+abstract class HermesQueuedAgain with _$HermesQueuedAgain {
+  const factory HermesQueuedAgain({
+    required String chatId,
+    required String text,
+
+    /// [HermesWork.connection] as the turn was removed.
+    String? connection,
+  }) = _HermesQueuedAgain;
+
+  factory HermesQueuedAgain.fromJson(Map<String, dynamic> json) =>
+      _$HermesQueuedAgainFromJson(json);
+}
+
 /// What became of an edit or a removal of a queued turn.
 enum HermesQueueOutcome {
   /// Saved, or taken out of the queue.
