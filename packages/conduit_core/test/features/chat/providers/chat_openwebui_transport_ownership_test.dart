@@ -78,6 +78,7 @@ import 'package:test/test.dart';
 import '../../../services/fake_engine_io_server.dart';
 import '../../../support/seed_turns.dart';
 import '../../../support/answers_read_hook.dart';
+import '../../../support/at_once.dart';
 import '../../../support/on_fake_time.dart';
 import '../../../support/connection_note.dart';
 import '../../../support/read_tap.dart';
@@ -10006,7 +10007,11 @@ void main() {
             ),
           );
 
-      await runnerFor(container).run(chatId: chatId, payload: payload);
+      // The server never stores the answer, which is looked for five times.
+      await withoutWaiting(
+        const Duration(seconds: 2),
+        () => runnerFor(container).run(chatId: chatId, payload: payload),
+      );
 
       check(api.requests).length.equals(1);
       check(api.requests.single.messageIds).isNull();
