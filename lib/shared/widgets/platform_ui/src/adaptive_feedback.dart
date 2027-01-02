@@ -13,6 +13,7 @@ import '../../../../platform/touch_exploration.dart';
 import '../../../theme/color_tokens.dart';
 import '../../../theme/theme_extensions.dart';
 import '../../measure_size.dart';
+import 'dialog_parts.dart';
 import 'hint_lines.dart';
 import 'notice_pane.dart';
 import 'platform_ui_capabilities.dart';
@@ -1109,10 +1110,7 @@ class _IOSBannerState extends State<_IOSBanner> {
           child: NoticePane(
             color: bannerColor,
             child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 14,
-                vertical: 12,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               child: LayoutBuilder(
                 builder: (context, row) {
                   final words = Row(
@@ -1291,30 +1289,38 @@ class AdaptiveAlertDialog {
     await showDialog<void>(
       context: context,
       anchorPoint: popupAnchorOf(context),
-      builder: (dialogContext) => AlertDialog(
-        title: Text(title),
-        content: message == null ? null : Text(message),
-        actions: [
-          for (final action in actions)
-            TextButton(
-              style: action.style == AlertActionStyle.destructive
-                  ? TextButton.styleFrom(
-                      foregroundColor: Theme.of(dialogContext)
-                          .colorScheme
-                          .error,
-                    )
-                  : null,
-              onPressed:
-                  !action.enabled || action.style == AlertActionStyle.disabled
-                  ? null
-                  : () {
-                      Navigator.of(dialogContext).pop();
-                      action.onPressed();
-                    },
-              child: Text(action.title),
-            ),
-        ],
-      ),
+      builder: (dialogContext) {
+        final parts = dialogParts(
+          dialogContext,
+          content: message == null ? null : Text(message),
+          actions: [
+            for (final action in actions)
+              TextButton(
+                style: action.style == AlertActionStyle.destructive
+                    ? TextButton.styleFrom(
+                        foregroundColor: Theme.of(dialogContext)
+                            .colorScheme
+                            .error,
+                      )
+                    : null,
+                onPressed:
+                    !action.enabled || action.style == AlertActionStyle.disabled
+                    ? null
+                    : () {
+                        Navigator.of(dialogContext).pop();
+                        action.onPressed();
+                      },
+                child: Text(action.title),
+              ),
+          ],
+        );
+        return AlertDialog(
+          title: Text(title),
+          content: parts.content,
+          actions: parts.actions,
+          scrollable: true,
+        );
+      },
     );
   }
 
@@ -1415,8 +1421,8 @@ class AdaptiveAlertDialog {
         builder: (dialogContext) {
           dialogRoute = ModalRoute.of(dialogContext);
           final lines = linesIn(dialogContext);
-          return AlertDialog(
-            title: Text(title),
+          final parts = dialogParts(
+            dialogContext,
             content: TextField(
               magnifierConfiguration: nativeIosTextMagnifierConfiguration,
               controller: controller,
@@ -1465,6 +1471,12 @@ class AdaptiveAlertDialog {
                   child: Text(action.title),
                 ),
             ],
+          );
+          return AlertDialog(
+            title: Text(title),
+            content: parts.content,
+            actions: parts.actions,
+            scrollable: true,
           );
         },
       );

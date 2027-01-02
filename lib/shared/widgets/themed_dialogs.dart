@@ -11,6 +11,7 @@ import 'package:conduit/l10n/app_localizations.dart';
 import '../theme/conduit_input_styles.dart';
 import '../theme/theme_extensions.dart';
 import 'conduit_components.dart';
+import 'platform_ui/src/dialog_parts.dart';
 import 'platform_ui/src/hint_lines.dart';
 
 /// Centralized helper for building themed dialogs consistently.
@@ -22,15 +23,19 @@ import 'platform_ui/src/hint_lines.dart';
 class ThemedDialogs {
   ThemedDialogs._();
 
-  /// Build a base themed [AlertDialog] widget.
+  /// Build a base themed [AlertDialog] widget. Words and title scroll together where
+  /// they are too high, unless [content] scrolls by itself.
   static AlertDialog buildBase({
     required BuildContext context,
     required String title,
     Widget? content,
     List<Widget>? actions,
-    bool scrollable = false,
+    bool scrollable = true,
   }) {
     final theme = context.conduitTheme;
+    final parts = scrollable
+        ? dialogParts(context, content: content, actions: actions)
+        : (content: content, actions: actions);
     return AlertDialog(
       backgroundColor: theme.surfaces.popover,
       surfaceTintColor: Colors.transparent,
@@ -45,18 +50,18 @@ class ThemedDialogs {
       ),
       // A list tile draws its colour on the Material around it: on the dialog's own it
       // would stay in sight under the buttons, where its words are scrolled away.
-      content: content != null
+      content: parts.content != null
           ? Material(
               type: MaterialType.transparency,
               child: DefaultTextStyle(
                 style: AppTypography.bodyMediumStyle.copyWith(
                   color: theme.textSecondary,
                 ),
-                child: content,
+                child: parts.content!,
               ),
             )
           : null,
-      actions: actions,
+      actions: parts.actions,
       scrollable: scrollable,
     );
   }

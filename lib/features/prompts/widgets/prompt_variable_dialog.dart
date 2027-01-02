@@ -1,4 +1,5 @@
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
+import 'package:conduit/shared/widgets/platform_ui/src/dialog_parts.dart';
 import 'package:conduit/shared/widgets/platform_ui/src/hint_lines.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -103,7 +104,41 @@ class _PromptVariableDialogState extends State<PromptVariableDialog> {
     final theme = context.conduitTheme;
     final l10n = AppLocalizations.of(context)!;
 
+    final parts = dialogParts(
+      context,
+      content: SizedBox(
+        width: double.maxFinite,
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var i = 0; i < widget.variables.length; i++) ...[
+                if (i > 0) const SizedBox(height: Spacing.md),
+                _buildField(widget.variables[i]),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        AdaptiveButton(
+          onPressed: () => Navigator.of(context).pop(null),
+          label: l10n.cancel,
+          textColor: theme.textSecondary,
+          style: AdaptiveButtonStyle.plain,
+        ),
+        AdaptiveButton(
+          onPressed: _isSubmitting ? null : _submit,
+          label: l10n.continueAction,
+          textColor: _isSubmitting ? theme.textSecondary : theme.accentText,
+          style: AdaptiveButtonStyle.plain,
+        ),
+      ],
+    );
     return AlertDialog(
+      scrollable: true,
       backgroundColor: theme.surfaceBackground,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppBorderRadius.dialog),
@@ -129,38 +164,8 @@ class _PromptVariableDialogState extends State<PromptVariableDialog> {
           ),
         ],
       ),
-      content: SizedBox(
-        width: double.maxFinite,
-        child: Form(
-          key: _formKey,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (var i = 0; i < widget.variables.length; i++) ...[
-                  if (i > 0) const SizedBox(height: Spacing.md),
-                  _buildField(widget.variables[i]),
-                ],
-              ],
-            ),
-          ),
-        ),
-      ),
-      actions: [
-        AdaptiveButton(
-          onPressed: () => Navigator.of(context).pop(null),
-          label: l10n.cancel,
-          textColor: theme.textSecondary,
-          style: AdaptiveButtonStyle.plain,
-        ),
-        AdaptiveButton(
-          onPressed: _isSubmitting ? null : _submit,
-          label: l10n.continueAction,
-          textColor: _isSubmitting ? theme.textSecondary : theme.accentText,
-          style: AdaptiveButtonStyle.plain,
-        ),
-      ],
+      content: parts.content,
+      actions: parts.actions,
     );
   }
 
