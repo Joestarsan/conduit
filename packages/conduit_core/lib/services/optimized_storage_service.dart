@@ -3503,7 +3503,7 @@ class OptimizedStorageService {
 
   /// Records that [accountId] is [userId]'s account, once a sign-in to it
   /// has been proved ([_AccountFacts]).
-  Future<void> bindAccountUser(String accountId, String userId) =>
+  Future<String?> bindAccountUser(String accountId, String userId) =>
       _bindAccountUser(accountId, userId);
 
   /// Records that [accountId]'s last sign-in was a pasted token whose saved

@@ -122,10 +122,20 @@ typedef OpenWebUiAccountUserBind =
     Future<void> Function(String accountId, String userId);
 
 /// Records in the registry which user a certified account belongs to, so a
-/// later sign-in as the same user on the same server can be recognized.
-final openWebUiAccountUserBindProvider = Provider<OpenWebUiAccountUserBind>(
-  (ref) => ref.watch(optimizedStorageServiceProvider).bindAccountUser,
-);
+/// later sign-in as the same user on the same server can be recognized. Where
+/// it named somebody else, the account changed hands.
+final openWebUiAccountUserBindProvider = Provider<OpenWebUiAccountUserBind>((
+  ref,
+) {
+  final storage = ref.watch(optimizedStorageServiceProvider);
+  return (accountId, userId) async {
+    final before = await storage.bindAccountUser(accountId, userId);
+    if (before == null || !ref.mounted) return;
+    ref
+        .read(activeAccountHolderProvider.notifier)
+        .wasAnothers(accountId, userId);
+  };
+});
 
 typedef OpenWebUiSavedAccountIds = Future<Set<String>> Function();
 
@@ -199,6 +209,8 @@ class OpenWebUiAccountStorageIsolation extends Notifier<void> {
   @override
   void build() {
     ref.onDispose(() => _disposed = true);
+    // Looks at whose each account is before anything here writes or removes it.
+    ref.read(activeAccountHolderProvider);
     // Outside the build: it reads storage, and purges through this notifier.
     Future<void>.microtask(_resumePendingPurges);
     ref.listen<bool>(openWebUiCachedAccountOwnerMismatchProvider, (

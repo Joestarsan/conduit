@@ -153,6 +153,9 @@ class ActiveAccountHolder extends Notifier<int> {
   String? _person;
   final _of = <String, int>{};
 
+  /// Who came to an account that no marker said the owner of.
+  final _cameUnmarked = <String, String>{};
+
   /// Another value once somebody else has signed in to [account].
   int of(String? account) => _of[account] ?? 0;
 
@@ -176,7 +179,28 @@ class ActiveAccountHolder extends Notifier<int> {
     final before = account == _account ? _person : _ownerOf(account);
     _account = account;
     _person = person;
-    if (account == null || before == null || before == person) return false;
+    if (account == null || before == person) return false;
+    if (before == null) {
+      _cameUnmarked[account] = person;
+      return false;
+    }
+    _takenOver(account);
+    return true;
+  }
+
+  /// [account] is certified as [person]'s, and its saved record named somebody
+  /// else until then. Only that says so after a logout of older versions, which
+  /// deleted the marker with the chats, and left what was chosen.
+  void wasAnothers(String account, String person) {
+    // Where a marker names somebody it is right, and the record can be older:
+    // the choices are [person]'s own by now.
+    if (_cameUnmarked[account] != person) return;
+    _takenOver(account);
+    state++;
+  }
+
+  void _takenOver(String account) {
+    _cameUnmarked.remove(account);
     _of[account] = of(account) + 1;
     // Before anything reads them for the one who comes.
     unawaited(_forgetChoices(account));
@@ -184,7 +208,6 @@ class ActiveAccountHolder extends Notifier<int> {
     scheduleMicrotask(() {
       if (ref.mounted) notifyHostSignedOut(ref, account);
     });
-    return true;
   }
 
   /// Whose the data of [account] is, as an earlier run left it.

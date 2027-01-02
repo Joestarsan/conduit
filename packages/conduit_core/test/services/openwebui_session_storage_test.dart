@@ -765,6 +765,17 @@ void main() {
       check(await storage.lastSignedInWithPastedToken('a')).isFalse();
     });
   }
+
+  test('writing who has an account says whose it was, once', () async {
+    await storage.saveServerConfigs([chat]);
+    check(await storage.bindAccountUser('a', 'user-1')).isNull();
+    check(
+      await Future.wait([
+        storage.bindAccountUser('a', 'user-2'),
+        storage.bindAccountUser('a', 'user-2'),
+      ]),
+    ).deepEquals(['user-1', null]);
+  });
 }
 
 /// The keychain, with one key read as failing while [unreadable] names it,
