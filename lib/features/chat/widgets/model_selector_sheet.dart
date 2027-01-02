@@ -657,15 +657,19 @@ class _SelectorHeader extends StatelessWidget {
   final VoidCallback onPressed;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    height: 44,
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: const BoxConstraints(minHeight: TouchTarget.minimum),
     child: Stack(
       alignment: Alignment.center,
       children: [
-        Semantics(
-          header: true,
-          child: Text(
+        Padding(
+          // Beside the button, and in the middle all the same.
+          padding: const EdgeInsets.symmetric(
+            horizontal: TouchTarget.minimum + Spacing.xs,
+          ),
+          child: SheetTitle(
             title,
+            textAlign: TextAlign.center,
             style: AppTypography.titleLargeStyle.copyWith(
               fontSize: 18,
               height: 1.22,

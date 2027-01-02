@@ -182,14 +182,12 @@ void main() {
         await tester.pump(const Duration(milliseconds: 400));
         await tester.pump(const Duration(milliseconds: 400));
         expect(tester.takeException(), isNull);
-        for (var i = 0; i < 8; i++) {
-          final sheet = tester.getRect(find.byType(ModalSheetSafeArea));
-          await drag(sheet.bottomCenter - const Offset(0, 100), 90);
+        // First to the top of what scrolls, then lower.
+        Rect sheet() => tester.getRect(find.byType(ModalSheetSafeArea));
+        for (var i = 0; i < 40 && sheet().height > 0.5 * size.height; i++) {
+          await drag(sheet().bottomCenter - const Offset(0, 100), 90);
         }
-        expect(
-          tester.getSize(find.byType(ModalSheetSafeArea)).height,
-          lessThan(0.6 * size.height),
-        );
+        expect(sheet().height, lessThan(0.5 * size.height));
         await reach(find.text('Model 19').hitTestable());
       },
     );

@@ -279,39 +279,42 @@ class AccessibleFormField extends StatelessWidget {
           constraints: const BoxConstraints(minHeight: TouchTarget.comfortable),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: Spacing.md),
-            child: stacks && showLabel
-                ? Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(top: Spacing.md),
-                        child: name,
-                      ),
-                      value,
-                    ],
-                  )
-                // Like iOS Settings, the label keeps its natural width (capped so
-                // a long label cannot starve the value) and the value takes the
-                // rest; a fixed split truncated labels such as "Connection name".
-                : LayoutBuilder(
-                    builder: (context, constraints) => Row(
+            child: _KeepsField(
+              field: value,
+              builder: (value) => stacks && showLabel
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        if (showLabel) ...[
-                          ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxWidth: _iosSettingsRowLabelMaxWidth(
-                                constraints.maxWidth,
-                                iosLabelFlex: iosLabelFlex,
-                              ),
-                            ),
-                            child: name,
-                          ),
-                          const SizedBox(width: Spacing.md),
-                        ],
-                        Expanded(child: value),
+                        Padding(
+                          padding: const EdgeInsets.only(top: Spacing.md),
+                          child: name,
+                        ),
+                        value,
                       ],
+                    )
+                  // Like iOS Settings, the label keeps its natural width (capped so
+                  // a long label cannot starve the value) and the value takes the
+                  // rest; a fixed split truncated labels such as "Connection name".
+                  : LayoutBuilder(
+                      builder: (context, constraints) => Row(
+                        children: [
+                          if (showLabel) ...[
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: _iosSettingsRowLabelMaxWidth(
+                                  constraints.maxWidth,
+                                  iosLabelFlex: iosLabelFlex,
+                                ),
+                              ),
+                              child: name,
+                            ),
+                            const SizedBox(width: Spacing.md),
+                          ],
+                          Expanded(child: value),
+                        ],
+                      ),
                     ),
-                  ),
+            ),
           ),
         ),
         if (hasExternalError)
@@ -417,4 +420,23 @@ double _iosSettingsRowLabelMaxWidth(
   final share = rowWidth * (iosLabelFlex + 1) / 10;
   final reserved = rowWidth - Spacing.md - TouchTarget.minimum;
   return share.clamp(0.0, reserved.clamp(0.0, double.infinity)).toDouble();
+}
+
+/// Keeps [field], and its keyboard, as [builder] puts it in another place.
+class _KeepsField extends StatefulWidget {
+  const _KeepsField({required this.field, required this.builder});
+
+  final Widget field;
+  final Widget Function(Widget field) builder;
+
+  @override
+  State<_KeepsField> createState() => _KeepsFieldState();
+}
+
+class _KeepsFieldState extends State<_KeepsField> {
+  final _field = GlobalKey();
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.builder(KeyedSubtree(key: _field, child: widget.field));
 }

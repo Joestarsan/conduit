@@ -1,3 +1,4 @@
+import 'package:conduit/features/auth/widgets/auth_grouped_form.dart';
 import 'package:conduit/shared/theme/app_theme.dart';
 import 'package:conduit/shared/theme/theme_extensions.dart';
 import 'package:conduit/shared/theme/tweakcn_themes.dart';
@@ -86,6 +87,47 @@ void main() {
         TargetPlatform.iOS,
       }),
     );
+  }
+
+  for (final auth in [false, true]) {
+    testWidgets('the keyboard stays as the text size moves the label of a '
+        '${auth ? 'sign-in' : 'settings'} row', (tester) async {
+      final controller = TextEditingController();
+      addTearDown(controller.dispose);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(TweakcnThemes.t3Chat),
+          home: Scaffold(
+            body: auth
+                ? AuthGroupedTextField(
+                    label: 'Code',
+                    placeholder: 'Six digits',
+                    semanticLabel: 'Code',
+                    controller: controller,
+                  )
+                : AccessibleFormField(
+                    label: 'Code',
+                    iosSettingsRow: true,
+                    controller: controller,
+                  ),
+          ),
+        ),
+      );
+      final field = find.byType(EditableText);
+      await tester.showKeyboard(field);
+      for (final scale in [2.0, 1.0]) {
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        await tester.pump();
+        await tester.pump();
+        expect(tester.testTextInput.isVisible, isTrue, reason: '$scale');
+        expect(
+          tester.getTopLeft(find.text('Code')).dy <
+              tester.getTopLeft(field).dy - 8,
+          scale > 1,
+        );
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
 
   /// Every named node of a form with one field, in order.

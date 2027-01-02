@@ -26,7 +26,8 @@ Future<bool> settingSaved(
     if (page.mounted) {
       final l10n = AppLocalizations.of(page)!;
       UiUtils.showMessage(
-        page,
+        // Over the sheet it was pressed in, while that is there.
+        context.mounted ? context : page,
         name == null ? l10n.errorMessage : l10n.namedActionFailed(name(l10n)),
         isError: true,
       );
